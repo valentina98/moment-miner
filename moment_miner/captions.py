@@ -29,20 +29,14 @@ import numpy as np
 from .guard import writable
 from .hostpaths import in_container
 
-# Frames are sampled evenly across the whole window, in time order, so the
-# model can say what changes rather than describe one instant.
-#
-# The span reaches both ends deliberately. Windows overlap by half, so every
-# interior second is covered twice and an inset would cost little there — but
-# the last window's end is the end of the video, covered by nothing else, and
-# in this footage that is exactly where the payoff is: the trick lands and
-# recording stops. An earlier 0.15-0.85 span never sampled the final eighth of
-# any window, so the last ~1 s of every clip was invisible to captioning.
-SAMPLE_FIRST, SAMPLE_LAST = 0.0, 1.0
-DEFAULT_FRAMES = 3
-DEFAULT_SHORT_FRAMES = 1
-SHORT_VIDEO_S = 8.0
-LONG_VIDEO_S = 120.0
+# Stills sit at the centres of equal slices of a segment, in time order, so the
+# model can say what changes rather than describe one instant. A slice's centre
+# stands for the whole slice, and the last one still falls in the final second,
+# where in this footage the trick lands and recording stops. A rate rather than
+# a count, so a shorter last window gets fewer stills instead of the same ones
+# crowded together. One a second by default: on the 12 eval labels, 2 / 4 / 8
+# stills per 8 s window gave MRR 0.51 / 0.56 / 0.62 (#64).
+DEFAULT_STILLS_PER_SECOND = 1.0
 FRAME_WIDTH = 640
 
 # Every axis a prompt may ask, in storage order: the captions table, the axis
@@ -229,9 +223,8 @@ class CaptionBackend(ABC):
     unfilled: int = 0
 
     @abstractmethod
-    def caption(self, frames: np.ndarray, span: float,
-                n_frames: int | None = None, stride: float = 4.0) -> dict[str, str]:
-        """(k, h, w, 3) uint8 frames of one segment -> one value per axis."""
+    def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
+        """(k, h, w, 3) uint8 stills of one segment -> one value per axis."""
 
     def preflight(self) -> None:
         """Resolve credentials before indexing starts.
@@ -247,107 +240,18 @@ class MockCaptionBackend(CaptionBackend):
 
     name = "mock"
 
-    def caption(self, frames: np.ndarray, span: float,
-                n_frames: int | None = None, stride: float = 4.0) -> dict[str, str]:
-        picked = subsample(frames, span, stride, n_frames)
-        return {"action": f"mock caption of {len(picked)} frames",
+    def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
+        return {"action": f"mock caption of {len(frames)} frames",
                 "who": "one person", "scene": f"over {span:.1f}s", "light": "daylight",
                 "things": "mock things"}
 
 
-def sample_points(span: float, stride: float) -> list[float]:
-    """Where in a segment of `span` seconds to take stills, as fractions of it.
-
-    Three tiers, keyed on the stride rather than on a frame count:
-
-    - shorter than one stride: one frame, in the middle. Nothing else fits.
-    - shorter than two strides: two frames, at a third and two thirds.
-    - otherwise: anchored half a stride from the end and stepping back a whole
-      stride at a time, as many as fit strictly inside the span. The anchor is
-      at the end because that is where the action resolves in this footage --
-      the trick lands and recording stops.
-
-    A whole stride, not half of one, so the result is exactly one frame per
-    stride-length block of video, taken at that block's midpoint. Windows
-    overlap by half, so neighbouring windows then agree on the frames they
-    share rather than interleaving new ones between them. At the defaults
-    (8 s window, 4 s stride) a full segment yields two frames, at 2 s and 6 s.
-
-    **Revisit this if you change --stride.** The tiers and the half-stride step
-    were reasoned about at stride 4; at stride 2 a full 8 s window yields
-    four frames instead of two, and frames are the dominant cost of a
-    caption pass. Nothing here adapts to that on its own.
-    """
-    if span < stride:
-        return [0.5]
-    if span < 2 * stride:
-        return [1 / 3, 2 / 3]
-    points, t = [], span - stride / 2
-    while t > 0:
-        points.append(t / span)
-        t -= stride
-    return sorted(points)
-
-
-def even_points(n: int) -> list[float]:
-    """n positions spread across the whole window, used when a count is forced."""
-    if n <= 1:
-        return [SAMPLE_LAST]
-    gap = (SAMPLE_LAST - SAMPLE_FIRST) / (n - 1)
-    return [SAMPLE_FIRST + i * gap for i in range(n)]
-
-
-def subsample(frames: np.ndarray, span: float = 8.0, stride: float = 4.0,
-              n: int | None = None) -> np.ndarray:
-    """Pick the stills to caption out of those decoded for the embedding.
-
-    By default the count follows from the segment's span and the stride
-    (`sample_points`). An explicit n overrides that and spreads n frames evenly
-    across the whole window instead.
-    """
-    return frames[_pick(len(frames), span, stride, n)]
-
-
-def _pick(have: int, span: float, stride: float, n: int | None) -> list[int]:
-    points = even_points(n) if n else sample_points(span, stride)
-    if have <= len(points):
-        return list(range(have))
-    return sorted({min(have - 1, int(p * have)) for p in points})
-
-
-def still_times(t0: float, t1: float, stride: float = 4.0, n: int | None = None,
-                frames_per_window: int = 8) -> list[float]:
-    """The instants `subsample` would pick, for decoding them on their own.
-
-    `mm caption` has no embedding frames to pick from, so it seeks to the
-    positions those frames held instead: the same stills the index route
-    captions, at whatever raster the caption pass asks for.
-    """
-    span = t1 - t0
-    return [t0 + i * span / frames_per_window
-            for i in _pick(frames_per_window, span, stride, n)]
-
-
-def frames_for_duration(
-    duration: float,
-    *,
-    short: int | None = None,
-    normal: int | None = None,
-    long: int | None = None,
-    short_video_s: float = SHORT_VIDEO_S,
-    long_video_s: float = LONG_VIDEO_S,
-) -> int | None:
-    """A forced frame count for a video of this length, or None to derive one.
-
-    None is the normal answer: `sample_points` derives the count from the
-    segment's span and the stride, and that is the rule. These tiers exist only
-    so a count can be forced per video length.
-    """
-    if duration <= short_video_s:
-        return short
-    if duration >= long_video_s and long is not None:
-        return long
-    return normal
+def still_times(t0: float, t1: float,
+                rate: float = DEFAULT_STILLS_PER_SECOND) -> list[float]:
+    """When to take a segment's stills: `rate` a second and at least one, each
+    at the centre of an equal slice of [t0, t1]."""
+    n = max(1, int((t1 - t0) * rate + 0.5))  # half up: round() halves to even
+    return [t0 + (i + 0.5) * (t1 - t0) / n for i in range(n)]
 
 
 def _encode(frame: np.ndarray) -> str:
@@ -415,7 +319,7 @@ def resolve_credentials(env=None, config_dir=None, *, allow_paid: bool = False,
 
 
 class ClaudeCaptionBackend(CaptionBackend):
-    """Hosted Claude. One request per segment, with the stills `subsample` picks,
+    """Hosted Claude. One request per segment, with the stills it is given,
     sent once more when the reply misses an asked axis."""
 
     def __init__(self, model: str, max_tokens: int = 200, client=None, env=None,
@@ -494,16 +398,14 @@ class ClaudeCaptionBackend(CaptionBackend):
                 self._wait_for_a_new_token()
                 self._client = None
 
-    def caption(self, frames: np.ndarray, span: float,
-                n_frames: int | None = None, stride: float = 4.0) -> str:
-        picked = subsample(frames, span, stride, n_frames)
+    def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
         content = [
             {"type": "image",
              "source": {"type": "base64", "media_type": "image/jpeg", "data": _encode(f)}}
-            for f in picked
+            for f in frames
         ]
         content.append({"type": "text",
-                        "text": self.prompt.format(n=len(picked), span=span)})
+                        "text": self.prompt.format(n=len(frames), span=span)})
         text = self._ask(content)
         # A reply missing a field is a format slip, and would be stored with
         # every later axis "unclear". Replies vary between identical requests,

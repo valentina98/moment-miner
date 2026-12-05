@@ -10,16 +10,12 @@ import pytest
 from moment_miner.captions import (
     AXES,
     CaptionCache,
-    even_points,
-    frames_for_duration,
-    sample_points,
     ClaudeCaptionBackend,
     MissingCaptionCredentials,
     MockCaptionBackend,
     get_caption_backend,
     resolve_credentials,
     still_times,
-    subsample,
     LIGHTS,
     fills_axes,
     joined,
@@ -140,10 +136,10 @@ def test_oauth_route_sends_the_beta_header_and_a_timeout(tmp_path, monkeypatch):
 
 # --- captioning -----------------------------------------------------------
 
-def test_caption_sends_the_stills_the_rule_asks_for_and_returns_text():
+def test_caption_sends_every_still_it_is_given_and_returns_text():
     client = fake_client()
     be = ClaudeCaptionBackend("claude-haiku-4-5", client=client)
-    out = be.caption(frames(8), span=8.0, stride=4.0)
+    out = be.caption(frames(2), span=8.0)
     assert joined(out) == "a person vaults a rail in a concrete plaza, unclear, unclear, unclear, unclear"
     assert out["action"] == "a person vaults a rail in a concrete plaza"
     content = client.messages.calls[0]["messages"][0]["content"]
@@ -152,78 +148,25 @@ def test_caption_sends_the_stills_the_rule_asks_for_and_returns_text():
     assert client.messages.calls[0]["model"] == "claude-haiku-4-5"
 
 
-def test_subsample_never_invents_frames():
-    assert len(subsample(frames(2), 8.0, 4.0)) == 2
-    assert len(subsample(frames(3), 8.0, 4.0, n=8)) == 3
+def test_stills_sit_at_slice_centres_one_a_second():
+    assert still_times(10.0, 18.0) == [10.5, 11.5, 12.5, 13.5, 14.5, 15.5, 16.5, 17.5]
+    assert still_times(0.0, 8.0, 0.25) == [2.0, 6.0]
 
 
-def test_sampling_follows_the_stride_in_three_tiers():
-    assert sample_points(2.0, 4.0) == [0.5]                    # under one stride
-    assert sample_points(4.0, 4.0) == [1 / 3, 2 / 3]           # under two strides
-    pts = sample_points(8.0, 4.0)                              # the ordinary segment
-    assert [round(p * 8, 1) for p in pts] == [2.0, 6.0]
+def test_a_half_still_rounds_up():
+    assert len(still_times(0.0, 10.0, 0.25)) == 3
+    assert len(still_times(0.0, 14.0, 0.25)) == 4
 
 
-def test_the_last_frame_sits_half_a_stride_from_the_end():
-    """Anchored at the end, where the action resolves — not at the midpoint."""
-    for span in (8.0, 12.0, 16.0):
-        assert round(span - sample_points(span, 4.0)[-1] * span, 6) == 2.0
+def test_a_shorter_window_gets_fewer_stills_and_never_none():
+    assert len(still_times(0.0, 4.0)) == 4
+    assert still_times(0.0, 0.4) == [0.2]
 
 
-def test_one_frame_per_stride_block_at_its_midpoint():
-    """The step is a whole stride, so with windows overlapping by half, two
-    neighbouring windows agree on the frame they share instead of each adding
-    one. Ordinary segments cost two frames rather than three."""
-    assert [round(p * 8, 1) for p in sample_points(8.0, 4.0)] == [2.0, 6.0]
-    assert [round(p * 12, 1) for p in sample_points(12.0, 4.0)] == [2.0, 6.0, 10.0]
-    shared = round(sample_points(8.0, 4.0)[-1] * 8, 1)          # 6.0s into window t
-    assert round(sample_points(8.0, 4.0)[0] * 8 + 4, 1) == shared
-
-
-def test_a_finer_stride_multiplies_the_frame_count():
-    """Documented fragility, asserted so it cannot change unnoticed: the tiers
-    were reasoned about at stride 4 (see sample_points' docstring)."""
-    assert len(sample_points(8.0, 2.0)) == 4
-
-
-def test_an_explicit_count_overrides_the_rule():
-    assert len(subsample(frames(8), 8.0, 4.0)) == 2
-    assert len(subsample(frames(8), 8.0, 4.0, n=5)) == 5
-    assert even_points(1) == [1.0]
-
-
-def test_frames_for_duration_forces_a_count_per_tier():
-    kw = dict(short=1, normal=3, long=6, short_video_s=8.0, long_video_s=120.0)
-    assert frames_for_duration(4.2, **kw) == 1
-    assert frames_for_duration(21.0, **kw) == 3
-    assert frames_for_duration(300.0, **kw) == 6
-
-
-def test_no_forced_count_means_derive_from_the_stride():
-    assert frames_for_duration(4.2) is None
-    assert frames_for_duration(300.0) is None
-    assert frames_for_duration(300.0, short=1, normal=3, long=None) == 3
-
-
-def test_a_short_clip_is_captioned_from_its_final_frame(monkeypatch):
-    """A 4-second clip gets one still, and it is the last: in this footage the
-    trick lands and recording stops."""
-    client = fake_client()
-    be = ClaudeCaptionBackend("claude-haiku-4-5", client=client)
-    eight = frames(8)
-    eight[-1] = 200
-    be.caption(eight, span=3.0, stride=4.0)
-    content = client.messages.calls[0]["messages"][0]["content"]
-    assert sum(1 for b in content if b["type"] == "image") == 1
-    assert len(subsample(eight, 3.0, 4.0)) == 1
-
-
-def test_caption_sends_the_requested_number_of_frames():
-    client = fake_client()
-    be = ClaudeCaptionBackend("claude-haiku-4-5", client=client)
-    be.caption(frames(8), span=8.0, n_frames=5)
-    content = client.messages.calls[0]["messages"][0]["content"]
-    assert sum(1 for b in content if b["type"] == "image") == 5
+def test_the_last_still_falls_in_the_final_second():
+    """In this footage the trick lands and recording stops at a window's end."""
+    for t1 in (3.0, 8.0, 9.92, 12.0):
+        assert t1 - still_times(0.0, t1)[-1] < 1.0
 
 
 def test_preflight_raises_before_any_video_is_touched(tmp_path):
@@ -328,20 +271,13 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
 
 # --- the standalone pass over an existing index ---------------------------
 
-def test_still_times_are_the_instants_subsample_picks():
-    for span, n in ((8.0, None), (3.0, None), (6.0, None), (8.0, 5), (8.0, 1)):
-        picked = subsample(np.arange(8), span, 4.0, n)
-        times = still_times(10.0, 10.0 + span, 4.0, n, frames_per_window=8)
-        assert times == [10.0 + i * span / 8 for i in picked]
-
-
 class Recording(MockCaptionBackend):
     name = "recording"
 
     def __init__(self, text="kong vault over a rail"):
         self.text, self.shapes = text, []
 
-    def caption(self, frames, span, n_frames=None, stride=4.0):
+    def caption(self, frames, span):
         self.shapes.append(frames.shape)
         return parse_axes(self.text, GENERAL)
 
@@ -545,8 +481,8 @@ def test_caption_pass_decodes_at_its_own_raster(tmp_path, synthetic_video):
     caption_indexed(manifest, store, be, synthetic_video.parent,
                     frame_w=200, frame_h=120, data_dir=tmp_path / "data", log=lambda *a: None)
     assert (120, 200) != (FRAME_H, FRAME_W)
-    # 8 s windows at stride 4 take two stills each, at 2 s and 6 s.
-    assert be.shapes == [(2, 120, 200, 3)] * 2
+    # A still a second: the two 8 s windows take eight each.
+    assert be.shapes == [(8, 120, 200, 3)] * 2
 
 
 @requires_ffmpeg
@@ -578,9 +514,10 @@ def test_mm_caption_cli(tmp_path, synthetic_video):
     result = CliRunner().invoke(main, [
         "--data-dir", str(tmp_path / "data"), "caption", str(synthetic_video.parent),
         "--model", "mock", "--backend", "mock", "--frame-size", "200x120",
-        "--caption-set", "trial", "--caption-frames", "3",
+        "--caption-set", "trial", "--stills-per-second", "0.375",
     ])
     assert result.exit_code == 0, result.output
+    assert "(2 segments, 6 stills to send)" in result.output
     assert "'captioned': 2" in result.output
     rows = CaptionCache(tmp_path / "data", "trial").rows()
     assert CaptionCache(tmp_path / "data").rows() == []
@@ -801,7 +738,7 @@ def test_only_the_default_set_feeds_search(tmp_path, synthetic_video):
 class NamesTheMove(MockCaptionBackend):
     name = "names-the-move"
 
-    def caption(self, frames, span, n_frames=None, stride=4.0):
+    def caption(self, frames, span):
         return {"action": "jump over a wall", "who": "a man", "scene": "a park",
                 "light": "sunny", "things": "", "move": "kong vault"}
 

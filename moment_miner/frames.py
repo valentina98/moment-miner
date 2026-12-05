@@ -34,9 +34,9 @@ def extract_frames(
 def extract_stills(path: str, times, w: int, h: int) -> np.ndarray:
     """One RGB frame at each of `times` → (k, h, w, 3) uint8.
 
-    A seek per still rather than a pass over the span: a caption wants two or
-    three stills out of an 8 s window, and decoding the window at 4K is what
-    this exists to avoid. A time past the last frame yields nothing, so k can
+    A seek per still rather than a pass over the span: on a 4K 50 fps
+    source, eight seeks into an 8 s window take 4.0 s and one pass over it
+    4.7 s, and at fewer stills a second the gap grows. A time past the last frame yields nothing, so k can
     be less than len(times).
     """
     size = w * h * 3

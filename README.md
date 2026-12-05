@@ -45,7 +45,7 @@ $ mm cut ~/.mm_data/cuts/athlete-performs-a-kong-vault_<timestamp>/video_001-ath
 | `mm locate -q Q -v VIDEO` | where inside one video the action is (`--labels`/`--videos` to sweep a CSV, `--fps`, `--locator`, `--duration`, `-k`, `-o`) |
 | `mm annotate FOLDER` | interactive ground-truth labeling (`--template`) |
 | `mm eval` | recall@k + MRR against hand labels (`--labels`, default `<data-dir>/labels.csv`) |
-| `mm caption FOLDER` | caption already-indexed segments without re-embedding; the only command that spends (`--model`, `--caption-set`, `--allow-paid --paid-budget-usd`, `--frame-size`, `--caption-frames`, `--force`) |
+| `mm caption FOLDER` | caption already-indexed segments without re-embedding; the only command that spends (`--model`, `--caption-set`, `--allow-paid --paid-budget-usd`, `--frame-size`, `--stills-per-second`, `--force`) |
 | `mm caption-compare SET SET…` | several caption sets from the cache as one blind judging page (`-o`, `--frames-dir`) |
 | `mm caption-export [SET]` | one caption set as `SET.csv`, for use outside the tool (`-o`) |
 | `mm serve` | resident HTTP search daemon (`/search`, `/health`) |

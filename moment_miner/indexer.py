@@ -4,13 +4,11 @@ from collections import defaultdict
 from pathlib import Path
 
 from .captions import (
-    LONG_VIDEO_S,
-    SHORT_VIDEO_S,
     CaptionBackend,
     search_fields,
-    frames_for_duration,
     DEFAULT_SET,
     CaptionCache,
+    DEFAULT_STILLS_PER_SECOND,
     MissingCaptionCredentials,
     still_times,
 )
@@ -217,11 +215,7 @@ def caption_indexed(
     data_dir=None,
     caption_set: str = DEFAULT_SET,
     axis_store: AxisStore | None = None,
-    caption_frames: int | None = None,
-    caption_frames_short: int | None = None,
-    caption_frames_long: int | None = None,
-    short_video_s: float = SHORT_VIDEO_S,
-    long_video_s: float = LONG_VIDEO_S,
+    stills_per_second: float = DEFAULT_STILLS_PER_SECOND,
     force: bool = False,
     log=print,
 ) -> dict:
@@ -251,28 +245,23 @@ def caption_indexed(
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
     unfilled_before = caption_backend.unfilled
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
-        log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments)")
-        recorded = manifest.recorded_settings(path)
-        stride = recorded["stride"] if recorded else DEFAULT_STRIDE
-        per_window = (recorded["frames_per_window"] if recorded
-                      else DEFAULT_FRAMES_PER_WINDOW)
-        # The last window always ends at the video's end (`windows`).
-        n_frames = frames_for_duration(
-            max(r["t1"] for r in rows), short=caption_frames_short,
-            normal=caption_frames, long=caption_frames_long,
-            short_video_s=short_video_s, long_video_s=long_video_s)
+        cached = {} if force else {r["id"]: cache.get(r["id"]) for r in rows}
+        to_send = sum(len(still_times(r["t0"], r["t1"], stills_per_second))
+                      for r in rows if cached.get(r["id"]) is None)
+        log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, "
+            f"{to_send} stills to send)")
         try:
             for r in sorted(rows, key=lambda r: r["t0"]):
                 t0, t1 = r["t0"], r["t1"]
-                axes = None if force else cache.get(r["id"])
+                axes = cached.get(r["id"])
                 if axes is None:
                     stills = extract_stills(
-                        path, still_times(t0, t1, stride, n_frames, per_window),
+                        path, still_times(t0, t1, stills_per_second),
                         frame_w, frame_h)
                     if len(stills) == 0:
                         log(f"    {r['id']}: no frames decoded, skipped")
                         continue
-                    axes = caption_backend.caption(stills, t1 - t0, n_frames, stride)
+                    axes = caption_backend.caption(stills, t1 - t0)
                     cache.put(r["id"], t0, t1, axes, caption_backend.name)
                     counts["captioned"] += 1
                 else:
