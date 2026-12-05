@@ -11,5 +11,6 @@ index:
 caption:
   model: claude-haiku-4-5
   caption-prompt: parkour
+  stills-per-second: 1.0
 annotate:
   template: parkour

@@ -80,11 +80,10 @@ def load_frames(frames_dir: Path, seg_id: str) -> list[str]:
 
 
 def encode_frames(video: Path, t0: float, t1: float, n: int = 3) -> list[str]:
-    from .captions import _encode, subsample
+    from .captions import _encode
     from .frames import extract_frames
 
-    frames = extract_frames(str(video), t0, t1, n=max(n, 3))
-    return [_encode(f) for f in subsample(frames)]
+    return [_encode(f) for f in extract_frames(str(video), t0, t1, n=n)]
 
 
 def balanced_order(n_segments: int, n_sets: int, seed: int) -> list[list[int]]:

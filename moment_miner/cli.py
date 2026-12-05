@@ -290,27 +290,17 @@ def _frame_size(ctx, param, value):
                    "Search reads only the default set.")
 @click.option("--caption-prompt", default="general", show_default=True,
               help="Caption prompt: a shipped name (listed below) or a file path.")
-@click.option("--caption-frames", default=None, type=int,
-              help="Force the stills sent per segment. By default the count "
-                   "follows from the segment's span and the indexed stride. "
-                   "Each still is about width x height / 750 input tokens "
-                   "(~300 at the default 640x360), the dominant cost of a "
-                   "caption pass.")
-@click.option("--caption-frames-short", default=None, type=int,
-              help="Force the count for short videos instead.")
-@click.option("--caption-frames-long", default=None, type=int,
-              help="Force the count for long videos instead.")
-@click.option("--short-video", "short_video_s", default=8.0, show_default=True,
-              help="A video no longer than this many seconds counts as short. "
-                   "The default is one window.")
-@click.option("--long-video", "long_video_s", default=120.0, show_default=True,
-              help="A video at least this many seconds counts as long.")
+@click.option("--stills-per-second", default=1.0, show_default=True,
+              type=click.FloatRange(min=0, min_open=True),
+              help="Stills sent per second of segment, at least one a segment, "
+                   "each at the centre of an equal slice of it. Each still is "
+                   "about width x height / 750 input tokens (~300 at the default "
+                   "640x360), the dominant cost of a caption pass.")
 @click.option("--force", is_flag=True,
               help="Caption again even where the cache already has one.")
 @click.pass_obj
 def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend, frame_size,
-            caption_set, caption_prompt, caption_frames, caption_frames_short,
-            caption_frames_long, short_video_s, long_video_s, force):
+            caption_set, caption_prompt, stills_per_second, force):
     """Caption the already-indexed segments under FOLDER.
 
     The only command that captions or spends. Reads the segments from the
@@ -335,10 +325,8 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend, frame
             Manifest(data_dir / "manifest.db"), store, caption_backend,
             folder, frame_w=frame_size[0], frame_h=frame_size[1],
             axis_store=AxisStore(data_dir),
-            data_dir=data_dir, caption_set=caption_set, caption_frames=caption_frames,
-            caption_frames_short=caption_frames_short,
-            caption_frames_long=caption_frames_long,
-            short_video_s=short_video_s, long_video_s=long_video_s,
+            data_dir=data_dir, caption_set=caption_set,
+            stills_per_second=stills_per_second,
             force=force, log=click.echo,
         )
     except RuntimeError as e:

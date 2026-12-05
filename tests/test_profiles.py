@@ -67,6 +67,26 @@ def test_a_profile_sets_defaults_and_the_command_line_wins(tmp_path, monkeypatch
     assert seen == {"win": 8.0, "stride": 4.0, "asr": False}
 
 
+def test_a_profile_sets_the_still_rate_and_the_flag_wins(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_caption_indexed(*a, **kw):
+        seen["rate"] = kw["stills_per_second"]
+        return {}
+
+    monkeypatch.setattr("moment_miner.indexer.caption_indexed", fake_caption_indexed)
+    _own(tmp_path / "data", "sparse", "caption:\n  stills-per-second: 0.25\n")
+    base = ["caption", str(tmp_path), "--model", "mock", "--backend", "mock"]
+    assert _mm(tmp_path / "data", *base).exit_code == 0
+    assert seen == {"rate": 1.0}
+    assert _mm(tmp_path / "data", *base, "--profile", "sparse").exit_code == 0
+    assert seen == {"rate": 0.25}
+    r = _mm(tmp_path / "data", *base, "--profile", "sparse", "--stills-per-second", "2")
+    assert r.exit_code == 0, r.output
+    assert seen == {"rate": 2.0}
+    assert _mm(tmp_path / "data", *base, "--stills-per-second", "0").exit_code != 0
+
+
 def test_the_users_own_profile_wins_over_a_shipped_one_of_the_same_name(tmp_path):
     _own(tmp_path / "data", "parkour", "annotate:\n  template: wedding\n")
     assert load_profile("parkour", tmp_path / "data") == {"annotate": {"template": "wedding"}}

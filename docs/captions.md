@@ -24,9 +24,7 @@ Captions are read back on every pass. `mm caption` buys only segments that don't
 
 **Segment geometry.** 8-second window, 4-second stride (`moment_miner/indexer.py`, overridable with `--window` / `--stride`). Segments start at 0 and step forward a stride at a time; a leftover under half a stride stretches the last segment to the video's end, and a larger one gets its own full-length segment ending there. So every segment is full length and the video's final frame is the final frame of a segment — which is exactly where the frame sampler looks.
 
-**Frames.** How many stills a segment gets follows from its span and the stride, not from a fixed number. Under one stride: one frame, in the middle. Under two strides: two, at a third and two thirds. Otherwise: anchored half a stride from the end and stepping back a whole stride at a time, as many as fit. That is one frame per stride-length block of video, at the block's midpoint — and since windows overlap by half, neighbouring windows agree on the frame they share. At the defaults — 8 s window, 4 s stride — an ordinary segment yields two frames, at 2 s and 6 s. The anchor is at the end because that is where the action resolves: the trick lands and recording stops.
-
-These tiers were reasoned about at stride 4 and do not adapt to another one — at stride 2 a full window would yield four frames instead of two, and frames are the dominant cost of a pass. `--caption-frames` forces a count and overrides the rule; `--caption-frames-short` / `--caption-frames-long` do the same per video length.
+**Stills.** A segment gets a still a second, at the centre of each equal slice of it: an ordinary 8 s segment gets eight, at 0.5 s, 1.5 s and so on to 7.5 s, and a 4 s last window gets four. The last still falls in the final second because that is where the action resolves: the trick lands and recording stops. `--stills-per-second` sets the rate, at least one still a segment, and a profile can set it under `caption:`; on the 12 eval labels, 2 / 4 / 8 stills per 8 s window scored MRR 0.51 / 0.56 / 0.62 (#64). At 0.25, an 8 s segment gets two stills, at 2 s and 6 s.
 
 **Prompt.** The prompt is a template file, `moment_miner/templates/caption_<name>.txt` (see below). It asks for a **label, not a description**: one comma-separated line of a few words per part, in the plain words someone would type into a search box — "cutting the cake, two people, church hall with wooden beams, indoors". Sentences, framing ("a video showing"), and commentary on the shot are all banned, and a subject too small to identify must be called unclear rather than guessed. What the label names, and why those things and not others, is the next section.
 
@@ -71,17 +69,17 @@ Captioning is the only stage that spends anything — money on an API key, sessi
 
 **Nothing, on the subscription route.** The Claude Code token spends session quota and no money, and it is the route `make caption` takes. The figures below are what the same work would cost through `ANTHROPIC_API_KEY`, which is only reachable with `--allow-paid` and a budget.
 
-Segments per hour of footage is `3600 / stride` — 900 at the default stride 4, and higher on an archive of short clips, whose truncated windows do not overlap (a 50-clip corpus measured 1086). A still at `mm caption`'s default 640x360 is ~300 input tokens (299 by counting 28-pixel tiles, 307 by `w x h / 750`; confirm with `count_tokens` before a bulk run), the prompt adds ~200, and ~30 output tokens come back. So an ordinary two-still segment is ~800 in and ~30 out, and an hour of footage is **0.72 M input, 0.027 M output**.
+Segments per hour of footage is `3600 / stride` — 900 at the default stride 4, and higher on an archive of short clips, whose truncated windows do not overlap (a 50-clip corpus measured 1086). A still at `mm caption`'s default 640x360 is ~300 input tokens (299 by counting 28-pixel tiles, 307 by `w x h / 750`; confirm with `count_tokens` before a bulk run), the prompt adds ~400 (measured with the parkour prompt on Haiku 4.5: 1,003 input tokens with two stills, 2,801 with eight, #64), and ~30 output tokens come back. So an ordinary 8 s segment at a still a second is ~2,800 in and ~30 out, and an hour of footage is **2.52 M input, 0.027 M output**.
 
-**Frame count is the main cost lever** — each extra still adds ~300 tokens to an ~800-token request, so forcing 5 frames costs roughly 1.9x what the rule's two do.
+**The still rate is the main cost lever** — each still adds ~300 tokens, so `--stills-per-second 0.25` (two stills per 8 s segment) costs about 0.36x the default, for MRR 0.51 instead of 0.62 on the eval.
 
 | Model | $/MTok in / out | Per hour of footage | Batch API (-50%) |
 | --- | --- | --- | --- |
-| Opus 5 | $5 / $25 | $4.28 | $2.14 |
-| Sonnet 5 | $2 / $10 | $1.71 | $0.86 |
-| Haiku 4.5 | $1 / $5 | $0.86 | $0.43 |
+| Opus 5 | $5 / $25 | $13.28 | $6.64 |
+| Sonnet 5 | $2 / $10 | $5.31 | $2.66 |
+| Haiku 4.5 | $1 / $5 | $2.66 | $1.33 |
 
-A small corpus makes that concrete: 131 segments is ~105 k input and ~4 k output tokens, about **$0.12** on Haiku 4.5 — and $0 on the subscription.
+A small corpus makes that concrete: 131 segments is ~367 k input and ~4 k output tokens, about **$0.39** on Haiku 4.5 — and $0 on the subscription.
 
 Prices read from Anthropic's model pricing 2026-06-24; re-check before a bulk run. Prompt caching does not help — every image is unique. The Batch API's 50% does, and it is a price discount, so it buys nothing on the subscription.
 
@@ -89,12 +87,12 @@ Prices read from Anthropic's model pricing 2026-06-24; re-check before a bulk ru
 
 ```bash
 mm caption /videos --model claude-haiku-4-5
-mm caption /videos --model claude-opus-5 --caption-frames-long 6
+mm caption /videos --model claude-opus-5 --stills-per-second 0.5
 mm caption /videos --model claude-haiku-4-5 --allow-paid --paid-budget-usd 2
 make caption VIDEOS=footage/src CAPTION_MODEL=claude-haiku-4-5 ARGS="--force"
 ```
 
-**How it runs.** `mm caption` is a separate pass over an index that already exists: it reads each segment's span from the store, seeks to the instants the frame rule above picks, decodes only those stills at `--frame-size` (default 640x360; anything wider than 640 px is downscaled before sending, `FRAME_WIDTH` in `captions.py`), then, for the `default` set, rewrites the row's `text` as transcript plus caption and rebuilds the FTS index. Vectors, schema and fusion are untouched, and the embedding model is never loaded. Use it when the caption model, prompt or raster changes and the embeddings have not, which costs no re-index. Segments that already have a cached caption are not bought again, but the cached caption is still written into the row; `--force` buys a fresh one. Stride and frames-per-window are read from what the manifest recorded for each video.
+**How it runs.** `mm caption` is a separate pass over an index that already exists: it reads each segment's span from the store, seeks to the instants the still rule above picks, decodes only those stills at `--frame-size` (default 640x360; anything wider than 640 px is downscaled before sending, `FRAME_WIDTH` in `captions.py`), then, for the `default` set, rewrites the row's `text` as transcript plus caption and rebuilds the FTS index. Vectors, schema and fusion are untouched, and the embedding model is never loaded. Use it when the caption model, prompt or raster changes and the embeddings have not, which costs no re-index. Segments that already have a cached caption are not bought again, but the cached caption is still written into the row; `--force` buys a fresh one.
 
 `make caption` mounts the footage `:ro` like every other target, and is the only target given the subscription token. A caption cache that cannot be written fails before the first paid request, rather than after.
 
@@ -117,6 +115,6 @@ The test is lexical, so it has two known failure directions: a paraphrase ("bail
 
 ## What captions get wrong
 
-- **Stills lose motion and sound.** A swing versus a hang, a failed landing, someone talking — three frames per window is where that error enters.
+- **Stills lose motion and sound.** A swing versus a hang, a failed landing, someone talking — a still a second is where that error enters.
 - **Small subjects.** In wide 4K shots a subject can be 2% of frame height. The prompt tells the model to say so; a caption that confidently names an action at that scale is the failure to look for.
 - **Repetition.** Many clips from one session share scenery. A model that writes near-identical captions for different moments is useless for retrieval even when each caption reads well.
