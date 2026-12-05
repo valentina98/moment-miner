@@ -1,6 +1,7 @@
 import csv
 import json
 import types
+from importlib.resources import files as pkg_files
 from pathlib import Path
 
 import numpy as np
@@ -608,6 +609,34 @@ def test_prompt_can_come_from_a_file(tmp_path):
     p = tmp_path / "mine.txt"
     p.write_text("{n} frames, {span:.0f}s")
     assert load_prompt(str(p)) == "{n} frames, {span:.0f}s"
+
+
+def test_prompt_file_needs_no_extension(tmp_path):
+    p = tmp_path / "mine"
+    p.write_text("{n} frames, {span:.0f}s")
+    assert load_prompt(str(p)) == "{n} frames, {span:.0f}s"
+
+
+def test_a_folder_or_empty_name_is_not_read_as_a_prompt_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "parkour").mkdir()
+    assert load_prompt("parkour") == load_prompt(str(pkg_files("moment_miner") / "templates" / "caption_parkour.txt"))
+    with pytest.raises(ValueError, match="unknown caption prompt: ''"):
+        load_prompt("")
+
+
+def test_a_prompt_file_is_found_by_its_host_path(tmp_path, monkeypatch):
+    inside = tmp_path / "data"
+    inside.mkdir()
+    (inside / "mine").write_text("{n} frames")
+    monkeypatch.setenv("MM_HOST_PATHS", f"{inside}=/home/me/.mm_data")
+    assert load_prompt("/home/me/.mm_data/mine") == "{n} frames"
+
+
+def test_every_backend_refuses_an_unknown_prompt():
+    for model in ("mock", "claude-haiku-4-5"):
+        with pytest.raises(ValueError, match="unknown caption prompt: 'nope'"):
+            get_caption_backend(model, prompt="nope")
 
 
 def test_unknown_prompt_names_the_shipped_ones():
