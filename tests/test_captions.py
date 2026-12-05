@@ -610,6 +610,18 @@ def test_prompt_can_come_from_a_file(tmp_path):
     assert load_prompt(str(p)) == "{n} frames, {span:.0f}s"
 
 
+def test_prompt_file_needs_no_extension(tmp_path):
+    p = tmp_path / "mine"
+    p.write_text("{n} frames, {span:.0f}s")
+    assert load_prompt(str(p)) == "{n} frames, {span:.0f}s"
+
+
+def test_every_backend_refuses_an_unknown_prompt():
+    for model in ("mock", "claude-haiku-4-5"):
+        with pytest.raises(ValueError, match="unknown caption prompt: 'nope'"):
+            get_caption_backend(model, prompt="nope")
+
+
 def test_unknown_prompt_names_the_shipped_ones():
     with pytest.raises(ValueError, match="general"):
         load_prompt("nope")

@@ -385,6 +385,7 @@ def test_term_and_hup_unwind_like_ctrl_c(tmp_path):
 def test_a_caption_prompt_or_model_the_backend_refuses_is_one_error_line(tmp_path):
     cases = ((["--model", "claude-haiku-4-5", "--caption-prompt", "nope"],
               "unknown caption prompt: 'nope'"),
+             (["--model", "mock", "--caption-prompt", "nope"], "unknown caption prompt: 'nope'"),
              (["--model", "claude-haiku-4-5", "--caption-prompt", str(tmp_path)], "directory"),
              (["--model", "nope"], "unknown caption backend: 'nope'"))
     (tmp_path / "x.d").mkdir()
