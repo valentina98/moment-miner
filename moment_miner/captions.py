@@ -250,7 +250,7 @@ def still_times(t0: float, t1: float,
                 rate: float = DEFAULT_STILLS_PER_SECOND) -> list[float]:
     """When to take a segment's stills: `rate` a second and at least one, each
     at the centre of an equal slice of [t0, t1]."""
-    n = max(1, round((t1 - t0) * rate))
+    n = max(1, int((t1 - t0) * rate + 0.5))  # half up: round() halves to even
     return [t0 + (i + 0.5) * (t1 - t0) / n for i in range(n)]
 
 

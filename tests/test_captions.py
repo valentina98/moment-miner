@@ -153,6 +153,11 @@ def test_stills_sit_at_slice_centres_one_a_second():
     assert still_times(0.0, 8.0, 0.25) == [2.0, 6.0]
 
 
+def test_a_half_still_rounds_up():
+    assert len(still_times(0.0, 10.0, 0.25)) == 3
+    assert len(still_times(0.0, 14.0, 0.25)) == 4
+
+
 def test_a_shorter_window_gets_fewer_stills_and_never_none():
     assert len(still_times(0.0, 4.0)) == 4
     assert still_times(0.0, 0.4) == [0.2]
