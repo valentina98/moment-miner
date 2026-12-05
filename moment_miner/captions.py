@@ -206,7 +206,7 @@ def load_prompt(name_or_path: str = DEFAULT_PROMPT) -> str:
     to copy when writing your own.
     """
     path = Path(name_or_path)
-    if path.suffix and path.exists():
+    if path.exists():
         return _strip_comments(path.read_text(encoding="utf-8"))
     shipped = pkg_files("moment_miner") / "templates" / f"caption_{name_or_path}.txt"
     if not shipped.is_file():
@@ -527,6 +527,9 @@ class ClaudeCaptionBackend(CaptionBackend):
 
 def get_caption_backend(name: str, **kwargs) -> CaptionBackend:
     if name == "mock":
+        # The mock captions without a prompt; loading it still refuses a name
+        # that a real model would refuse, so a typo fails in tests too.
+        load_prompt(kwargs.get("prompt", DEFAULT_PROMPT))
         return MockCaptionBackend()
     if name.startswith("claude-"):
         return ClaudeCaptionBackend(name, **kwargs)
