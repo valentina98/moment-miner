@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from .guard import writable
+from .hostpaths import in_container
 
 # Frames are sampled evenly across the whole window, in time order, so the
 # model can say what changes rather than describe one instant.
@@ -205,8 +206,8 @@ def load_prompt(name_or_path: str = DEFAULT_PROMPT) -> str:
     what can be searched, and that differs per corpus. `general` is the one
     to copy when writing your own.
     """
-    path = Path(name_or_path)
-    if path.exists():
+    path = Path(in_container(name_or_path))
+    if path.is_file():
         return _strip_comments(path.read_text(encoding="utf-8"))
     shipped = pkg_files("moment_miner") / "templates" / f"caption_{name_or_path}.txt"
     if not shipped.is_file():
