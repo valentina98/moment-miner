@@ -53,11 +53,13 @@ GPUS     ?=
 # long run and revokes the old one, so while the run lasts the host copies it
 # again every 5 s, rewriting the file in place: a file mounted on its own does
 # not follow a rename. `caption` runs docker in the background and waits on it,
-# so these traps still run: they stop the docker client, which stops the
-# container, and remove the token file, which an exec of docker would skip.
+# so these traps still run: they stop the docker client, wait until it and the
+# container are gone, and remove the token file, which an exec of docker would
+# skip. ref and run start empty so the trap never kills a pid from the caller's
+# environment.
 CLAUDE_CREDS ?= $(HOME)/.claude/.credentials.json
 TOKEN_COPY = python3 -c 'import json, os, sys; p = sys.argv[1]; e = (json.load(open(p)) if os.path.exists(p) else {}).get("claudeAiOauth") or {}; t = e.get("accessToken"); json.dump({"claudeAiOauth": {"accessToken": t}} if isinstance(t, str) and t else {}, sys.stdout)' "$(CLAUDE_CREDS)"
-TOKEN_FILE = tok=$$(mktemp) && new=$$(mktemp) && trap 'kill $$ref $$run 2>/dev/null; rm -f "$$tok" "$$new"' EXIT && trap 'exit 129' HUP && trap 'exit 130' INT TERM && \
+TOKEN_FILE = ref= && run= && tok=$$(mktemp) && new=$$(mktemp) && trap 'kill $$ref $$run 2>/dev/null; [ -z "$$run" ] || wait $$run; rm -f "$$tok" "$$new"' EXIT && trap 'exit 129' HUP && trap 'exit 130' INT TERM && \
 	$(TOKEN_COPY) > "$$tok" && \
 	{ while sleep 5 && kill -0 $$$$ 2>/dev/null; do $(TOKEN_COPY) > "$$new" && { cmp -s "$$new" "$$tok" || cat "$$new" > "$$tok"; }; done </dev/null >/dev/null 2>&1 & ref=$$!; } &&
 TOKEN_MOUNT = -v "$$tok":/tmp/.claude/.credentials.json:ro
