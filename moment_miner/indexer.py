@@ -245,14 +245,15 @@ def caption_indexed(
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
     unfilled_before = caption_backend.unfilled
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
+        cached = {} if force else {r["id"]: cache.get(r["id"]) for r in rows}
         to_send = sum(len(still_times(r["t0"], r["t1"], stills_per_second))
-                      for r in rows if force or cache.get(r["id"]) is None)
+                      for r in rows if cached.get(r["id"]) is None)
         log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, "
             f"{to_send} stills to send)")
         try:
             for r in sorted(rows, key=lambda r: r["t0"]):
                 t0, t1 = r["t0"], r["t1"]
-                axes = None if force else cache.get(r["id"])
+                axes = cached.get(r["id"])
                 if axes is None:
                     stills = extract_stills(
                         path, still_times(t0, t1, stills_per_second),
