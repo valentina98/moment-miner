@@ -52,10 +52,14 @@ GPUS     ?=
 # deletes it however the run ends. Claude Code refreshes that token during a
 # long run and revokes the old one, so while the run lasts the host copies it
 # again every 5 s, rewriting the file in place: a file mounted on its own does
-# not follow a rename.
+# not follow a rename. `caption` runs docker in the background and waits on it,
+# so these traps still run: they stop the docker client, wait until it and the
+# container are gone, and remove the token file, which an exec of docker would
+# skip. ref and run start empty so the trap never kills a pid from the caller's
+# environment.
 CLAUDE_CREDS ?= $(HOME)/.claude/.credentials.json
 TOKEN_COPY = python3 -c 'import json, os, sys; p = sys.argv[1]; e = (json.load(open(p)) if os.path.exists(p) else {}).get("claudeAiOauth") or {}; t = e.get("accessToken"); json.dump({"claudeAiOauth": {"accessToken": t}} if isinstance(t, str) and t else {}, sys.stdout)' "$(CLAUDE_CREDS)"
-TOKEN_FILE = tok=$$(mktemp) && new=$$(mktemp) && trap 'kill $$ref 2>/dev/null; rm -f "$$tok" "$$new"' EXIT && trap 'exit 129' HUP && trap 'exit 130' INT TERM && \
+TOKEN_FILE = ref= && run= && tok=$$(mktemp) && new=$$(mktemp) && trap 'kill $$ref $$run 2>/dev/null; [ -z "$$run" ] || wait $$run; rm -f "$$tok" "$$new"' EXIT && trap 'exit 129' HUP && trap 'exit 130' INT TERM && \
 	$(TOKEN_COPY) > "$$tok" && \
 	{ while sleep 5 && kill -0 $$$$ 2>/dev/null; do $(TOKEN_COPY) > "$$new" && { cmp -s "$$new" "$$tok" || cat "$$new" > "$$tok"; }; done </dev/null >/dev/null 2>&1 & ref=$$!; } &&
 TOKEN_MOUNT = -v "$$tok":/tmp/.claude/.credentials.json:ro
@@ -67,8 +71,10 @@ TOKEN_MOUNT = -v "$$tok":/tmp/.claude/.credentials.json:ro
 # --init: the container's PID 1 gets only the signals it handles, so an init
 # takes that place and passes TERM and HUP on, whatever the image runs; a
 # closed terminal then ends the run.
+# exec: make passes TERM only to the recipe's shell, so the shell becomes the
+# docker client, which passes the signal on to the container.
 RUN_NO_KEYS = $(if $(filter /%,$(DATA) $(CACHE) $(abspath $(OUT))),mkdir -p $(filter /%,$(DATA) $(CACHE) $(abspath $(OUT))) &&,) \
-	docker run --rm --init $(GPUS) \
+	exec docker run --rm --init $(GPUS) \
 	--user $(shell id -u):$(shell id -g) -e HOME=/tmp -e XDG_CACHE_HOME=/cache \
 	$(HOST_PATHS) \
 	-v $(abspath $(VIDEOS)):/videos:ro \
@@ -91,7 +97,7 @@ dev-image:
 	docker build -t $(IMAGE):dev .
 
 test: dev-image
-	docker run --rm --init $(IMAGE):dev
+	exec docker run --rm --init $(IMAGE):dev
 
 # Each target runs the mm command of the same name; ARGS adds options to any of them.
 # Measures this machine once on 24 s of SUB (a video), so `index` can print an ETA; index runs it itself when missing.
@@ -103,7 +109,7 @@ index: image
 
 # Captions an index that already exists; the only target that can spend.
 caption: image
-	$(TOKEN_FILE) $(RUN) $(TOKEN_MOUNT) $(IMAGE) caption /videos/$(SUB) $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt $(CAPTION_PROMPT),) $(PROFILE_OPT) $(ARGS)
+	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) caption /videos/$(SUB) $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt $(CAPTION_PROMPT),) $(PROFILE_OPT) $(ARGS) & } && run=$$! && wait $$run
 
 search: image
 	$(RUN_NO_KEYS) $(IMAGE) search "$(Q)" -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
