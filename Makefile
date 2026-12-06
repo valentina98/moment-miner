@@ -15,7 +15,8 @@ PROJECT  ?=
 DATA     ?= $(HOME)/.mm_data
 CACHE    ?= $(HOME)/.cache/moment-miner
 SUB      ?= .
-# SUB is the folder under VIDEOS a command works on (a video, for `calibrate`).
+# SUB is the folder under VIDEOS a command works on (a video, for `calibrate`;
+# a folder or one video, for `caption`).
 # LABELS is the labels file `annotate` writes and `eval` scores, a host path under
 # DATA or VIDEOS [default: DATA/labels.csv].
 LABELS   ?=

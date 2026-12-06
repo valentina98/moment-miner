@@ -534,14 +534,49 @@ def test_mm_caption_takes_one_video(tmp_path, synthetic_video, portrait_video):
     index_pending(manifest, store, MockBackend(), use_asr=False, log=lambda *a: None)
     assert {Path(r["path"]).name for r in store.segments()} == {"test_video.mp4", "portrait.mp4"}
 
-    result = CliRunner().invoke(main, [
-        "--data-dir", str(tmp_path / "data"), "caption", str(portrait_video),
-        "--model", "mock", "--backend", "mock"])
+    def caption(path, *args):
+        return CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "caption",
+                                         str(path), "--model", "mock", "--backend", "mock", *args])
+
+    result = caption(portrait_video)
     assert result.exit_code == 0, result.output
     assert "'videos': 1, 'captioned': 2" in result.output
     captioned = {Path(r["path"]).name for r in SegmentStore(tmp_path / "data", "mock").segments()
                  if r["text"]}
     assert captioned == {"portrait.mp4"}
+
+    # The folder pass then buys the other video; --force on one video buys
+    # that one again and no other.
+    assert "'videos': 2, 'captioned': 2, 'reused': 2" in caption(tmp_path).output
+    assert "'videos': 1, 'captioned': 2, 'reused': 0" in caption(portrait_video, "--force").output
+
+
+@requires_ffmpeg
+def test_mm_caption_refuses_a_file_the_index_does_not_hold(tmp_path, synthetic_video):
+    from click.testing import CliRunner
+
+    from moment_miner.cli import main
+
+    _indexed(tmp_path, synthetic_video)
+    other = tmp_path / "notes.txt"
+    other.write_text("x")
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "caption",
+                                       str(other), "--model", "mock", "--backend", "mock"])
+    assert result.exit_code == 1 and "notes.txt is not in the index" in result.output
+
+
+@requires_ffmpeg
+def test_mm_caption_takes_a_video_that_is_a_link(tmp_path, synthetic_video):
+    """The index holds a linked video under the link's own path."""
+    from moment_miner.indexer import caption_indexed
+
+    links = tmp_path / "links"
+    links.mkdir()
+    (links / "linked.mp4").symlink_to(synthetic_video)
+    manifest, store = _indexed(tmp_path, links / "linked.mp4")
+    counts = caption_indexed(manifest, store, Recording(), links / "linked.mp4",
+                             data_dir=tmp_path / "data", log=lambda *a: None)
+    assert counts["videos"] == 1 and counts["captioned"] == 2
 
 
 @requires_ffmpeg

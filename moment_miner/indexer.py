@@ -247,11 +247,17 @@ def caption_indexed(
     caption_backend.preflight()
     cache = CaptionCache(data_dir, caption_set)
     feeds_search = caption_set == DEFAULT_SET
-    target = str(Path(folder).resolve()).rstrip(os.sep)
+    # The index holds a video under its folder's real path and its own name,
+    # link or not, so only a folder is resolved whole.
+    named = Path(folder)
+    one_video = not named.is_dir()
+    target = str(named.parent.resolve() / named.name if one_video else named.resolve()).rstrip(os.sep)
     by_path = defaultdict(list)
     for r in store.segments():
         if r["path"] == target or r["path"].startswith(target + os.sep):
             by_path[r["path"]].append(r)
+    if one_video and not by_path:
+        raise RuntimeError(f"{on_host(target)} is not in the index; `mm index` its folder first")
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
     unfilled_before = caption_backend.unfilled
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
