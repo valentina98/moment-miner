@@ -293,8 +293,8 @@ def _frame_size(ctx, param, value):
               help="Box the stills are fitted in, independent of the "
                    "embedding's raster. A still keeps the shape of the video "
                    "as it is played, and a portrait video gets the box turned "
-                   "(360x640). Stills wider than 640 px are downscaled before "
-                   "sending.")
+                   "(360x640). A still longer than 640 px on its long side is "
+                   "downscaled before sending.")
 @click.option("--caption-set", default="default", show_default=True, callback=_set_name,
               help="Keep this pass's captions under NAME in the cache, e.g. to "
                    "compare two prompts with `mm caption-compare default NAME`. "
