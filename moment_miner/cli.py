@@ -290,9 +290,11 @@ def _frame_size(ctx, param, value):
               help="Which index to caption. The embedding model is not loaded.")
 @click.option("--frame-size", default="640x360", show_default=True,
               callback=_frame_size,
-              help="Raster the stills are decoded at, independent of the "
-                   "embedding's. Stills wider than 640 px are downscaled "
-                   "before sending.")
+              help="Box the stills are fitted in, independent of the "
+                   "embedding's raster. A still keeps the shape of the video "
+                   "as it is played, and a portrait video gets the box turned "
+                   "(360x640). Stills wider than 640 px are downscaled before "
+                   "sending.")
 @click.option("--caption-set", default="default", show_default=True, callback=_set_name,
               help="Keep this pass's captions under NAME in the cache, e.g. to "
                    "compare two prompts with `mm caption-compare default NAME`. "

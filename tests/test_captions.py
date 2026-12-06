@@ -481,8 +481,20 @@ def test_caption_pass_decodes_at_its_own_raster(tmp_path, synthetic_video):
     caption_indexed(manifest, store, be, synthetic_video.parent,
                     frame_w=200, frame_h=120, data_dir=tmp_path / "data", log=lambda *a: None)
     assert (120, 200) != (FRAME_H, FRAME_W)
-    # A still a second: the two 8 s windows take eight each.
-    assert be.shapes == [(8, 120, 200, 3)] * 2
+    # A still a second: the two 8 s windows take eight each. The video is
+    # 4:3, so it fills the height of the 200x120 box and not its width.
+    assert be.shapes == [(8, 120, 160, 3)] * 2
+
+
+@requires_ffmpeg
+def test_a_portrait_video_is_captioned_from_upright_stills(tmp_path, portrait_video):
+    from moment_miner.indexer import caption_indexed
+
+    manifest, store = _indexed(tmp_path, portrait_video)
+    be = Recording()
+    caption_indexed(manifest, store, be, portrait_video.parent,
+                    frame_w=200, frame_h=120, data_dir=tmp_path / "data", log=lambda *a: None)
+    assert be.shapes == [(8, 160, 120, 3)] * 2
 
 
 @requires_ffmpeg

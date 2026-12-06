@@ -83,9 +83,11 @@ def encode_frames(video: Path, t0: float, t1: float) -> list[str]:
     """The stills a default `mm caption` pass sends, so the judge sees what the
     caption was written from."""
     from .captions import _encode, still_times
-    from .frames import FRAME_H, FRAME_W, extract_stills
+    from .frames import FRAME_H, FRAME_W, extract_stills, still_size
+    from .probe import probe
 
-    return [_encode(f) for f in extract_stills(str(video), still_times(t0, t1), FRAME_W, FRAME_H)]
+    size = still_size(probe(str(video)), FRAME_W, FRAME_H)
+    return [_encode(f) for f in extract_stills(str(video), still_times(t0, t1), *size)]
 
 
 def balanced_order(n_segments: int, n_sets: int, seed: int) -> list[list[int]]:

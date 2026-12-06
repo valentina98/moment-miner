@@ -20,6 +20,10 @@ def probe(path: str) -> dict:
     timecode = next((t["timecode"] for t in [*(s.get("tags") or {} for s in info["streams"]),
                                               info["format"].get("tags") or {}]
                      if t.get("timecode")), None)
+    # A camera held upright stores the frames lying down and marks the turn:
+    # in the display matrix, or in the older `rotate` tag.
+    rotation = next((d["rotation"] for d in v.get("side_data_list") or [] if "rotation" in d),
+                    (v.get("tags") or {}).get("rotate") or 0)
     return {
         "duration": float(info["format"].get("duration") or v.get("duration") or 0),
         # When the camera was set. Reported, never depended on: a camera with
@@ -27,6 +31,7 @@ def probe(path: str) -> dict:
         "shot_at": (info["format"].get("tags") or {}).get("creation_time"),
         "width": v.get("width"),
         "height": v.get("height"),
+        "rotation": int(float(rotation)),
         "codec": v.get("codec_name"),
         "profile": v.get("profile"),
         "bit_rate": int(v["bit_rate"]) if v.get("bit_rate") else None,
