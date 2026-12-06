@@ -13,7 +13,7 @@ from .captions import (
     still_times,
 )
 from .embeddings.base import EmbeddingBackend
-from .frames import FRAME_H, FRAME_W, extract_stills, extract_windows
+from .frames import FRAME_H, FRAME_W, extract_stills, extract_windows, still_size
 from .guard import WriteRefused
 from .hostpaths import on_host
 from .manifest import Manifest
@@ -260,13 +260,13 @@ def caption_indexed(
         log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, "
             f"{to_send} stills to send)")
         try:
+            size = still_size(probe(path), frame_w, frame_h) if to_send else None
             for r in sorted(rows, key=lambda r: r["t0"]):
                 t0, t1 = r["t0"], r["t1"]
                 axes = cached.get(r["id"])
                 if axes is None:
                     stills = extract_stills(
-                        path, still_times(t0, t1, stills_per_second),
-                        frame_w, frame_h)
+                        path, still_times(t0, t1, stills_per_second), *size)
                     if len(stills) == 0:
                         log(f"    {r['id']}: no frames decoded, skipped")
                         continue

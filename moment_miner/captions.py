@@ -37,7 +37,8 @@ from .hostpaths import in_container
 # crowded together. One a second by default: on the 12 eval labels, 2 / 4 / 8
 # stills per 8 s window gave MRR 0.51 / 0.56 / 0.62 (#64).
 DEFAULT_STILLS_PER_SECOND = 1.0
-FRAME_WIDTH = 640
+# The longer side of a still as sent; a larger one is downscaled.
+MAX_STILL_SIDE = 640
 
 # Every axis a prompt may ask, in storage order: the captions table, the axis
 # table and `mm probe --axis` have a column for each. Every prompt asks the same
@@ -258,8 +259,9 @@ def _encode(frame: np.ndarray) -> str:
     from PIL import Image
 
     img = Image.fromarray(frame)
-    if img.width > FRAME_WIDTH:
-        img = img.resize((FRAME_WIDTH, round(img.height * FRAME_WIDTH / img.width)))
+    if max(img.size) > MAX_STILL_SIDE:
+        scale = MAX_STILL_SIDE / max(img.size)
+        img = img.resize((round(img.width * scale), round(img.height * scale)))
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=85)
     return base64.standard_b64encode(buf.getvalue()).decode()
