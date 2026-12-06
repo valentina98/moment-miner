@@ -285,6 +285,31 @@ def test_index_skip_removes_an_indexed_video_and_says_so(tmp_path, synthetic_vid
     assert SegmentStore(data_dir, "mock").count() == 0
 
 
+@requires_ffmpeg
+def test_index_max_duration_leaves_a_longer_video_for_a_later_run(tmp_path, synthetic_video):
+    """The video is 10 s."""
+    from moment_miner.store import SegmentStore
+    data_dir = tmp_path / "mm_data"
+
+    def index(*args):
+        return CliRunner().invoke(main, ["--data-dir", str(data_dir), "index",
+                                         str(synthetic_video.parent), "--backend", "mock",
+                                         "--no-asr", *args])
+
+    r = index("--max-duration", "5")
+    assert r.exit_code == 0, r.output
+    assert "test_video.mp4 (10s): longer than --max-duration 5s, left out" in r.output
+    assert "estimate: 0 video(s)" in r.output and "'too_long': 1" in r.output
+    assert SegmentStore(data_dir, "mock").count() == 0
+    r = index("--max-duration", "10")
+    assert r.exit_code == 0, r.output
+    indexed = SegmentStore(data_dir, "mock").count()
+    assert indexed > 0
+    r = index("--max-duration", "5", "--no-estimate")
+    assert r.exit_code == 0, r.output
+    assert SegmentStore(data_dir, "mock").count() == indexed
+
+
 def _segments_for_two_models(data_dir, m):
     """A row per indexed video in two models' tables, as two backends leave them."""
     from moment_miner.store import SegmentStore
