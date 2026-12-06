@@ -31,6 +31,24 @@ def extract_frames(
     return buf[: k * w * h * 3].reshape(k, h, w, 3)
 
 
+def still_size(info: dict, w: int, h: int) -> tuple[int, int]:
+    """(width, height) of a still that keeps the shape of the video as it is
+    played, fitted inside the w x h box; for a portrait video the box is
+    turned, so it gets as many pixels as a landscape one. `info` is the
+    video's `probe`.
+
+    A caption model has no fixed input shape, so a still scaled to w x h
+    whatever the source would show it a 9:16 video squashed to a third of its
+    height."""
+    vw, vh = info["width"], info["height"]
+    if info["rotation"] % 180:
+        vw, vh = vh, vw
+    if (vh > vw) != (h > w):
+        w, h = h, w
+    scale = min(w / vw, h / vh)
+    return max(1, round(vw * scale)), max(1, round(vh * scale))
+
+
 def extract_stills(path: str, times, w: int, h: int) -> np.ndarray:
     """One RGB frame at each of `times` → (k, h, w, 3) uint8.
 

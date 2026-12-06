@@ -51,3 +51,17 @@ def silent_video(tmp_path):
         check=True, capture_output=True,
     )
     return out
+
+
+@pytest.fixture
+def portrait_video(tmp_path, synthetic_video):
+    """The 320x240 fixture marked as filmed with the camera turned, as a
+    phone or a Canon held upright stores it: played back it is 240x320."""
+    (tmp_path / "portrait").mkdir()
+    out = tmp_path / "portrait" / "portrait.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", str(synthetic_video), "-c", "copy",
+         "-metadata:s:v:0", "rotate=90", str(out)],
+        check=True, capture_output=True,
+    )
+    return out
