@@ -299,6 +299,7 @@ def test_index_max_duration_leaves_a_longer_video_for_a_later_run(tmp_path, synt
     r = index("--max-duration", "5")
     assert r.exit_code == 0, r.output
     assert "test_video.mp4 (10s): longer than --max-duration 5s, left out" in r.output
+    assert "0 segments, 1 longer than --max-duration left out" in r.output
     assert "estimate: 0 video(s)" in r.output and "'too_long': 1" in r.output
     assert SegmentStore(data_dir, "mock").count() == 0
     r = index("--max-duration", "10")
