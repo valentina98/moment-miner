@@ -103,18 +103,22 @@ def calibrate(data_dir, backend, video, log=print, seconds: float = SAMPLE_S) ->
     return entry
 
 
-def estimate(rows, rate: dict, win: float,
-             stride: float) -> tuple[int, float, float, dict[str, str]]:
-    """(segments, video seconds, estimated seconds, {path: error}) for the
-    videos in `rows`. A file that cannot be probed is left out of the sums and
-    returned with its error."""
-    segments, seconds, failed = 0, 0.0, {}
+def estimate(rows, rate: dict, win: float, stride: float,
+             max_duration: float | None = None) -> tuple[int, float, float, dict[str, str], list[str]]:
+    """(segments, video seconds, estimated seconds, {path: error}, too long)
+    for the videos in `rows`. A file that cannot be probed is left out of the
+    sums and returned with its error; one longer than `max_duration` seconds is
+    left out and returned in the last list, as the index pass leaves it out."""
+    segments, seconds, failed, too_long = 0, 0.0, {}, []
     for row in rows:
         try:
             duration = probe(row["path"])["duration"]
         except Exception as e:
             failed[row["path"]] = f"{type(e).__name__}: {e}"
             continue
+        if max_duration is not None and duration > max_duration:
+            too_long.append(row["path"])
+            continue
         seconds += duration
         segments += len(list(windows(duration, win, stride)))
-    return segments, seconds, segments * rate["s_per_segment"], failed
+    return segments, seconds, segments * rate["s_per_segment"], failed, too_long
