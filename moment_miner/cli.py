@@ -275,7 +275,7 @@ def _frame_size(ctx, param, value):
 
 @main.command(
     epilog="Caption prompts: " + ", ".join(_prompt_names()))
-@click.argument("folder", type=UserPath(exists=True, file_okay=False))
+@click.argument("folder", type=UserPath(exists=True))
 @click.option("--model", default="claude-haiku-4-5", show_default=True,
               help="Claude model id, or 'mock'. Spends session quota via "
                    "Claude Code credentials; ANTHROPIC_API_KEY spends money "
@@ -312,7 +312,10 @@ def _frame_size(ctx, param, value):
 @click.pass_obj
 def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend, frame_size,
             caption_set, caption_prompt, stills_per_second, force):
-    """Caption the already-indexed segments under FOLDER.
+    """Caption the already-indexed segments under FOLDER, or of one video.
+
+    FOLDER may name a single video, so that --force buys new captions for
+    that video alone.
 
     The only command that captions or spends. Reads the segments from the
     index instead of re-embedding, decodes only the stills each caption

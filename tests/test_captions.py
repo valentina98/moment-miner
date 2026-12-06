@@ -517,6 +517,34 @@ def test_caption_pass_skips_segments_the_cache_has(tmp_path, synthetic_video):
 
 
 @requires_ffmpeg
+def test_mm_caption_takes_one_video(tmp_path, synthetic_video, portrait_video):
+    """Two videos are indexed; naming one captions only its segments."""
+    from click.testing import CliRunner
+
+    from moment_miner.cli import main
+    from moment_miner.embeddings.mock import MockBackend
+    from moment_miner.indexer import index_pending
+    from moment_miner.manifest import Manifest
+    from moment_miner.store import SegmentStore
+
+    manifest = Manifest(tmp_path / "data" / "manifest.db")
+    for video in (synthetic_video, portrait_video):
+        manifest.scan(video.parent)
+    store = SegmentStore(tmp_path / "data", "mock")
+    index_pending(manifest, store, MockBackend(), use_asr=False, log=lambda *a: None)
+    assert {Path(r["path"]).name for r in store.segments()} == {"test_video.mp4", "portrait.mp4"}
+
+    result = CliRunner().invoke(main, [
+        "--data-dir", str(tmp_path / "data"), "caption", str(portrait_video),
+        "--model", "mock", "--backend", "mock"])
+    assert result.exit_code == 0, result.output
+    assert "'videos': 1, 'captioned': 2" in result.output
+    captioned = {Path(r["path"]).name for r in SegmentStore(tmp_path / "data", "mock").segments()
+                 if r["text"]}
+    assert captioned == {"portrait.mp4"}
+
+
+@requires_ffmpeg
 def test_mm_caption_cli(tmp_path, synthetic_video):
     from click.testing import CliRunner
 

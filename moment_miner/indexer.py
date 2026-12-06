@@ -228,7 +228,8 @@ def caption_indexed(
     force: bool = False,
     log=print,
 ) -> dict:
-    """Caption segments already in the store, without touching their vectors.
+    """Caption segments already in the store, without touching their vectors:
+    those of the videos under `folder`, or of the one video it names.
 
     Captioning and embedding change on different cadences -- a new caption
     model, prompt or raster should not cost a re-index -- so this reads the
@@ -246,10 +247,10 @@ def caption_indexed(
     caption_backend.preflight()
     cache = CaptionCache(data_dir, caption_set)
     feeds_search = caption_set == DEFAULT_SET
-    prefix = str(Path(folder).resolve()).rstrip(os.sep) + os.sep
+    target = str(Path(folder).resolve()).rstrip(os.sep)
     by_path = defaultdict(list)
     for r in store.segments():
-        if r["path"].startswith(prefix):
+        if r["path"] == target or r["path"].startswith(target + os.sep):
             by_path[r["path"]].append(r)
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
     unfilled_before = caption_backend.unfilled
