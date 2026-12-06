@@ -95,11 +95,17 @@ def help_cmd(ctx, command):
                    "matched against the path under FOLDER: `edited/`, `2M4A7515.MP4`, "
                    "`*-merged-*`. Repeatable. A video already indexed that matches is "
                    "removed from the index.")
+@click.option("--max-duration", type=click.FloatRange(min=0, min_open=True), metavar="SECONDS",
+              help="Leave out videos longer than SECONDS in this run. They stay "
+                   "pending, so a run without the limit indexes them; a video "
+                   "already indexed stays in the index.")
 @click.pass_obj
-def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, estimate, skip):
+def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, estimate, skip,
+          max_duration):
     """Scan FOLDER recursively and index new, changed and failed videos.
 
-    Skips the clips this tool exported, and videos matching --skip.
+    Skips the clips this tool exported, videos matching --skip, and videos
+    longer than --max-duration.
 
     Never captions and never spends: `mm caption` does that. A re-indexed
     segment keeps the captions it already had.
@@ -132,7 +138,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     settings = index_settings(be.name, window, stride)
     _report_stale_elsewhere(manifest, settings, folder)
     pending = manifest.pending(settings, folder)
-    eta, segments, failed = (_estimate(data_dir, be, pending, window, stride, asr)
+    eta, segments, failed = (_estimate(data_dir, be, pending, window, stride, asr, max_duration)
                              if estimate and pending else (None, None, {}))
     store = SegmentStore(data_dir, be.name)
     started = time.time()
@@ -152,6 +158,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
             win=window, stride=stride, log=log, progress=bar.update,
             folder=folder,
             failed=failed,
+            max_duration=max_duration,
         )
     took = f"; took {(time.time() - started) / 60:.1f} min"
     if eta is not None:
@@ -159,7 +166,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     click.echo(f"done: {result}{took if pending else ''}")
 
 
-def _estimate(data_dir, be, pending, window, stride, asr):
+def _estimate(data_dir, be, pending, window, stride, asr, max_duration=None):
     """The ETA line, the segment count the progress bar fills, and the files
     whose probe failed here, which the index pass marks failed without waiting
     on the same hung probe a second time."""
@@ -171,15 +178,17 @@ def _estimate(data_dir, be, pending, window, stride, asr):
             click.echo("calibrating: first index on this machine, measuring its "
                        "speed once (about a minute)...")
             rate = calibrate(data_dir, be, pending[0]["path"], log=click.echo)
-        segments, seconds, eta, failed = estimate(pending, rate, window, stride)
+        segments, seconds, eta, failed, too_long = estimate(pending, rate, window, stride,
+                                                            max_duration)
     except Exception as e:
         click.echo(f"estimate: unavailable ({e})")
         return None, None, {}
     for path, error in failed.items():
         click.echo(f"estimate: {on_host(path)} could not be probed, skipped this run ({error})")
     note = "; speech recognition comes on top" if asr else ""
-    click.echo(f"estimate: {len(pending) - len(failed)} video(s), {seconds / 60:.1f} min of "
-               f"video, {segments} segments, ~{eta / 60:.1f} min at "
+    left_out = f", {len(too_long)} longer than --max-duration left out" if too_long else ""
+    click.echo(f"estimate: {len(pending) - len(failed) - len(too_long)} video(s), {seconds / 60:.1f} min of "
+               f"video, {segments} segments{left_out}, ~{eta / 60:.1f} min at "
                f"{rate['s_per_segment']} s/segment{note}")
     return eta, segments, failed
 
