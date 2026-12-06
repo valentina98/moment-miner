@@ -186,8 +186,9 @@ def _estimate(data_dir, be, pending, window, stride, asr, max_duration=None):
     for path, error in failed.items():
         click.echo(f"estimate: {on_host(path)} could not be probed, skipped this run ({error})")
     note = "; speech recognition comes on top" if asr else ""
+    left_out = f", {len(too_long)} longer than --max-duration left out" if too_long else ""
     click.echo(f"estimate: {len(pending) - len(failed) - len(too_long)} video(s), {seconds / 60:.1f} min of "
-               f"video, {segments} segments, ~{eta / 60:.1f} min at "
+               f"video, {segments} segments{left_out}, ~{eta / 60:.1f} min at "
                f"{rate['s_per_segment']} s/segment{note}")
     return eta, segments, failed
 
