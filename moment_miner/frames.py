@@ -40,8 +40,9 @@ def still_size(info: dict, w: int, h: int) -> tuple[int, int]:
     A caption model has no fixed input shape, so a still scaled to w x h
     whatever the source would show it a 9:16 video squashed to a third of its
     height."""
-    vw, vh = info["width"], info["height"]
-    if info["rotation"] % 180:
+    vw, vh = info["width"] * info["pixel_aspect"], info["height"]
+    # ffmpeg turns a quarter turn upright while decoding, and nothing else.
+    if info["rotation"] % 180 == 90:
         vw, vh = vh, vw
     if (vh > vw) != (h > w):
         w, h = h, w

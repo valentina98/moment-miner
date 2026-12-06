@@ -32,6 +32,9 @@ def probe(path: str) -> dict:
         "width": v.get("width"),
         "height": v.get("height"),
         "rotation": int(float(rotation)),
+        # Width of a pixel over its height: 1 unless the format stores a wide
+        # picture in fewer columns. ffprobe leaves it out or says 0:1 when unset.
+        "pixel_aspect": _ratio((v.get("sample_aspect_ratio") or "").replace(":", "/")) or 1.0,
         "codec": v.get("codec_name"),
         "profile": v.get("profile"),
         "bit_rate": int(v["bit_rate"]) if v.get("bit_rate") else None,
