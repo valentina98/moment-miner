@@ -319,4 +319,6 @@ def caption_indexed(
     counts["unfilled"] = caption_backend.unfilled - unfilled_before
     if feeds_search and (counts["captioned"] or counts["reused"]):
         store.rebuild_fts()
+        if axis_store is not None:
+            axis_store.compact()
     return counts
