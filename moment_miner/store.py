@@ -108,6 +108,14 @@ class SegmentStore:
                           values={"text": text, **(profile or {})})
 
     def rebuild_fts(self):
+        """Ends a pass that wrote rows: merges what it wrote into few files,
+        then rebuilds the full-text indexes over them.
+
+        Every `add`, `set_text` and `delete_path` leaves its own small file
+        and table version. LanceDB asks for `optimize` after more than 20
+        writes; it also removes versions older than its default of 7 days,
+        which keeps a search that is running while this pass ends readable."""
+        self.table.optimize()
         for column in ("text", *profile_axes()):
             self.table.create_index(column, config=FTS(), replace=True)
 
@@ -197,6 +205,11 @@ class AxisStore:
             )
         else:
             self.db.create_table(self.TABLE, rows)
+
+    def compact(self):
+        """As `SegmentStore.rebuild_fts` does for its table, without an index."""
+        if self._exists():
+            self.db.open_table(self.TABLE).optimize()
 
     def delete_path(self, path: str):
         if self._exists():
