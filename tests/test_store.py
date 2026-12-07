@@ -94,3 +94,19 @@ def test_a_finished_pass_leaves_the_table_in_one_piece(tmp_path):
     store.rebuild_fts()
     assert store.table.stats()["fragment_stats"]["num_fragments"] == 1
     assert len(store.search(vec, "kong", k=50)) == 30
+
+
+def test_the_axis_table_is_compacted_too(tmp_path):
+    from moment_miner.store import AxisStore
+
+    a = AxisStore(tmp_path)
+    a.compact()  # no table yet: nothing to do
+    for i in range(30):
+        a.add([{"id": f"v{i}:0.0", "path": f"/v{i}.mp4", "t0": 0.0, "t1": 8.0,
+                "action": "vault", "who": "one person", "scene": "a park",
+                "light": "sunny", "things": "rail", "move": ""}])
+    table = a.db.open_table(a.TABLE)
+    assert table.stats()["fragment_stats"]["num_fragments"] > 1
+    a.compact()
+    assert a.db.open_table(a.TABLE).stats()["fragment_stats"]["num_fragments"] == 1
+    assert len(a.all()) == 30

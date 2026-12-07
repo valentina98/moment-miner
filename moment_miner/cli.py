@@ -249,6 +249,7 @@ def _drop_videos(manifest, data_dir, paths):
             store.delete_path(path)
         axes.delete_path(path)
         manifest.forget(path)
+    axes.compact()
     for store in stores:
         if store.count():
             store.rebuild_fts()
