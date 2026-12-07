@@ -76,3 +76,37 @@ def test_a_tied_group_larger_than_k_is_cut_in_segment_order(tmp_path):
     store.add(rows([5, 3, 1, 4, 2, 0]))
     store.rebuild_fts()
     assert ranked(store) == first
+
+
+def test_a_finished_pass_leaves_the_table_in_one_piece(tmp_path):
+    """Each write is its own small file until the pass ends."""
+    import numpy as np
+
+    from moment_miner.store import SegmentStore
+
+    vec = np.ones(4, dtype=np.float32) / 2
+    store = SegmentStore(tmp_path, "mock")
+    for i in range(30):
+        store.add([{"id": f"v{i}:0.0", "video_id": f"v{i}", "path": f"/v{i}.mp4", "t0": 0.0,
+                    "t1": 8.0, "text": "", "vector": vec, "motion": 1.0}])
+        store.set_text(f"v{i}:0.0", "kong vault over a rail")
+    assert store.table.stats()["fragment_stats"]["num_fragments"] > 1
+    store.rebuild_fts()
+    assert store.table.stats()["fragment_stats"]["num_fragments"] == 1
+    assert len(store.search(vec, "kong", k=50)) == 30
+
+
+def test_the_axis_table_is_compacted_too(tmp_path):
+    from moment_miner.store import AxisStore
+
+    a = AxisStore(tmp_path)
+    a.compact()  # no table yet: nothing to do
+    for i in range(30):
+        a.add([{"id": f"v{i}:0.0", "path": f"/v{i}.mp4", "t0": 0.0, "t1": 8.0,
+                "action": "vault", "who": "one person", "scene": "a park",
+                "light": "sunny", "things": "rail", "move": ""}])
+    table = a.db.open_table(a.TABLE)
+    assert table.stats()["fragment_stats"]["num_fragments"] > 1
+    a.compact()
+    assert a.db.open_table(a.TABLE).stats()["fragment_stats"]["num_fragments"] == 1
+    assert len(a.all()) == 30
