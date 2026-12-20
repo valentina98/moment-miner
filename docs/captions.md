@@ -22,7 +22,7 @@ Captions are read back on every pass. `mm caption` buys only segments that don't
 
 ## The method
 
-**Segment geometry.** 8-second window, 4-second stride (`moment_miner/indexer.py`, overridable with `--window` / `--stride`). Segments start at 0 and step forward a stride at a time; a leftover under half a stride stretches the last segment to the video's end, and a larger one gets its own full-length segment ending there. So every segment is full length and the video's final frame is the final frame of a segment, whose last still falls in that final second.
+**Segment geometry.** 8-second window, 4-second stride (`moment_miner/indexer.py`, overridable with `--window` / `--stride`). Segments start at 0 and step forward a stride at a time; a leftover under half a stride stretches the last segment to the video's end, and a larger one gets its own full-length segment ending there. So every segment is at least a window long, unless the video itself is shorter, and the video's final frame is the final frame of a segment, whose last still falls in that final second.
 
 **Stills.** A segment gets a still a second, at the centre of each equal slice of it: an ordinary 8 s segment gets eight, at 0.5 s, 1.5 s and so on to 7.5 s, and a 4 s clip gets four. The last still falls in the final second because that is where the action resolves: the trick lands and recording stops. `--stills-per-second` sets the rate, at least one still a segment, and a profile can set it under `caption:`; on the 12 eval labels, 2 / 4 / 8 stills per 8 s window scored MRR 0.51 / 0.56 / 0.62 (#64). At 0.25, an 8 s segment gets two stills, at 2 s and 6 s.
 
