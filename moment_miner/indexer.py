@@ -377,9 +377,17 @@ def mark_indexed(
                 raise RuntimeError(f"{n} stills do not fit one request "
                                    f"({MAX_IMAGES} grids of {COLS * COLS})")
             stills = extract_stills(path, [(k + 0.5) * STEP_S for k in range(n)], TILE_W)
-            if len(stills) == 0:
-                raise RuntimeError("no frames decoded")
-            kept = kept_numbers(ask(backend, stills, dur), len(stills))
+            # Tiles are numbered in order, so a missing still would move every
+            # later number onto the wrong second.
+            if len(stills) != n:
+                raise RuntimeError(f"{len(stills)} of {n} stills decoded")
+            reply = ask(backend, stills, dur)
+            kept = kept_numbers(reply, n)
+            # A refusal or a cut-off reply is no judgment that nothing is worth
+            # keeping; marking every segment not important on it would drop
+            # their captions under --only-marked.
+            if not kept:
+                raise RuntimeError(f"no still number in the reply: {reply[:120]!r}")
             important = marks.put(rows, kept, backend.name)
             log(f"    {important} of {len(rows)} segments important")
             counts["videos"] += 1

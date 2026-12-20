@@ -130,3 +130,36 @@ def test_claude_backend_asks_with_the_images_the_text_and_the_token_limit():
     content = call["messages"][0]["content"]
     assert [c["type"] for c in content] == ["image", "image", "text"]
     assert call["max_tokens"] == 300
+
+
+@requires_ffmpeg
+def test_a_reply_without_a_still_number_leaves_the_video_unmarked(tmp_path, synthetic_video):
+    """A refusal or a cut-off reply is not a judgment that nothing is worth
+    keeping, so it must not mark every segment not important."""
+    from moment_miner.indexer import mark_indexed
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    lines = []
+    counts = mark_indexed(manifest, store, Replies("I cannot tell from these stills."),
+                          synthetic_video.parent, data_dir=tmp_path / "data", log=lines.append)
+    assert counts["errors"] == 1 and counts["videos"] == 0
+    assert any("no still number" in line for line in lines)
+    marks = MarkStore(tmp_path / "data")
+    assert {marks.get(r["id"]) for r in store.segments()} == {None}
+
+
+@requires_ffmpeg
+def test_a_still_that_does_not_decode_leaves_the_video_unmarked(tmp_path, synthetic_video, monkeypatch):
+    """Tiles are numbered in order, so one missing still would move every
+    later number to the wrong second."""
+    import moment_miner.indexer as indexer
+
+    real = indexer.extract_stills
+    monkeypatch.setattr(indexer, "extract_stills", lambda path, times, side: real(path, times, side)[1:])
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    backend = Replies("1, 2")
+    counts = indexer.mark_indexed(manifest, store, backend, synthetic_video.parent,
+                                  data_dir=tmp_path / "data", log=lambda *a: None)
+    assert counts["errors"] == 1 and backend.asked == []
+    assert {MarkStore(tmp_path / "data").get(r["id"]) for r in store.segments()} == {None}
+
