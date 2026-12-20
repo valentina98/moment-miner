@@ -11,7 +11,9 @@ dependencies = [
     "click>=8.1",
     # LosslessCut saves its projects as JSON5.
     "json5>=0.9",
-    "lancedb>=0.41",
+    # Older versions give identical captions different text scores while some
+    # rows sit outside the full-text index (#80); 0.42.1 is the first tested.
+    "lancedb>=0.42.1",
     "numpy>=1.26",
     # --skip patterns, matched the way .gitignore matches them.
     "pathspec>=1.1",
