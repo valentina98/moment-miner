@@ -33,8 +33,8 @@ def extract_frames(
 
 def extract_stills(path: str, times, max_side: int) -> np.ndarray:
     """One RGB frame at each of `times` → (k, h, w, 3) uint8, upright and in
-    the shape the video is played in, shrunk only when a side is over
-    `max_side`. A caption model takes any shape, so nothing is fitted to a box.
+    the shape of the stored frame (non-square pixels are not stretched),
+    shrunk only when a side is over `max_side`. A caption model takes any shape, so nothing is fitted to a box.
 
     A seek per still rather than a pass over the span: on a 4K 50 fps
     source, eight seeks into an 8 s window take 4.0 s and one pass over it
@@ -47,7 +47,9 @@ def extract_stills(path: str, times, max_side: int) -> np.ndarray:
             [ffmpeg_exe(), "-v", "error", "-ss", f"{t:.3f}", "-i", path,
              "-vf", f"scale='min(iw,{max_side})':'min(ih,{max_side})'"
                     ":force_original_aspect_ratio=decrease",
-             "-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-"],
+             # rgb24 keeps the PPM at 8 bits a channel; from 10-bit video
+             # ffmpeg would otherwise write 16.
+             "-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-pix_fmt", "rgb24", "-"],
             capture_output=True, check=True,
         )
         if proc.stdout:

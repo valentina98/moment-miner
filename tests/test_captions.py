@@ -473,16 +473,14 @@ def test_a_token_refused_twice_stops_the_caption_run(tmp_path, synthetic_video, 
 
 @requires_ffmpeg
 def test_caption_pass_decodes_at_its_own_raster(tmp_path, synthetic_video):
-    from moment_miner.frames import FRAME_H, FRAME_W
     from moment_miner.indexer import caption_indexed
 
     manifest, store = _indexed(tmp_path, synthetic_video)
     be = Recording()
     caption_indexed(manifest, store, be, synthetic_video.parent,
                     data_dir=tmp_path / "data", log=lambda *a: None)
-    assert (240, 320) != (FRAME_H, FRAME_W)
     # A still a second: the two 8 s windows take eight each, at the video's
-    # own 320x240, which no side over 640 px shrinks.
+    # own 320x240 rather than the embedding's 456x256.
     assert be.shapes == [(8, 240, 320, 3)] * 2
 
 
