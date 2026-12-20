@@ -647,6 +647,14 @@ def test_every_backend_refuses_an_unknown_prompt():
             get_caption_backend(model, prompt="nope")
 
 
+def test_every_backend_refuses_a_prompt_that_asks_no_axis(tmp_path):
+    p = tmp_path / "noaxes"
+    p.write_text("{n} frames, {span:.0f}s")
+    for model in ("mock", "claude-haiku-4-5"):
+        with pytest.raises(ValueError, match="asks no axis"):
+            get_caption_backend(model, prompt=str(p))
+
+
 def test_unknown_prompt_names_the_shipped_ones():
     with pytest.raises(ValueError, match="general"):
         load_prompt("nope")

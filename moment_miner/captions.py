@@ -535,9 +535,9 @@ class ClaudeCaptionBackend(CaptionBackend):
 
 def get_caption_backend(name: str, **kwargs) -> CaptionBackend:
     if name == "mock":
-        # The mock captions without a prompt; loading it still refuses a name
-        # that a real model would refuse, so a typo fails in tests too.
-        load_prompt(kwargs.get("prompt", DEFAULT_PROMPT))
+        # The mock captions without a prompt; checking it still refuses one
+        # that a real model would refuse, so a mistake fails in tests too.
+        prompt_axes(load_prompt(kwargs.get("prompt", DEFAULT_PROMPT)))
         return MockCaptionBackend()
     if name.startswith("claude-"):
         return ClaudeCaptionBackend(name, **kwargs)
