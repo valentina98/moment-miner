@@ -1,6 +1,7 @@
 import csv
 from collections import Counter
 import json as jsonlib
+import math
 import re
 import signal
 import time
@@ -62,6 +63,13 @@ def _prompt_names() -> list[str]:
     return prompt_names()
 
 
+def _finite(ctx, param, value):
+    # FloatRange lets nan and inf through, and neither makes a count or a limit.
+    if value is not None and not math.isfinite(value):
+        raise click.BadParameter(f"must be a finite number; got {value!r}")
+    return value
+
+
 @main.command(name="help")
 @click.argument("command", required=False)
 @click.pass_context
@@ -95,7 +103,7 @@ def help_cmd(ctx, command):
                    "matched against the path under FOLDER: `edited/`, `2M4A7515.MP4`, "
                    "`*-merged-*`. Repeatable. A video already indexed that matches is "
                    "removed from the index.")
-@click.option("--max-duration", type=click.FloatRange(min=0, min_open=True), metavar="SECONDS",
+@click.option("--max-duration", type=click.FloatRange(min=0, min_open=True), callback=_finite, metavar="SECONDS",
               help="Leave out videos longer than SECONDS in this run. They stay "
                    "pending, so a run without the limit indexes them; a video "
                    "already indexed stays in the index.")
@@ -295,7 +303,7 @@ def _frame_size(ctx, param, value):
 @click.option("--caption-prompt", default="general", show_default=True,
               help="Caption prompt: a shipped name (listed below) or a file path.")
 @click.option("--stills-per-second", default=1.0, show_default=True,
-              type=click.FloatRange(min=0, min_open=True),
+              type=click.FloatRange(min=0, min_open=True), callback=_finite,
               help="Stills sent per second of segment, at least one a segment, "
                    "each at the centre of an equal slice of it. Each still is "
                    "about width x height / 750 input tokens (~300 for a 16:9 "
@@ -450,7 +458,10 @@ def search(data_dir, query, k, backend, as_json, output, pad, static, static_max
     for h in hits:
         row = manifest.video(h["path"])
         h["t0"] = max(0.0, h["t0"] - pad)
-        h["t1"] = h["t1"] + pad if row is None else min(row["duration"], h["t1"] + pad)
+        # A video waiting for `mm index` (changed, or left out by
+        # --max-duration) keeps its rows but has no duration yet.
+        h["t1"] = h["t1"] + pad if row is None or row["duration"] is None \
+            else min(row["duration"], h["t1"] + pad)
     if as_json:
         click.echo(jsonlib.dumps(
             [{**{k_: h[k_] for k_ in ("t0", "t1", "score", "captions")}, "path": on_host(h["path"])}
@@ -919,7 +930,7 @@ def _profile(ctx, param, value):
             defaults.update(sections.get(ctx.info_name, {}))
             axes += profile_axes(
                 (profile.get("caption") or {}).get("caption-prompt", DEFAULT_PROMPT))
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         raise click.BadParameter(str(e), ctx, param) from e
     ctx.default_map = defaults
     ctx.meta[SEARCHED_AXES] = tuple(dict.fromkeys(axes))
