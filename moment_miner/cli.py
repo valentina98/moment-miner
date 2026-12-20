@@ -934,7 +934,7 @@ def _profile(ctx, param, value):
             defaults.update(sections.get(ctx.info_name, {}))
             axes += profile_axes(
                 (profile.get("caption") or {}).get("caption-prompt", DEFAULT_PROMPT))
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         raise click.BadParameter(str(e), ctx, param) from e
     ctx.default_map = defaults
     ctx.meta[SEARCHED_AXES] = tuple(dict.fromkeys(axes))

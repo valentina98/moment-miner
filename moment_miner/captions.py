@@ -200,14 +200,17 @@ def load_prompt(name_or_path: str = DEFAULT_PROMPT) -> str:
     what can be searched, and that differs per corpus. `general` is the one
     to copy when writing your own.
     """
-    path = Path(in_container(name_or_path))
-    if path.is_file():
-        return _strip_comments(path.read_text(encoding="utf-8"))
-    shipped = pkg_files("moment_miner") / "templates" / f"caption_{name_or_path}.txt"
-    if not shipped.is_file():
-        raise ValueError(f"unknown caption prompt: {name_or_path!r} "
-                         f"(shipped: {', '.join(prompt_names())}, or give a file path)")
-    return _strip_comments(shipped.read_text(encoding="utf-8"))
+    # A shipped name wins over a file of that name in the working folder, so
+    # the default prompt, which fixes the index's columns, cannot change with
+    # where the command runs; `./general` names such a file.
+    if name_or_path in prompt_names():
+        path = pkg_files("moment_miner") / "templates" / f"caption_{name_or_path}.txt"
+    else:
+        path = Path(in_container(name_or_path))
+        if not path.is_file():
+            raise ValueError(f"unknown caption prompt: {name_or_path!r} "
+                             f"(shipped: {', '.join(prompt_names())}, or give a file path)")
+    return _strip_comments(path.read_text(encoding="utf-8"))
 
 
 
@@ -430,9 +433,9 @@ class ClaudeCaptionBackend(CaptionBackend):
 
 def get_caption_backend(name: str, **kwargs) -> CaptionBackend:
     if name == "mock":
-        # The mock captions without a prompt; loading it still refuses a name
-        # that a real model would refuse, so a typo fails in tests too.
-        load_prompt(kwargs.get("prompt", DEFAULT_PROMPT))
+        # The mock captions without a prompt; checking it still refuses one
+        # that a real model would refuse, so a mistake fails in tests too.
+        prompt_axes(load_prompt(kwargs.get("prompt", DEFAULT_PROMPT)))
         return MockCaptionBackend()
     if name.startswith("claude-"):
         return ClaudeCaptionBackend(name, **kwargs)
