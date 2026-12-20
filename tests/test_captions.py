@@ -315,7 +315,7 @@ def test_caption_pass_over_an_existing_index(tmp_path, synthetic_video):
 
     be = Recording()
     counts = caption_indexed(manifest, store, be, synthetic_video.parent,
-                             frame_w=200, frame_h=120, data_dir=tmp_path / "data", log=lambda *a: None)
+                             data_dir=tmp_path / "data", log=lambda *a: None)
 
     assert counts["captioned"] == len(before) == 2 and counts["unfilled"] == 0
     rows = store.table.search().limit(100).to_list()
@@ -360,7 +360,7 @@ def test_a_caption_request_that_never_answers_fails_its_video_not_the_pass(
     be = ClaudeCaptionBackend("claude-haiku-4-5", env={"CLAUDE_CONFIG_DIR": str(tmp_path)})
     try:
         counts = caption_indexed(manifest, store, be, synthetic_video.parent,
-                                 frame_w=200, frame_h=120, data_dir=tmp_path / "data",
+                                 data_dir=tmp_path / "data",
                                  log=lambda *a: None)
     finally:
         stop.set()
@@ -463,8 +463,8 @@ def test_a_token_refused_twice_stops_the_caption_run(tmp_path, synthetic_video, 
     be = ClaudeCaptionBackend("claude-haiku-4-5", env={"CLAUDE_CONFIG_DIR": str(tmp_path)})
     try:
         with pytest.raises(MissingCaptionCredentials, match="rerun `mm caption`"):
-            caption_indexed(manifest, store, be, synthetic_video.parent, frame_w=200,
-                            frame_h=120, data_dir=tmp_path / "data", log=lambda *a: None)
+            caption_indexed(manifest, store, be, synthetic_video.parent,
+                            data_dir=tmp_path / "data", log=lambda *a: None)
     finally:
         server.shutdown()
     # Two segments: the first one's request and its one retry, then the run stops.
@@ -479,11 +479,11 @@ def test_caption_pass_decodes_at_its_own_raster(tmp_path, synthetic_video):
     manifest, store = _indexed(tmp_path, synthetic_video)
     be = Recording()
     caption_indexed(manifest, store, be, synthetic_video.parent,
-                    frame_w=200, frame_h=120, data_dir=tmp_path / "data", log=lambda *a: None)
-    assert (120, 200) != (FRAME_H, FRAME_W)
-    # A still a second: the two 8 s windows take eight each. The video is
-    # 4:3, so it fills the height of the 200x120 box and not its width.
-    assert be.shapes == [(8, 120, 160, 3)] * 2
+                    data_dir=tmp_path / "data", log=lambda *a: None)
+    assert (240, 320) != (FRAME_H, FRAME_W)
+    # A still a second: the two 8 s windows take eight each, at the video's
+    # own 320x240, which no side over 640 px shrinks.
+    assert be.shapes == [(8, 240, 320, 3)] * 2
 
 
 @requires_ffmpeg
@@ -493,8 +493,8 @@ def test_a_portrait_video_is_captioned_from_upright_stills(tmp_path, portrait_vi
     manifest, store = _indexed(tmp_path, portrait_video)
     be = Recording()
     caption_indexed(manifest, store, be, portrait_video.parent,
-                    frame_w=200, frame_h=120, data_dir=tmp_path / "data", log=lambda *a: None)
-    assert be.shapes == [(8, 160, 120, 3)] * 2
+                    data_dir=tmp_path / "data", log=lambda *a: None)
+    assert be.shapes == [(8, 320, 240, 3)] * 2
 
 
 @requires_ffmpeg
@@ -588,7 +588,7 @@ def test_mm_caption_cli(tmp_path, synthetic_video):
     _indexed(tmp_path, synthetic_video)
     result = CliRunner().invoke(main, [
         "--data-dir", str(tmp_path / "data"), "caption", str(synthetic_video.parent),
-        "--model", "mock", "--backend", "mock", "--frame-size", "200x120",
+        "--model", "mock", "--backend", "mock",
         "--caption-set", "trial", "--stills-per-second", "0.375",
     ])
     assert result.exit_code == 0, result.output
@@ -599,10 +599,6 @@ def test_mm_caption_cli(tmp_path, synthetic_video):
     assert [r["caption"] for r in rows] == [
         "mock caption of 3 frames, one person, over 8.0s, daylight, mock things"] * 2
 
-    bad = CliRunner().invoke(main, [
-        "--data-dir", str(tmp_path / "data"), "caption", str(synthetic_video.parent),
-        "--model", "mock", "--backend", "mock", "--frame-size", "wide"])
-    assert bad.exit_code != 0 and "WxH" in bad.output
     unsafe = CliRunner().invoke(main, [
         "--data-dir", str(tmp_path / "data"), "caption", str(synthetic_video.parent),
         "--model", "mock", "--backend", "mock", "--caption-set", "../x"])

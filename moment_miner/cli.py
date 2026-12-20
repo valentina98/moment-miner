@@ -289,13 +289,6 @@ def _frame_size(ctx, param, value):
                    "--allow-paid; a gate before the first request, not a meter.")
 @click.option("--backend", default="siglip", show_default=True,
               help="Which index to caption. The embedding model is not loaded.")
-@click.option("--frame-size", default="640x360", show_default=True,
-              callback=_frame_size,
-              help="Box the stills are fitted in, independent of the "
-                   "embedding's raster. A still keeps the shape of the video "
-                   "as it is played, and a portrait video gets the box turned "
-                   "(360x640). A still longer than 640 px on its long side is "
-                   "downscaled before sending.")
 @click.option("--caption-set", default="default", show_default=True, callback=_set_name,
               help="Keep this pass's captions under NAME in the cache, e.g. to "
                    "compare two prompts with `mm caption-compare default NAME`. "
@@ -306,12 +299,13 @@ def _frame_size(ctx, param, value):
               type=click.FloatRange(min=0, min_open=True),
               help="Stills sent per second of segment, at least one a segment, "
                    "each at the centre of an equal slice of it. Each still is "
-                   "about width x height / 750 input tokens (~300 at the default "
-                   "640x360), the dominant cost of a caption pass.")
+                   "about width x height / 750 input tokens (~300 for a 16:9 "
+                   "still, at most 640 px on its long side), the dominant cost "
+                   "of a caption pass.")
 @click.option("--force", is_flag=True,
               help="Caption again even where the cache already has one.")
 @click.pass_obj
-def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend, frame_size,
+def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             caption_set, caption_prompt, stills_per_second, force):
     """Caption the already-indexed segments under FOLDER, or of one video.
 
@@ -338,7 +332,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend, frame
     try:
         result = caption_indexed(
             Manifest(data_dir / "manifest.db"), store, caption_backend,
-            folder, frame_w=frame_size[0], frame_h=frame_size[1],
+            folder,
             axis_store=AxisStore(data_dir),
             data_dir=data_dir, caption_set=caption_set,
             stills_per_second=stills_per_second,
