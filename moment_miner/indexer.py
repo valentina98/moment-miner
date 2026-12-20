@@ -137,7 +137,7 @@ def index_pending(
             info = probe(path)
             duration = info["duration"]
             if max_duration is not None and duration > max_duration:
-                log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.0f}s): "
+                log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.1f}s): "
                     f"longer than --max-duration {max_duration:g}s, left out")
                 counts["too_long"] += 1
                 continue
@@ -258,6 +258,12 @@ def caption_indexed(
         raise RuntimeError(f"{on_host(target)} is not in the index under this path; "
                            "`mm index` its folder first, or name the path its "
                            "content was last indexed under")
+    # A video waiting for `mm index` still has the rows of its last indexing,
+    # which a changed file no longer matches: captioning them from the file
+    # would pay for captions of the wrong frames.
+    for path in [p for p in by_path if (manifest.video(p) or {"status": "done"})["status"] != "done"]:
+        del by_path[path]
+        log(f"{on_host(path)}: waits for `mm index`, left out")
     caption_backend.preflight()
     cache = CaptionCache(data_dir, caption_set)
     feeds_search = caption_set == DEFAULT_SET
