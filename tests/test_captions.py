@@ -625,6 +625,14 @@ def test_a_folder_or_empty_name_is_not_read_as_a_prompt_file(tmp_path, monkeypat
         load_prompt("")
 
 
+def test_a_shipped_name_is_not_replaced_by_a_file_of_that_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "general").write_text("{n} frames")
+    shipped = pkg_files("moment_miner") / "templates" / "caption_general.txt"
+    assert load_prompt("general") == load_prompt(str(shipped))
+    assert load_prompt("./general") == "{n} frames"
+
+
 def test_a_prompt_file_is_found_by_its_host_path(tmp_path, monkeypatch):
     inside = tmp_path / "data"
     inside.mkdir()
@@ -637,6 +645,14 @@ def test_every_backend_refuses_an_unknown_prompt():
     for model in ("mock", "claude-haiku-4-5"):
         with pytest.raises(ValueError, match="unknown caption prompt: 'nope'"):
             get_caption_backend(model, prompt="nope")
+
+
+def test_every_backend_refuses_a_prompt_that_asks_no_axis(tmp_path):
+    p = tmp_path / "noaxes"
+    p.write_text("{n} frames, {span:.0f}s")
+    for model in ("mock", "claude-haiku-4-5"):
+        with pytest.raises(ValueError, match="asks no axis"):
+            get_caption_backend(model, prompt=str(p))
 
 
 def test_unknown_prompt_names_the_shipped_ones():

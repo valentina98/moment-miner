@@ -103,6 +103,19 @@ def test_a_profile_adds_the_axes_its_caption_prompt_asks_beyond_the_default():
     assert "move" in profile_axes()
 
 
+def test_an_unreadable_prompt_in_a_profile_ends_in_one_error_line(tmp_path, monkeypatch):
+    from moment_miner import captions
+
+    def unreadable(name):
+        raise PermissionError(13, "Permission denied", name)
+
+    monkeypatch.setattr(captions, "load_prompt", unreadable)
+    _own(tmp_path / "data", "locked", "caption:\n  caption-prompt: /data/locked.txt\n")
+    result = _mm(tmp_path / "data", "status", "--profile", "locked")
+    assert result.exit_code == 2 and "Permission denied" in result.output
+    assert "Traceback" not in result.output
+
+
 def test_only_the_searches_take_several_profiles(tmp_path):
     _own(tmp_path / "data", "wide", "index:\n  stride: 2.0\n")
     several = _mm(tmp_path / "data", "status", "--profile", "parkour,wide")
