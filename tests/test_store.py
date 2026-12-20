@@ -110,3 +110,24 @@ def test_the_axis_table_is_compacted_too(tmp_path):
     a.compact()
     assert a.db.open_table(a.TABLE).stats()["fragment_stats"]["num_fragments"] == 1
     assert len(a.all()) == 30
+
+
+def test_a_compaction_that_fails_leaves_the_pass_to_finish(tmp_path, capsys, monkeypatch):
+    """Another `mm` writing the same table makes LanceDB refuse the compaction."""
+    import numpy as np
+
+    from moment_miner.store import SegmentStore
+
+    vec = np.ones(4, dtype=np.float32) / 2
+    store = SegmentStore(tmp_path, "mock")
+    store.add([{"id": "v:0.0", "video_id": "v", "path": "/v.mp4", "t0": 0.0,
+                "t1": 8.0, "text": "kong vault", "vector": vec, "motion": 1.0}])
+
+    def conflict(*a, **kw):
+        raise RuntimeError("lance error: Retryable commit conflict for version 9")
+
+    # Each access opens the table afresh, so the class is patched.
+    monkeypatch.setattr(type(store.table), "optimize", conflict)
+    store.rebuild_fts()
+    assert "not compacted" in capsys.readouterr().err
+    assert len(store.search(vec, "kong", k=5)) == 1
