@@ -17,6 +17,8 @@ CACHE    ?= $(HOME)/.cache/moment-miner
 SUB      ?= .
 # SUB is the folder under VIDEOS a command works on (a video, for `calibrate`;
 # a folder or one video, for `caption`).
+# It is passed quoted, as written: quote the whole assignment for a name with a
+# space (`make index "SUB=my clips"`), never escape the space.
 # LABELS is the labels file `annotate` writes and `eval` scores, a host path under
 # DATA or VIDEOS [default: DATA/labels.csv].
 LABELS   ?=
