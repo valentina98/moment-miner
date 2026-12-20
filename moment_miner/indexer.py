@@ -136,7 +136,7 @@ def index_pending(
             info = probe(path)
             duration = info["duration"]
             if max_duration is not None and duration > max_duration:
-                log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.0f}s): "
+                log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.1f}s): "
                     f"longer than --max-duration {max_duration:g}s, left out")
                 counts["too_long"] += 1
                 continue
