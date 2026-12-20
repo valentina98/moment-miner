@@ -18,7 +18,8 @@ from .frames import FRAME_H, FRAME_W, extract_stills, extract_windows
 from .guard import WriteRefused
 from .hostpaths import on_host
 from .manifest import Manifest
-from .marks import COLS, MAX_IMAGES, STEP_S, TILE_W, MarkStore, ask, kept_numbers
+from .marks import COLS, MAX_GRIDS, TILE_W, MarkStore, ask, kept_numbers
+from .marks import still_times as mark_times
 from .motion import moving_fraction
 from .probe import probe
 from .store import AxisStore, SegmentStore
@@ -370,24 +371,21 @@ def mark_indexed(
             counts["reused"] += 1
             continue
         dur = max(r["t1"] for r in rows)
-        n = max(1, int(dur / STEP_S))
+        times = mark_times(dur)
+        n = len(times)
         log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, {n} stills to send)")
         try:
-            if n > MAX_IMAGES * COLS * COLS:
+            if n > MAX_GRIDS * COLS * COLS:
                 raise RuntimeError(f"{n} stills do not fit one request "
-                                   f"({MAX_IMAGES} grids of {COLS * COLS})")
-            stills = extract_stills(path, [(k + 0.5) * STEP_S for k in range(n)], TILE_W)
+                                   f"({MAX_GRIDS} grids of {COLS * COLS})")
+            stills = extract_stills(path, times, TILE_W)
             # Tiles are numbered in order, so a missing still would move every
             # later number onto the wrong second.
             if len(stills) != n:
                 raise RuntimeError(f"{len(stills)} of {n} stills decoded")
-            reply = ask(backend, stills, dur)
-            kept = kept_numbers(reply, n)
             # A refusal or a cut-off reply is no judgment that nothing is worth
-            # keeping; marking every segment not important on it would drop
-            # their captions under --only-marked.
-            if not kept:
-                raise RuntimeError(f"no still number in the reply: {reply[:120]!r}")
+            # keeping, so it raises and the video keeps the marks it had.
+            kept = kept_numbers(ask(backend, stills, dur), n)
             important = marks.put(rows, kept, backend.name)
             log(f"    {important} of {len(rows)} segments important")
             counts["videos"] += 1

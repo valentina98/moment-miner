@@ -48,7 +48,7 @@ PROFILE  ?=
 PROFILE_OPT = $(if $(PROFILE),--profile $(PROFILE),)
 GPUS     ?=
 
-# The subscription token reaches only `caption`, and never as
+# The subscription token reaches only `caption` and `mark`, and never as
 # the credentials file itself: that file also holds refresh tokens and every MCP
 # server's OAuth token. The host copies the one value resolve_credentials()
 # reads, claudeAiOauth.accessToken, into a private temp file (or `{}` when there
@@ -117,7 +117,7 @@ caption: image
 
 # Marks the segments worth captioning, for `make caption ARGS=--only-marked`.
 mark: image
-	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) mark "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(ARGS) & } && run=$$! && wait $$run
+	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) mark "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(PROFILE_OPT) $(ARGS) & } && run=$$! && wait $$run
 
 search: image
 	$(RUN_NO_KEYS) $(IMAGE) search "$(Q)" -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
