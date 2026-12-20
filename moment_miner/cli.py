@@ -63,6 +63,13 @@ def _prompt_names() -> list[str]:
     return prompt_names()
 
 
+def _finite(ctx, param, value):
+    # FloatRange lets nan and inf through, and neither makes a count or a limit.
+    if value is not None and not math.isfinite(value):
+        raise click.BadParameter(f"must be a finite number; got {value!r}")
+    return value
+
+
 @main.command(name="help")
 @click.argument("command", required=False)
 @click.pass_context
@@ -96,7 +103,7 @@ def help_cmd(ctx, command):
                    "matched against the path under FOLDER: `edited/`, `2M4A7515.MP4`, "
                    "`*-merged-*`. Repeatable. A video already indexed that matches is "
                    "removed from the index.")
-@click.option("--max-duration", type=click.FloatRange(min=0, min_open=True), metavar="SECONDS",
+@click.option("--max-duration", type=click.FloatRange(min=0, min_open=True), callback=_finite, metavar="SECONDS",
               help="Leave out videos longer than SECONDS in this run. They stay "
                    "pending, so a run without the limit indexes them; a video "
                    "already indexed stays in the index.")
@@ -262,13 +269,6 @@ def _report_stale_elsewhere(manifest, settings, folder):
     for reason, n in reasons.items():
         click.echo(f"left as is: {n} video(s) outside {on_host(folder)} need re-indexing "
                    f"({reason}); `mm index` on their folder updates them")
-
-
-def _finite(ctx, param, value):
-    # FloatRange lets nan and inf through, and a still count cannot be made of either.
-    if not math.isfinite(value):
-        raise click.BadParameter(f"must be a finite number; got {value!r}")
-    return value
 
 
 def _frame_size(ctx, param, value):
