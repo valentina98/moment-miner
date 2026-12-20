@@ -625,6 +625,14 @@ def test_a_folder_or_empty_name_is_not_read_as_a_prompt_file(tmp_path, monkeypat
         load_prompt("")
 
 
+def test_a_shipped_name_is_not_replaced_by_a_file_of_that_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "general").write_text("{n} frames")
+    shipped = pkg_files("moment_miner") / "templates" / "caption_general.txt"
+    assert load_prompt("general") == load_prompt(str(shipped))
+    assert load_prompt("./general") == "{n} frames"
+
+
 def test_a_prompt_file_is_found_by_its_host_path(tmp_path, monkeypatch):
     inside = tmp_path / "data"
     inside.mkdir()
