@@ -137,7 +137,7 @@ def index_pending(
             info = probe(path)
             duration = info["duration"]
             if max_duration is not None and duration > max_duration:
-                log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.0f}s): "
+                log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.1f}s): "
                     f"longer than --max-duration {max_duration:g}s, left out")
                 counts["too_long"] += 1
                 continue
@@ -243,9 +243,6 @@ def caption_indexed(
     the cache alone, for `caption-compare`, `probe` and `caption-export`, so
     trying a prompt never changes what a search returns.
     """
-    caption_backend.preflight()
-    cache = CaptionCache(data_dir, caption_set)
-    feeds_search = caption_set == DEFAULT_SET
     # The index holds a video under its folder's real path and its own name,
     # link or not, so only a folder is resolved whole.
     named = Path(folder)
@@ -256,7 +253,20 @@ def caption_indexed(
         if r["path"] == target or r["path"].startswith(target + os.sep):
             by_path[r["path"]].append(r)
     if one_video and not by_path:
-        raise RuntimeError(f"{on_host(target)} is not in the index; `mm index` its folder first")
+        # The store keeps one copy of a file's content, under the path it was
+        # indexed at last, so the same video at a second path is not held there.
+        raise RuntimeError(f"{on_host(target)} is not in the index under this path; "
+                           "`mm index` its folder first, or name the path its "
+                           "content was last indexed under")
+    # A video waiting for `mm index` still has the rows of its last indexing,
+    # which a changed file no longer matches: captioning them from the file
+    # would pay for captions of the wrong frames.
+    for path in [p for p in by_path if (manifest.video(p) or {"status": "done"})["status"] != "done"]:
+        del by_path[path]
+        log(f"{on_host(path)}: waits for `mm index`, left out")
+    caption_backend.preflight()
+    cache = CaptionCache(data_dir, caption_set)
+    feeds_search = caption_set == DEFAULT_SET
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
     unfilled_before = caption_backend.unfilled
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
