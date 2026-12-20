@@ -18,6 +18,7 @@ from .frames import FRAME_H, FRAME_W, extract_stills, extract_windows
 from .guard import WriteRefused
 from .hostpaths import on_host
 from .manifest import Manifest
+from .marks import COLS, MAX_IMAGES, STEP_S, TILE_W, MarkStore, ask, kept_numbers
 from .motion import moving_fraction
 from .probe import probe
 from .store import AxisStore, SegmentStore
@@ -215,34 +216,9 @@ def _write_caption(manifest: Manifest, store: SegmentStore, row: dict, axes: dic
         row.update(own, text=text)
 
 
-def caption_indexed(
-    manifest: Manifest,
-    store: SegmentStore,
-    caption_backend: CaptionBackend,
-    folder,
-    data_dir=None,
-    caption_set: str = DEFAULT_SET,
-    axis_store: AxisStore | None = None,
-    stills_per_second: float = DEFAULT_STILLS_PER_SECOND,
-    force: bool = False,
-    log=print,
-) -> dict:
-    """Caption segments already in the store, without touching their vectors:
-    those of the videos under `folder`, or of the one video it names.
-
-    Captioning and embedding change on different cadences -- a new caption
-    model, prompt or raster should not cost a re-index -- so this reads the
-    spans indexing recorded and decodes only the stills it sends, each in the
-    video's own shape rather than the 456x256 frames decoded for the embedding.
-
-    A segment with a cached caption is not bought again unless `force`; its
-    cached caption is still written into the row, so a fresh index picks up
-    captions bought earlier.
-
-    Search reads one set, the default one: any other `caption_set` goes to
-    the cache alone, for `caption-compare`, `probe` and `caption-export`, so
-    trying a prompt never changes what a search returns.
-    """
+def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log) -> dict:
+    """{path: its segment rows} for the indexed videos under `folder`, or for
+    the one video it names; a video waiting for `mm index` is left out."""
     # The index holds a video under its folder's real path and its own name,
     # link or not, so only a folder is resolved whole.
     named = Path(folder)
@@ -264,19 +240,64 @@ def caption_indexed(
     for path in [p for p in by_path if (manifest.video(p) or {"status": "done"})["status"] != "done"]:
         del by_path[path]
         log(f"{on_host(path)}: waits for `mm index`, left out")
+    return by_path
+
+
+def caption_indexed(
+    manifest: Manifest,
+    store: SegmentStore,
+    caption_backend: CaptionBackend,
+    folder,
+    data_dir=None,
+    caption_set: str = DEFAULT_SET,
+    axis_store: AxisStore | None = None,
+    stills_per_second: float = DEFAULT_STILLS_PER_SECOND,
+    force: bool = False,
+    only_marked: bool = False,
+    log=print,
+) -> dict:
+    """Caption segments already in the store, without touching their vectors:
+    those of the videos under `folder`, or of the one video it names.
+
+    Captioning and embedding change on different cadences -- a new caption
+    model, prompt or raster should not cost a re-index -- so this reads the
+    spans indexing recorded and decodes only the stills it sends, each in the
+    video's own shape rather than the 456x256 frames decoded for the embedding.
+
+    A segment with a cached caption is not bought again unless `force`; its
+    cached caption is still written into the row, so a fresh index picks up
+    captions bought earlier.
+
+    Search reads one set, the default one: any other `caption_set` goes to
+    the cache alone, for `caption-compare`, `probe` and `caption-export`, so
+    trying a prompt never changes what a search returns.
+
+    With `only_marked`, a segment `mm mark` marked not important is not
+    bought; one without a mark is, so a video never marked loses nothing.
+    """
+    by_path = _indexed_videos(manifest, store, folder, log)
     caption_backend.preflight()
     cache = CaptionCache(data_dir, caption_set)
     feeds_search = caption_set == DEFAULT_SET
+    marks = MarkStore(data_dir) if only_marked else None
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
+    if only_marked:
+        counts["not_important"] = 0
     unfilled_before = caption_backend.unfilled
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
         cached = {} if force else {r["id"]: cache.get(r["id"]) for r in rows}
+        skip = {r["id"] for r in rows
+                if marks is not None and cached.get(r["id"]) is None and marks.get(r["id"]) is False}
+        if only_marked:
+            counts["not_important"] += len(skip)
         to_send = sum(len(still_times(r["t0"], r["t1"], stills_per_second))
-                      for r in rows if cached.get(r["id"]) is None)
+                      for r in rows if cached.get(r["id"]) is None and r["id"] not in skip)
         log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, "
             f"{to_send} stills to send)")
         try:
             for r in sorted(rows, key=lambda r: r["t0"]):
+                if r["id"] in skip:
+                    continue
                 t0, t1 = r["t0"], r["t1"]
                 axes = cached.get(r["id"])
                 if axes is None:
@@ -321,4 +342,52 @@ def caption_indexed(
         store.rebuild_fts()
         if axis_store is not None:
             axis_store.compact()
+    return counts
+
+
+def mark_indexed(
+    manifest: Manifest,
+    store: SegmentStore,
+    backend: CaptionBackend,
+    folder,
+    data_dir=None,
+    force: bool = False,
+    log=print,
+) -> dict:
+    """Mark which segments are worth captioning, one request per video: the
+    model sees the whole video as numbered grids of one still a second and
+    names the stills worth keeping; a segment is important when one of them
+    falls in it. A video whose segments all have a mark is not asked again
+    unless `force`.
+    """
+    by_path = _indexed_videos(manifest, store, folder, log)
+    backend.preflight()
+    marks = MarkStore(data_dir)
+    counts = {"videos": 0, "reused": 0, "segments": 0, "important": 0, "errors": 0}
+    for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
+        if not force and all(marks.get(r["id"]) is not None for r in rows):
+            log(f"[{i}/{len(by_path)}] {on_host(path)}: already marked")
+            counts["reused"] += 1
+            continue
+        dur = max(r["t1"] for r in rows)
+        n = max(1, int(dur / STEP_S))
+        log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, {n} stills to send)")
+        try:
+            if n > MAX_IMAGES * COLS * COLS:
+                raise RuntimeError(f"{n} stills do not fit one request "
+                                   f"({MAX_IMAGES} grids of {COLS * COLS})")
+            stills = extract_stills(path, [(k + 0.5) * STEP_S for k in range(n)], TILE_W)
+            if len(stills) == 0:
+                raise RuntimeError("no frames decoded")
+            kept = kept_numbers(ask(backend, stills, dur), len(stills))
+            important = marks.put(rows, kept, backend.name)
+            log(f"    {important} of {len(rows)} segments important")
+            counts["videos"] += 1
+            counts["segments"] += len(rows)
+            counts["important"] += important
+        except MissingCaptionCredentials:
+            raise
+        except Exception as e:
+            counts["errors"] += 1
+            log(f"    ERROR: {e}")
     return counts

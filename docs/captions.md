@@ -96,6 +96,19 @@ make caption VIDEOS=footage/src CAPTION_MODEL=claude-haiku-4-5 ARGS="--force"
 
 `make caption` mounts the footage `:ro` like every other target, and is the only target given the subscription token. A caption cache that cannot be written fails before the first paid request, rather than after.
 
+## Captioning only the segments worth it
+
+```bash
+mm mark FOLDER --model claude-haiku-4-5
+mm caption FOLDER --only-marked
+```
+
+`mm mark` asks once per video which parts are worth keeping, judged against the rest of that video: a take that is all moves keeps all of them, and a long take with one flip keeps the flip. The model sees the whole video as numbered grids of one still a second, 81 tiles of 286x160 to an image (still k is the moment k - 0.5 s into the video), and answers with the numbers of the stills worth keeping. A segment is marked important when one of those seconds falls in it; the marks go into `captions.db` beside the captions, so a re-index keeps them. A video whose segments all have a mark is not asked again without `--force`. `make mark VIDEOS=/path` runs it in Docker with the same credentials as `make caption`.
+
+`mm caption --only-marked` then leaves out the segments marked not important; a segment without a mark, or with a cached caption, is handled as without the flag. Both are off by default: nothing else reads the marks.
+
+**What is measured, and what is not.** The prompt and the grid were measured with Claude Haiku 5.5 through `claude -p` on two parkour videos with hand cuts: marking 9-28% of each video, the important stills covered 71-100% of the cuts. On 17 local videos, captioning only the marked segments kept every eval label found (recall@10 0.92) and raised MRR from 0.59 to 0.66-0.68, with a third fewer captions. The default `claude-haiku-4-5` on the subscription token is not measured: Haiku 5.5 is not served on that route, and `claude-haiku-4-5` is on the API's standard image tier, which shrinks each 2,574x1,440 grid to 1,456x815 before the model sees it; Claude 4.7 and later models see it whole. The prompt is worded for parkour footage. A full grid is 4,784 image tokens, about 59 a second of video; check 1c estimated the pass at about $3 per 100 h of footage at Haiku 5.5's API prices.
+
 ## Comparing caption sets
 
 ```bash
