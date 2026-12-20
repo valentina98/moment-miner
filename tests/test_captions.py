@@ -563,6 +563,8 @@ def test_mm_caption_refuses_a_file_the_index_does_not_hold(tmp_path, synthetic_v
     result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "caption",
                                        str(other), "--model", "mock", "--backend", "mock"])
     assert result.exit_code == 1 and "notes.txt is not in the index" in result.output
+    # Refused before anything is written or any credential is looked at.
+    assert not (tmp_path / "data" / "captions.db").exists()
 
 
 @requires_ffmpeg
