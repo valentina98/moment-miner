@@ -85,6 +85,9 @@ def test_a_profile_sets_the_still_rate_and_the_flag_wins(tmp_path, monkeypatch):
     assert r.exit_code == 0, r.output
     assert seen == {"rate": 2.0}
     assert _mm(tmp_path / "data", *base, "--stills-per-second", "0").exit_code != 0
+    for bad in ("nan", "inf"):
+        r = _mm(tmp_path / "data", *base, "--stills-per-second", bad)
+        assert r.exit_code == 2 and "Traceback" not in r.output, r.output
 
 
 def test_the_users_own_profile_wins_over_a_shipped_one_of_the_same_name(tmp_path):
@@ -121,6 +124,19 @@ def test_a_profile_adds_the_axes_its_caption_prompt_asks_beyond_the_default():
     assert profile_axes("general") == ()
     assert profile_axes("parkour") == ("move",)
     assert "move" in profile_axes()
+
+
+def test_an_unreadable_prompt_in_a_profile_ends_in_one_error_line(tmp_path, monkeypatch):
+    from moment_miner import captions
+
+    def unreadable(name):
+        raise PermissionError(13, "Permission denied", name)
+
+    monkeypatch.setattr(captions, "load_prompt", unreadable)
+    _own(tmp_path / "data", "locked", "caption:\n  caption-prompt: /data/locked.txt\n")
+    result = _mm(tmp_path / "data", "status", "--profile", "locked")
+    assert result.exit_code == 2 and "Permission denied" in result.output
+    assert "Traceback" not in result.output
 
 
 def test_only_the_searches_take_several_profiles(tmp_path):

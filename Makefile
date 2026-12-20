@@ -39,7 +39,8 @@ PORT     ?= 7700
 # Left empty, these leave the option to PROFILE or to the command's own default.
 TEMPLATE ?=
 CAPTION_MODEL ?=
-# Caption prompt: a shipped name (general, parkour) or a file path.
+# Caption prompt: a shipped name (general, parkour) or a file path. The
+# container sees only DATA, VIDEOS and OUT, so a prompt file must sit under one.
 CAPTION_PROMPT ?=
 # A profile (shipped: parkour), or your own in DATA/profiles/<name>.yaml: every
 # target passes it, and it sets the defaults of that command's options.
