@@ -89,6 +89,9 @@ def test_a_profile_sets_the_still_rate_and_the_flag_wins(tmp_path, monkeypatch):
     assert r.exit_code == 0, r.output
     assert seen == {"rate": 2.0}
     assert _mm(tmp_path / "data", *base, "--stills-per-second", "0").exit_code != 0
+    for bad in ("nan", "inf"):
+        r = _mm(tmp_path / "data", *base, "--stills-per-second", bad)
+        assert r.exit_code == 2 and "Traceback" not in r.output, r.output
 
 
 def test_the_users_own_profile_wins_over_a_shipped_one_of_the_same_name(tmp_path):
