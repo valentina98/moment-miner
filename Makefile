@@ -104,14 +104,14 @@ test: dev-image
 # Each target runs the mm command of the same name; ARGS adds options to any of them.
 # Measures this machine once on 24 s of SUB (a video), so `index` can print an ETA; index runs it itself when missing.
 calibrate: image
-	$(RUN_NO_KEYS) $(IMAGE) calibrate /videos/$(SUB) $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) $(IMAGE) calibrate "/videos/$(SUB)" $(PROFILE_OPT) $(ARGS)
 
 index: image
-	$(RUN_NO_KEYS) $(IMAGE) index /videos/$(SUB) $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) $(IMAGE) index "/videos/$(SUB)" $(PROFILE_OPT) $(ARGS)
 
 # Captions an index that already exists; the only target that can spend.
 caption: image
-	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) caption /videos/$(SUB) $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt $(CAPTION_PROMPT),) $(PROFILE_OPT) $(ARGS) & } && run=$$! && wait $$run
+	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt $(CAPTION_PROMPT),) $(PROFILE_OPT) $(ARGS) & } && run=$$! && wait $$run
 
 search: image
 	$(RUN_NO_KEYS) $(IMAGE) search "$(Q)" -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
@@ -122,7 +122,7 @@ cut: image
 
 # Interactive.
 annotate: image
-	$(RUN_NO_KEYS) -it $(IMAGE) annotate /videos/$(SUB) $(if $(TEMPLATE),--template $(TEMPLATE),) $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) -it $(IMAGE) annotate "/videos/$(SUB)" $(if $(TEMPLATE),--template $(TEMPLATE),) $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
 
 eval: image
 	$(RUN_NO_KEYS) $(IMAGE) eval $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
