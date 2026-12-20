@@ -311,6 +311,28 @@ def test_index_max_duration_leaves_a_longer_video_for_a_later_run(tmp_path, synt
     assert SegmentStore(data_dir, "mock").count() == indexed
 
 
+def test_a_changed_video_left_out_by_max_duration_is_searched_but_not_captioned(
+        tmp_path, synthetic_video):
+    import os
+
+    data_dir = tmp_path / "mm_data"
+
+    def mm(*args):
+        return CliRunner().invoke(main, ["--data-dir", str(data_dir), *args])
+
+    folder = str(synthetic_video.parent)
+    assert mm("index", folder, "--backend", "mock", "--no-asr").exit_code == 0
+    st = synthetic_video.stat()
+    os.utime(synthetic_video, (st.st_atime, st.st_mtime + 60))
+    r = mm("index", folder, "--backend", "mock", "--no-asr", "--max-duration", "5")
+    assert r.exit_code == 0 and "'too_long': 1" in r.output, r.output
+    r = mm("search", "anything", "--backend", "mock", "--json")
+    assert r.exit_code == 0, r.output
+    r = mm("caption", folder, "--model", "mock", "--backend", "mock")
+    assert r.exit_code == 0, r.output
+    assert "'captioned': 0" in r.output and "waits for `mm index`" in r.output
+
+
 def _segments_for_two_models(data_dir, m):
     """A row per indexed video in two models' tables, as two backends leave them."""
     from moment_miner.store import SegmentStore

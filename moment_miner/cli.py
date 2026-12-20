@@ -462,7 +462,10 @@ def search(data_dir, query, k, backend, as_json, output, pad, static, static_max
     for h in hits:
         row = manifest.video(h["path"])
         h["t0"] = max(0.0, h["t0"] - pad)
-        h["t1"] = h["t1"] + pad if row is None else min(row["duration"], h["t1"] + pad)
+        # A video waiting for `mm index` (changed, or left out by
+        # --max-duration) keeps its rows but has no duration yet.
+        h["t1"] = h["t1"] + pad if row is None or row["duration"] is None \
+            else min(row["duration"], h["t1"] + pad)
     if as_json:
         click.echo(jsonlib.dumps(
             [{**{k_: h[k_] for k_ in ("t0", "t1", "score", "captions")}, "path": on_host(h["path"])}
