@@ -31,45 +31,31 @@ def extract_frames(
     return buf[: k * w * h * 3].reshape(k, h, w, 3)
 
 
-def still_size(info: dict, w: int, h: int) -> tuple[int, int]:
-    """(width, height) of a still that keeps the shape of the video as it is
-    played, fitted inside the w x h box; for a portrait video the box is
-    turned, so it gets as many pixels as a landscape one. `info` is the
-    video's `probe`.
-
-    A caption model has no fixed input shape, so a still scaled to w x h
-    whatever the source would show it a 9:16 video squashed to a third of its
-    height."""
-    vw, vh = info["width"] * info["pixel_aspect"], info["height"]
-    # ffmpeg turns a quarter turn upright while decoding, and nothing else.
-    if info["rotation"] % 180 == 90:
-        vw, vh = vh, vw
-    if (vh > vw) != (h > w):
-        w, h = h, w
-    scale = min(w / vw, h / vh)
-    return max(1, round(vw * scale)), max(1, round(vh * scale))
-
-
-def extract_stills(path: str, times, w: int, h: int) -> np.ndarray:
-    """One RGB frame at each of `times` → (k, h, w, 3) uint8.
+def extract_stills(path: str, times, max_side: int) -> np.ndarray:
+    """One RGB frame at each of `times` → (k, h, w, 3) uint8, upright and in
+    the shape the video is played in, shrunk only when a side is over
+    `max_side`. A caption model takes any shape, so nothing is fitted to a box.
 
     A seek per still rather than a pass over the span: on a 4K 50 fps
     source, eight seeks into an 8 s window take 4.0 s and one pass over it
     4.7 s, and at fewer stills a second the gap grows. A time past the last frame yields nothing, so k can
     be less than len(times).
     """
-    size = w * h * 3
     out = []
     for t in times:
         proc = ffbin.run(
             [ffmpeg_exe(), "-v", "error", "-ss", f"{t:.3f}", "-i", path,
-             "-vf", f"scale={w}:{h}", "-frames:v", "1",
-             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+             "-vf", f"scale='min(iw,{max_side})':'min(ih,{max_side})'"
+                    ":force_original_aspect_ratio=decrease",
+             "-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-"],
             capture_output=True, check=True,
         )
-        if len(proc.stdout) >= size:
-            out.append(np.frombuffer(proc.stdout[:size], np.uint8).reshape(h, w, 3))
-    return np.stack(out) if out else np.empty((0, h, w, 3), np.uint8)
+        if proc.stdout:
+            # ffmpeg writes the header as "P6\n<w> <h>\n255\n".
+            _, size, _, data = proc.stdout.split(b"\n", 3)
+            w, h = map(int, size.split())
+            out.append(np.frombuffer(data, np.uint8, w * h * 3).reshape(h, w, 3))
+    return np.stack(out) if out else np.empty((0, 0, 0, 3), np.uint8)
 
 
 def _stream_frames(path: str, fps: float, w: int, h: int):
