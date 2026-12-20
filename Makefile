@@ -92,7 +92,7 @@ RUN = $(RUN_NO_KEYS) \
 	-e ANTHROPIC_API_KEY \
 	-e TYPESAFE_API_KEY
 
-.PHONY: image dev-image test calibrate index caption search cut annotate eval status prune probe serve shell
+.PHONY: image dev-image test calibrate index caption mark search cut annotate eval status prune probe serve shell
 
 image:
 	docker build --target runtime -t $(IMAGE) .
@@ -111,9 +111,13 @@ calibrate: image
 index: image
 	$(RUN_NO_KEYS) $(IMAGE) index "/videos/$(SUB)" $(PROFILE_OPT) $(ARGS)
 
-# Captions an index that already exists; the only target that can spend.
+# Captions an index that already exists; with `mark`, the only targets that can spend.
 caption: image
 	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt $(CAPTION_PROMPT),) $(PROFILE_OPT) $(ARGS) & } && run=$$! && wait $$run
+
+# Marks the segments worth captioning, for `make caption ARGS=--only-marked`.
+mark: image
+	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) mark "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(ARGS) & } && run=$$! && wait $$run
 
 search: image
 	$(RUN_NO_KEYS) $(IMAGE) search "$(Q)" -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)

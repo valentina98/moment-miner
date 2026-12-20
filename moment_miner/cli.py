@@ -312,15 +312,18 @@ def _frame_size(ctx, param, value):
                    "of a caption pass.")
 @click.option("--force", is_flag=True,
               help="Caption again even where the cache already has one.")
+@click.option("--only-marked", is_flag=True,
+              help="Leave out the segments `mm mark` marked not important; a "
+                   "segment without a mark is still captioned.")
 @click.pass_obj
 def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
-            caption_set, caption_prompt, stills_per_second, force):
+            caption_set, caption_prompt, stills_per_second, force, only_marked):
     """Caption the already-indexed segments under FOLDER, or of one video.
 
     FOLDER may name a single video, so that --force buys new captions for
     that video alone.
 
-    The only command that captions or spends. Reads the segments from the
+    One of the two commands that spend, with `mm mark`. Reads the segments from the
     index instead of re-embedding, decodes only the stills each caption
     needs, and rewrites the searchable text; a pass into another
     --caption-set leaves it as it was. Captions are cached in the data
@@ -344,7 +347,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             axis_store=AxisStore(data_dir),
             data_dir=data_dir, caption_set=caption_set,
             stills_per_second=stills_per_second,
-            force=force, log=click.echo,
+            force=force, only_marked=only_marked, log=click.echo,
         )
     except RuntimeError as e:
         # Missing credentials, an unwritable cache, or no index yet.
@@ -352,6 +355,48 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
     click.echo(f"done: {result}")
     if caption_set != "default":
         click.echo(f"set {caption_set!r} is kept in the cache only; search reads 'default'")
+
+
+@main.command()
+@click.argument("folder", type=UserPath(exists=True))
+@click.option("--model", default="claude-haiku-4-5", show_default=True,
+              help="Claude model id, or 'mock'. Credentials as for `mm caption`.")
+@click.option("--allow-paid", is_flag=True, default=False,
+              help="Permit the ANTHROPIC_API_KEY route, which spends money. "
+                   "Refused without --paid-budget-usd.")
+@click.option("--paid-budget-usd", type=float, default=None,
+              help="The cap you accept for this pass, in USD. Required by --allow-paid.")
+@click.option("--backend", default="siglip", show_default=True,
+              help="Which index to mark. The embedding model is not loaded.")
+@click.option("--force", is_flag=True,
+              help="Ask again for a video whose segments all have a mark.")
+@click.pass_obj
+def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force):
+    """Mark which indexed segments under FOLDER, or of one video, are worth
+    captioning, so `mm caption --only-marked` can leave the rest out.
+
+    One request per video: the model sees the whole video as numbered grids
+    of one still a second (81 to an image) and names the stills worth
+    keeping, judged against the rest of the video. About 59 image tokens a
+    second of video on Claude 4.7 and later models; older ones see each grid
+    shrunk to 1456x815. Optional: nothing reads the marks except
+    `mm caption --only-marked`.
+    """
+    from .captions import get_caption_backend
+    from .indexer import mark_indexed
+
+    try:
+        mark_backend = get_caption_backend(
+            model, allow_paid=allow_paid, paid_budget_usd=paid_budget_usd)
+    except (ValueError, OSError) as e:
+        raise click.BadParameter(str(e), param_hint="--model") from e
+    try:
+        result = mark_indexed(
+            Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend),
+            mark_backend, folder, data_dir=data_dir, force=force, log=click.echo)
+    except RuntimeError as e:
+        raise click.ClickException(str(e)) from e
+    click.echo(f"done: {result}")
 
 
 @main.command("caption-compare")
