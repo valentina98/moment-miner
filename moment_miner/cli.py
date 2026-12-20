@@ -1,6 +1,7 @@
 import csv
 from collections import Counter
 import json as jsonlib
+import math
 import re
 import signal
 import time
@@ -263,6 +264,13 @@ def _report_stale_elsewhere(manifest, settings, folder):
                    f"({reason}); `mm index` on their folder updates them")
 
 
+def _finite(ctx, param, value):
+    # FloatRange lets nan and inf through, and a still count cannot be made of either.
+    if not math.isfinite(value):
+        raise click.BadParameter(f"must be a finite number; got {value!r}")
+    return value
+
+
 def _frame_size(ctx, param, value):
     try:
         w, h = (int(v) for v in value.lower().split("x"))
@@ -300,7 +308,7 @@ def _frame_size(ctx, param, value):
 @click.option("--caption-prompt", default="general", show_default=True,
               help="Caption prompt: a shipped name (listed below) or a file path.")
 @click.option("--stills-per-second", default=1.0, show_default=True,
-              type=click.FloatRange(min=0, min_open=True),
+              type=click.FloatRange(min=0, min_open=True), callback=_finite,
               help="Stills sent per second of segment, at least one a segment, "
                    "each at the centre of an equal slice of it. Each still is "
                    "about width x height / 750 input tokens (~300 at the default "
