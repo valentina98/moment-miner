@@ -330,8 +330,8 @@ def resolve_credentials(env=None, config_dir=None, *, allow_paid: bool = False,
     raise MissingCaptionCredentials(
         f"no captioning credentials: sign in to Claude Code so that {cred} "
         "exists (mount it into the container). ANTHROPIC_API_KEY is the paid "
-        "alternative and needs --allow-paid with a budget. Captioning is the "
-        "only stage that needs either; indexing needs neither."
+        "alternative and needs --allow-paid with a budget. Only `mm caption` "
+        "and `mm mark` need either; indexing needs neither."
     )
 
 
@@ -446,7 +446,10 @@ class ClaudeCaptionBackend(CaptionBackend):
             for im in images
         ]
         content.append({"type": "text", "text": text})
-        return self._ask(content, max_tokens)
+        response = self._create([{"role": "user", "content": content}], max_tokens)
+        if getattr(response, "stop_reason", None) == "max_tokens":
+            raise RuntimeError(f"the reply was cut off at {max_tokens} tokens")
+        return " ".join(b.text.strip() for b in response.content if b.type == "text").strip()
 
     def _ask(self, content: list[dict], max_tokens: int | None = None) -> str:
         response = self._create([{"role": "user", "content": content}], max_tokens)

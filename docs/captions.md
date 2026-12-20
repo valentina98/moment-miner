@@ -63,7 +63,7 @@ Resolved in this order when the first caption is requested, and again after a re
 
 The budget is a gate, not a meter: it is checked before the first request and nothing counts dollars as the pass runs. Metering is a next step, not a feature this claims.
 
-Captioning is the only stage that spends anything — money on an API key, session quota on a subscription. `mm index` needs no credentials at all.
+Captioning and marking (`mm mark`) are the only stages that spend anything — money on an API key, session quota on a subscription. `mm index` needs no credentials at all.
 
 ## What it costs
 
@@ -94,7 +94,7 @@ make caption VIDEOS=footage/src CAPTION_MODEL=claude-haiku-4-5 ARGS="--force"
 
 **How it runs.** `mm caption` is a separate pass over an index that already exists: it reads each segment's span from the store, seeks to the instants the still rule above picks, decodes only those stills, upright and in the shape of the stored frame, shrunk only when a side is over 640 px (`MAX_STILL_SIDE` in `captions.py`: a 4K frame goes out 640x360, a phone clip 360x640, 4:3 640x480; a smaller video is sent as it is), then, for the `default` set, rewrites the row's `text` as transcript plus caption and rebuilds the FTS index. Vectors, schema and fusion are untouched, and the embedding model is never loaded. Use it when the caption model, prompt or raster changes and the embeddings have not, which costs no re-index. Segments that already have a cached caption are not bought again, whatever still rate or prompt bought it, but the cached caption is still written into the row; `--force` buys a fresh one, so a new rate needs `--force` or a new `--caption-set`. Naming one video in place of FOLDER (`mm caption clips/2M4A8050.MP4 --force`) buys new captions for that video alone.
 
-`make caption` mounts the footage `:ro` like every other target, and is the only target given the subscription token. A caption cache that cannot be written fails before the first paid request, rather than after.
+`make caption` mounts the footage `:ro` like every other target, and is, with `make mark`, the only target given the subscription token. A caption cache that cannot be written fails before the first paid request, rather than after.
 
 ## Captioning only the segments worth it
 
@@ -103,9 +103,11 @@ mm mark FOLDER --model claude-haiku-4-5
 mm caption FOLDER --only-marked
 ```
 
-`mm mark` asks once per video which parts are worth keeping, judged against the rest of that video: a take that is all moves keeps all of them, and a long take with one flip keeps the flip. The model sees the whole video as numbered grids of one still a second, 81 tiles of 286x160 to an image (still k is the moment k - 0.5 s into the video), and answers with the numbers of the stills worth keeping. A segment is marked important when one of those seconds falls in it; the marks go into `captions.db` beside the captions, so a re-index keeps them. A video whose segments all have a mark is not asked again without `--force`. `make mark VIDEOS=/path` runs it in Docker with the same credentials as `make caption`.
+`mm mark` asks once per video which parts are worth keeping, judged against the rest of that video: a take that is all moves keeps all of them, and a long take with one flip keeps the flip. The model sees the whole video as numbered grids of one still a second, 81 tiles of 286x160 to an image (still k is the moment k - 0.5 s into the video), and answers with the numbers of the stills worth keeping. A segment is marked important when one of those seconds falls in it; the marks go into `captions.db` beside the captions, so a re-index keeps them. A video whose segments all have a mark is not asked again without `--force`. `make mark VIDEOS=/path` (and `SUB=`, `PROFILE=` as for the other targets) runs it in Docker with the same credentials as `make caption`.
 
-`mm caption --only-marked` then leaves out the segments marked not important; a segment without a mark, or with a cached caption, is handled as without the flag. Both are off by default: nothing else reads the marks.
+The reply must be a list of still numbers, ranges such as `4-7` included. Anything else ends that video with an error and leaves its marks as they were (none, on a first run): prose, a count echoed back, a timestamp, a reply cut off at its token limit, or a list naming no still of the video. So does a still that does not decode, because tiles are numbered in order and a gap would move every later number. The model cannot answer "nothing here is worth keeping": an unmarked video is captioned whole, which errs towards keeping. One request holds at most 60 grids (4,860 s of video): a grid of real 4K stills is about 1.6 MB in base64 and a request may be 128 MB.
+
+`mm caption --only-marked` then leaves out the segments marked not important, counted as `not_important`; despite the flag's name, a segment without a mark is captioned, because nobody judged it. A cached caption is still written into its row. With `--force` as well, only the segments not marked not important are bought again. Both are off by default: nothing else reads the marks.
 
 **What is measured, and what is not.** The prompt and the grid were measured with Claude Haiku 5.5 through `claude -p` on two parkour videos with hand cuts: marking 9-28% of each video, the important stills covered 71-100% of the cuts. On 17 local videos, captioning only the marked segments kept every eval label found (recall@10 0.92) and raised MRR from 0.59 to 0.66-0.68, with a third fewer captions. The default `claude-haiku-4-5` on the subscription token is not measured: Haiku 5.5 is not served on that route, and `claude-haiku-4-5` is on the API's standard image tier, which shrinks each 2,574x1,440 grid to 1,456x815 before the model sees it; Claude 4.7 and later models see it whole. The prompt is worded for parkour footage. A full grid is 4,784 image tokens, about 59 a second of video; check 1c estimated the pass at about $3 per 100 h of footage at Haiku 5.5's API prices.
 

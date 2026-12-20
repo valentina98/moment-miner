@@ -1,6 +1,7 @@
 import types
 
 import numpy as np
+import pytest
 
 from .conftest import requires_ffmpeg
 from moment_miner.captions import ClaudeCaptionBackend, MockCaptionBackend
@@ -40,9 +41,16 @@ def test_a_still_marks_the_segments_its_second_overlaps():
     assert not important(0.0, 8.0, set())
 
 
-def test_only_still_numbers_the_video_has_are_kept():
-    assert kept_numbers("0, 3, 12, 3 and 10", 10) == {3, 10}
-    assert kept_numbers("none", 10) == set()
+def test_a_reply_is_read_as_still_numbers_and_ranges_or_refused():
+    assert kept_numbers("3, 10, 3", 10) == {3, 10}
+    assert kept_numbers(" 2-4,7 ", 10) == {2, 3, 4, 7}
+    assert kept_numbers("9, 12", 10) == {9}  # past the last still
+    # Prose, echoed counts and timestamps are no list of stills: reading the
+    # digits in them would mark the wrong seconds.
+    for reply in ("None of the 81 stills are worth keeping.", "All 81 stills.",
+                  "Keep 21 (20.5 s)", "", "none"):
+        with pytest.raises(ValueError):
+            kept_numbers(reply, 81)
 
 
 def test_grids_hold_81_numbered_tiles_a_page_and_keep_a_still_upright():
@@ -68,7 +76,7 @@ def test_marks_decide_which_segments_caption_only_marked_buys(tmp_path, syntheti
     assert counts == {"videos": 1, "reused": 0, "segments": 2, "important": 1, "errors": 0}
     [(images, shape, text, max_tokens)] = backend.asked
     assert images == 1 and shape == (2 * TILE_H, COLS * TILE_W, 3)  # 10 tiles: two rows
-    assert "10 stills" in text and max_tokens >= 256 + 3 * 10
+    assert "10 stills" in text and max_tokens >= 256 + 4 * 10
     marks = MarkStore(tmp_path / "data")
     assert {(r["t0"], marks.get(r["id"])) for r in store.segments()} == {(0.0, False), (2.0, True)}
 
@@ -143,7 +151,7 @@ def test_a_reply_without_a_still_number_leaves_the_video_unmarked(tmp_path, synt
     counts = mark_indexed(manifest, store, Replies("I cannot tell from these stills."),
                           synthetic_video.parent, data_dir=tmp_path / "data", log=lines.append)
     assert counts["errors"] == 1 and counts["videos"] == 0
-    assert any("no still number" in line for line in lines)
+    assert any("not a list of still numbers" in line for line in lines)
     marks = MarkStore(tmp_path / "data")
     assert {marks.get(r["id"]) for r in store.segments()} == {None}
 
@@ -162,4 +170,52 @@ def test_a_still_that_does_not_decode_leaves_the_video_unmarked(tmp_path, synthe
                                   data_dir=tmp_path / "data", log=lambda *a: None)
     assert counts["errors"] == 1 and backend.asked == []
     assert {MarkStore(tmp_path / "data").get(r["id"]) for r in store.segments()} == {None}
+
+
+def test_a_reply_cut_off_at_the_token_limit_is_refused():
+    def create(**kwargs):
+        return types.SimpleNamespace(stop_reason="max_tokens",
+                                     content=[types.SimpleNamespace(type="text", text="1, 2, 3, 1")])
+
+    backend = ClaudeCaptionBackend("claude-haiku-4-5",
+                                   client=types.SimpleNamespace(messages=types.SimpleNamespace(create=create)))
+    with pytest.raises(RuntimeError, match="cut off"):
+        backend.ask([np.zeros((16, 16, 3), np.uint8)], "which?", max_tokens=300)
+
+
+@requires_ffmpeg
+def test_the_tail_after_the_last_whole_second_gets_a_still(tmp_path, synthetic_video):
+    """A 10.5 s video has 11 stills; the last one, inside 10-10.5 s, can
+    mark the last segment."""
+    import subprocess
+
+    from moment_miner.indexer import mark_indexed
+
+    clip = tmp_path / "tail" / "tail.mp4"
+    clip.parent.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc=duration=10.5:size=160x120:rate=10", "-c:v", "libx264",
+                    "-preset", "ultrafast", str(clip)], check=True, capture_output=True)
+    manifest, store = _indexed(tmp_path, clip)
+    backend = Replies("11")
+    counts = mark_indexed(manifest, store, backend, clip.parent,
+                          data_dir=tmp_path / "data", log=lambda *a: None)
+    assert counts["errors"] == 0 and "11 stills" in backend.asked[0][2]
+    marks = MarkStore(tmp_path / "data")
+    last = max(store.segments(), key=lambda r: r["t1"])
+    assert marks.get(last["id"]) is True
+
+
+@requires_ffmpeg
+def test_a_data_folder_that_cannot_be_written_stops_before_any_request(tmp_path, synthetic_video):
+    from moment_miner.indexer import mark_indexed
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    MarkStore(tmp_path / "data")
+    (tmp_path / "data" / "captions.db").chmod(0o444)
+    backend = Replies("1")
+    with pytest.raises(RuntimeError, match="cannot write marks"):
+        mark_indexed(manifest, store, backend, synthetic_video.parent,
+                     data_dir=tmp_path / "data", log=lambda *a: None)
+    assert backend.asked == []
 
