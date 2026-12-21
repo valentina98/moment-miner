@@ -329,8 +329,9 @@ def resolve_credentials(env=None, config_dir=None, *, allow_paid: bool = False,
             token = _find_token(json.loads(cred.read_text()))
         except ValueError as e:
             raise MissingCaptionCredentials(
-                f"{cred} is not valid JSON ({e}); sign in to Claude Code again "
-                "to have it written anew") from e
+                f"{cred} is not valid JSON ({e}). Run the command again in case "
+                "Claude Code was rewriting the file; if it stays so, sign in to "
+                "Claude Code again to have it written anew") from e
         if token:
             return {"auth_token": token}
     key = env.get("ANTHROPIC_API_KEY")
