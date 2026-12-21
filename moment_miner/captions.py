@@ -211,7 +211,19 @@ def load_prompt(name_or_path: str = DEFAULT_PROMPT) -> str:
         if not path.is_file():
             raise ValueError(f"unknown caption prompt: {name_or_path!r} "
                              f"(shipped: {', '.join(prompt_names())}, or give a file path)")
-    return _strip_comments(path.read_text(encoding="utf-8"))
+    text = _strip_comments(path.read_text(encoding="utf-8"))
+    # Filled in once here, so a brace the prompt did not mean as a placeholder
+    # is refused before any still is made or any caption paid for.
+    try:
+        text.format(n=0, span=0.0)
+    except KeyError as e:
+        bad = f"the placeholder {{{e.args[0]}}}"
+    except (IndexError, AttributeError, ValueError) as e:
+        bad = f"braces that are not a placeholder ({e})"
+    else:
+        return text
+    raise ValueError(f"caption prompt {name_or_path!r} holds {bad}; only {{n}} and {{span}} "
+                     "are filled in, so write a literal brace as {{ or }}")
 
 
 

@@ -437,8 +437,13 @@ def test_a_caption_prompt_or_model_the_backend_refuses_is_one_error_line(tmp_pat
               "unknown caption prompt: 'nope'"),
              (["--model", "mock", "--caption-prompt", "nope"], "unknown caption prompt: 'nope'"),
              (["--model", "claude-haiku-4-5", "--caption-prompt", str(tmp_path)], "unknown caption prompt"),
+             (["--model", "claude-haiku-4-5", "--caption-prompt", str(tmp_path / "brace.txt")],
+              "holds the placeholder {the scene}"),
+             (["--model", "mock", "--caption-prompt", str(tmp_path / "brace.txt")],
+              "holds the placeholder {the scene}"),
              (["--model", "nope"], "unknown caption backend: 'nope'"))
     (tmp_path / "x.d").mkdir()
+    (tmp_path / "brace.txt").write_text("Describe {the scene} in these {n} stills.\n- action: what happens\n")
     for args, said in cases:
         args = [str(tmp_path / "x.d") if a == str(tmp_path) else a for a in args]
         result = CliRunner().invoke(main, [
