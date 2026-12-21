@@ -115,6 +115,18 @@ def test_no_credentials_raises_naming_both(tmp_path):
     assert "Claude Code" in str(e.value)
 
 
+def test_a_credentials_file_that_is_not_json_is_a_credentials_error_naming_it(tmp_path):
+    cred = tmp_path / ".credentials.json"
+    cred.write_text('{"claudeAiOauth": {"accessToken": ')
+    for env in ({}, {"ANTHROPIC_API_KEY": "sk-paid"}):
+        with pytest.raises(MissingCaptionCredentials) as e:
+            resolve_credentials(env=env, config_dir=tmp_path, allow_paid=True, paid_budget_usd=1)
+        assert str(cred) in str(e.value) and "not valid JSON" in str(e.value)
+    backend = ClaudeCaptionBackend("claude-haiku-4-5", env={"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    with pytest.raises(MissingCaptionCredentials, match="not valid JSON"):
+        backend.preflight()
+
+
 def test_oauth_route_sends_the_beta_header_and_a_timeout(tmp_path, monkeypatch):
     (tmp_path / ".credentials.json").write_text(json.dumps(CLAUDE_CREDS))
     captured = {}
