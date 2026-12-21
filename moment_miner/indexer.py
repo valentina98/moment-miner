@@ -279,6 +279,7 @@ def caption_indexed(
     by_path = _indexed_videos(manifest, store, folder, log)
     caption_backend.preflight()
     cache = CaptionCache(data_dir, caption_set)
+    cache.check_writable()
     feeds_search = caption_set == DEFAULT_SET
     marks = MarkStore(data_dir) if only_marked else None
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}

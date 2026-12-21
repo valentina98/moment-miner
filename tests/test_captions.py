@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 import types
 from importlib.resources import files as pkg_files
 from pathlib import Path
@@ -302,6 +303,28 @@ def _indexed(tmp_path, synthetic_video):
 
 def _fts(store, query):
     return store.table.search(query, query_type="fts").limit(100).to_list()
+
+
+@requires_ffmpeg
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a read-only file")
+def test_a_caption_cache_that_cannot_be_written_stops_before_any_request(tmp_path, synthetic_video):
+    from moment_miner.indexer import caption_indexed
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    CaptionCache(tmp_path / "data")
+    (tmp_path / "data" / "captions.db").chmod(0o444)
+    asked = []
+
+    class Counting(MockCaptionBackend):
+        def caption(self, frames, span):
+            asked.append(span)
+            return super().caption(frames, span)
+
+    with pytest.raises(RuntimeError, match="cannot write captions to .*captions.db"):
+        caption_indexed(manifest, store, Counting(), synthetic_video.parent,
+                        data_dir=tmp_path / "data", log=lambda *a: None)
+    assert asked == []
+    assert CaptionCache(tmp_path / "data").rows() == []
 
 
 @requires_ffmpeg
