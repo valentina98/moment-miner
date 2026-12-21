@@ -28,6 +28,10 @@ PROMPTS  ?= prompts.txt
 AXIS     ?= action
 RANKER   ?= mock
 ARGS     ?=
+# make resolves these paths and mounts them, and it reads a space as the gap
+# between two paths at every such step, so one that holds a space would reach
+# docker as two mounts. SUB is handed to mm whole and may hold one.
+$(foreach v,VIDEOS DATA CACHE OUT PROJECT LABELS PROMPTS,$(if $(word 2,$($(v))),$(error $(v) holds a space: "$($(v))". make would split it into two paths. Give a path without a space - a link to the folder works: ln -s <folder> videos)))
 # Host paths let the tool print and take the paths you use, let projects name
 # their video from the host, and let the tool see that an OUT inside VIDEOS is
 # the same place, so it never indexes its own clips. Only a DATA that is a host
