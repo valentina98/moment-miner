@@ -221,8 +221,8 @@ def load_prompt(name_or_path: str = DEFAULT_PROMPT) -> str:
     try:
         text.format(n=0, span=0.0)
     except KeyError as e:
-        bad = f"the placeholder {{{e.args[0]}}}"
-    except (IndexError, AttributeError, ValueError) as e:
+        bad = f"the placeholder {{{' '.join(str(e.args[0]).split())}}}"
+    except (IndexError, AttributeError, TypeError, ValueError) as e:
         bad = f"braces that are not a placeholder ({e})"
     else:
         return text

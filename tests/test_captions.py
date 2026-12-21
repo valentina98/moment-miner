@@ -781,13 +781,15 @@ def test_prompt_comments_are_not_sent_to_the_model():
     ("Answer as {} or {0}.", "braces that are not a placeholder"),
     ('Answer as {"action": "..."}.', '{"action"}'),
     ("A lone } here.", "braces that are not a placeholder"),
+    ("Answer as {n[0]}.", "braces that are not a placeholder"),
+    ('Answer as {\n  "action": "..."\n}.', '{"action"}'),
 ])
 def test_a_prompt_with_a_placeholder_it_cannot_fill_is_refused_when_loaded(tmp_path, line, named):
     prompt = tmp_path / "brace.txt"
     prompt.write_text(f"These {{n}} stills span {{span:.0f}} s.\n{line}\n- action: what happens\n")
     with pytest.raises(ValueError) as e:
         load_prompt(str(prompt))
-    assert named in str(e.value) and "{{ or }}" in str(e.value)
+    assert named in str(e.value) and "{{ or }}" in str(e.value) and "\n" not in str(e.value)
 
 
 def test_a_prompt_with_doubled_braces_loads(tmp_path):
