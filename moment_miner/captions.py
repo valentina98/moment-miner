@@ -535,10 +535,13 @@ class CaptionCache:
         """Raises when a caption could not be stored. Creating a table that
         exists writes nothing, so a read-only file opens without complaint;
         a pass that buys captions asks here first, and one that only reads
-        them does not."""
+        them does not. The check writes the file's header back unchanged: it
+        has to touch a page, because SQLite makes its journal only then, and
+        that is what a read-only folder refuses."""
         try:
+            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             with self.conn:
-                self.conn.execute("DELETE FROM captions WHERE 0")
+                self.conn.execute(f"PRAGMA user_version = {version}")
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
 

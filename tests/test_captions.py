@@ -305,26 +305,68 @@ def _fts(store, query):
     return store.table.search(query, query_type="fts").limit(100).to_list()
 
 
+def _read_only(monkeypatch):
+    """Every SQLite file opens read-only, which holds for root too."""
+    import sqlite3
+
+    connect = sqlite3.connect
+    monkeypatch.setattr("moment_miner.captions.sqlite3.connect",
+                        lambda path: connect(f"file:{path}?mode=ro", uri=True))
+
+
+class Counting(MockCaptionBackend):
+    def __init__(self):
+        super().__init__()
+        self.asked = 0
+
+    def caption(self, frames, span):
+        self.asked += 1
+        return super().caption(frames, span)
+
+
 @requires_ffmpeg
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a read-only file")
-def test_a_caption_cache_that_cannot_be_written_stops_before_any_request(tmp_path, synthetic_video):
+def test_a_caption_cache_that_cannot_be_written_stops_before_any_request(tmp_path, synthetic_video,
+                                                                          monkeypatch):
     from moment_miner.indexer import caption_indexed
 
     manifest, store = _indexed(tmp_path, synthetic_video)
     CaptionCache(tmp_path / "data")
-    (tmp_path / "data" / "captions.db").chmod(0o444)
-    asked = []
-
-    class Counting(MockCaptionBackend):
-        def caption(self, frames, span):
-            asked.append(span)
-            return super().caption(frames, span)
-
+    _read_only(monkeypatch)
+    backend = Counting()
     with pytest.raises(RuntimeError, match="cannot write captions to .*captions.db"):
-        caption_indexed(manifest, store, Counting(), synthetic_video.parent,
+        caption_indexed(manifest, store, backend, synthetic_video.parent,
                         data_dir=tmp_path / "data", log=lambda *a: None)
-    assert asked == []
-    assert CaptionCache(tmp_path / "data").rows() == []
+    assert backend.asked == 0
+
+
+@requires_ffmpeg
+def test_a_read_only_cache_that_holds_every_caption_still_fills_the_index(tmp_path, synthetic_video,
+                                                                           monkeypatch):
+    from moment_miner.indexer import caption_indexed
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    data = tmp_path / "data"
+    caption_indexed(manifest, store, Counting(), synthetic_video.parent, data_dir=data,
+                    log=lambda *a: None)
+    _read_only(monkeypatch)
+    backend = Counting()
+    counts = caption_indexed(manifest, store, backend, synthetic_video.parent, data_dir=data,
+                             log=lambda *a: None)
+    assert backend.asked == 0 and counts["reused"] == 2 and counts["errors"] == 0
+    with pytest.raises(RuntimeError, match="cannot write captions"):
+        caption_indexed(manifest, store, backend, synthetic_video.parent, data_dir=data,
+                        force=True, log=lambda *a: None)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+def test_a_cache_in_a_folder_that_cannot_be_written_fails_the_write_check(tmp_path):
+    CaptionCache(tmp_path)
+    tmp_path.chmod(0o555)
+    try:
+        with pytest.raises(RuntimeError, match="cannot write captions"):
+            CaptionCache(tmp_path).check_writable()
+    finally:
+        tmp_path.chmod(0o755)
 
 
 @requires_ffmpeg
