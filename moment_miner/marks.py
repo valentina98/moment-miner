@@ -27,6 +27,12 @@ TILE_W, TILE_H = 286, 160
 # A grid of real 4K stills is ~1.6 MB in base64, and a request may hold
 # 128 MB, so 60 grids (4,860 s) leave room for busier footage.
 MAX_GRIDS = 60
+# Claude 5 models think before they answer unless told not to, and the output
+# limit covers that thinking as well as the reply. Haiku 5.5 spent over 1,200
+# tokens of it on a 249-still video; the limit only caps what a reply may
+# cost, so it is set well above that.
+# revisit: a video whose mark request is still cut off at this limit
+THINKING_ROOM = 8192
 
 PROMPT = (
     "{intro} from one {dur:.0f}-second parkour video, one still every second, numbered "
@@ -62,10 +68,13 @@ class MarkStore:
             writable(path).parent.mkdir(parents=True, exist_ok=True)
             self.conn = sqlite3.connect(str(path))
             self.conn.executescript(_SCHEMA)
-            # A write that changes nothing, so a store that cannot take marks
-            # fails here, before a request is paid for, not after it.
+            # Writes the file's header back unchanged, so a store that cannot
+            # take marks fails here, before a request is paid for. It has to
+            # touch a page: SQLite makes its journal only then, and that is
+            # what a read-only folder refuses.
+            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             with self.conn:
-                self.conn.execute("DELETE FROM marks WHERE 0")
+                self.conn.execute(f"PRAGMA user_version = {version}")
         except (OSError, sqlite3.Error) as e:
             raise RuntimeError(f"cannot write marks to {path}: {e}") from e
 
@@ -146,5 +155,7 @@ def ask(backend: CaptionBackend, stills: np.ndarray, dur: float) -> str:
              f"This image is a grid of {n} stills, numbered in reading order "
              "(left to right, top to bottom),")
     # Room for every number and its comma, for a reply that keeps every
-    # still; a reply cut off at the limit is refused by the backend.
-    return backend.ask(pages, PROMPT.format(intro=intro, dur=dur), max_tokens=256 + 4 * n)
+    # still, plus THINKING_ROOM; a reply cut off at the limit is refused by
+    # the backend.
+    return backend.ask(pages, PROMPT.format(intro=intro, dur=dur),
+                       max_tokens=256 + 4 * n + THINKING_ROOM)

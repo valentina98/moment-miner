@@ -207,17 +207,37 @@ def test_the_tail_after_the_last_whole_second_gets_a_still(tmp_path, synthetic_v
     assert marks.get(last["id"]) is True
 
 
+def _read_only(monkeypatch):
+    """Every SQLite file opens read-only, which holds for root too."""
+    import sqlite3
+
+    connect = sqlite3.connect
+    monkeypatch.setattr("moment_miner.marks.sqlite3.connect",
+                        lambda path: connect(f"file:{path}?mode=ro", uri=True))
+
+
 @requires_ffmpeg
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a read-only file")
-def test_a_data_folder_that_cannot_be_written_stops_before_any_request(tmp_path, synthetic_video):
+def test_a_store_that_cannot_be_written_stops_before_any_request(tmp_path, synthetic_video,
+                                                                  monkeypatch):
     from moment_miner.indexer import mark_indexed
 
     manifest, store = _indexed(tmp_path, synthetic_video)
     MarkStore(tmp_path / "data")
-    (tmp_path / "data" / "captions.db").chmod(0o444)
+    _read_only(monkeypatch)
     backend = Replies("1")
     with pytest.raises(RuntimeError, match="cannot write marks"):
         mark_indexed(manifest, store, backend, synthetic_video.parent,
                      data_dir=tmp_path / "data", log=lambda *a: None)
     assert backend.asked == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+def test_a_data_folder_that_cannot_be_written_is_refused_when_the_store_opens(tmp_path):
+    MarkStore(tmp_path)
+    tmp_path.chmod(0o555)
+    try:
+        with pytest.raises(RuntimeError, match="cannot write marks"):
+            MarkStore(tmp_path)
+    finally:
+        tmp_path.chmod(0o755)
 
