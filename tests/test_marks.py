@@ -1,3 +1,4 @@
+import os
 import types
 
 import numpy as np
@@ -207,6 +208,7 @@ def test_the_tail_after_the_last_whole_second_gets_a_still(tmp_path, synthetic_v
 
 
 @requires_ffmpeg
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a read-only file")
 def test_a_data_folder_that_cannot_be_written_stops_before_any_request(tmp_path, synthetic_video):
     from moment_miner.indexer import mark_indexed
 
