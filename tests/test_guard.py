@@ -121,6 +121,8 @@ def test_an_existing_video_is_never_replaced(tmp_path, armed):
     with pytest.raises(guard.WriteRefused, match="never replaced"):
         guard.writable(tmp_path / "data" / "cuts" / "a.MP4")
     guard.writable(tmp_path / "data" / "cuts" / "b.MP4")
+    (tmp_path / "data" / "cuts" / "c.MP4").mkdir()
+    guard.output_folder(tmp_path / "data" / "cuts" / "c.MP4")
 
 
 def test_clips_are_named_the_losslesscut_way_with_exact_times():

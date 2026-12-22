@@ -44,7 +44,7 @@ def writable(path) -> Path:
     if _data is None:
         return path
     p = path.expanduser().resolve()
-    if p.suffix.lower() in VIDEO_EXTS and p.exists():
+    if p.suffix.lower() in VIDEO_EXTS and p.is_file():
         raise WriteRefused(f"refusing to write {on_host(p)}: an existing video is never replaced.")
     if not any(p.is_relative_to(r) for r in [_data, *_outputs]):
         raise WriteRefused(
