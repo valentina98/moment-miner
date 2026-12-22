@@ -65,8 +65,12 @@ def test_load_labels_ignores_extra_columns_and_blank_lines(tmp_path):
 
 @pytest.mark.parametrize("command", ["eval", "locate"])
 @pytest.mark.parametrize("rows, message", [
-    ("video,vault,start,end\nclip0.mp4,lazy,1,2\n", "labels CSV needs columns: query,video"),
-    ("query,video,start,end\nlazy,clip0.mp4,soon,2\n", "could not convert string to float: 'soon'"),
+    ("video,vault,start,end\nclip0.mp4,lazy,1,2\n",
+     "labels CSV needs columns: query,video"),
+    ("query,video,start,end\nlazy,clip0.mp4,soon,2\n",
+     "line 2: could not convert string to float: 'soon'"),
+    ('query,video,start,end\nkong,clip0.mp4,1,2\n"lazy,clip0.mp4,3,4\ndash,clip0.mp4,5,6\n',
+     "after line 2: unexpected end of data; a quote may not be closed"),
 ])
 def test_a_labels_file_that_cannot_be_read_ends_in_one_error_line(
         tmp_path, command, rows, message):
@@ -78,6 +82,15 @@ def test_a_labels_file_that_cannot_be_read_ends_in_one_error_line(
     result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), *args])
     assert result.exit_code == 1
     assert f"Error: {message}" in result.output
+
+
+def test_a_labels_file_saved_by_excel_or_without_rows_is_read(tmp_path):
+    labels = tmp_path / "labels.csv"
+    labels.write_bytes(b"\xef\xbb\xbfquery,video,start,end\r\nkong,clip0.mp4,0:01,0:03\r\n")
+    assert load_labels(str(labels)) == [
+        {"query": "kong", "video": "clip0.mp4", "t0": 1.0, "t1": 3.0}]
+    labels.write_text("query,video,start,end\n")
+    assert load_labels(str(labels)) == []
 
 
 @requires_ffmpeg
