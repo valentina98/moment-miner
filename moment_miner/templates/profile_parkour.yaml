@@ -5,6 +5,9 @@
 index:
   window: 8.0
   stride: 4.0
+  # The sound is mostly music and impacts: transcribing it takes time and
+  # leaves few words to search. `mm index --asr` turns it on for one run.
+  asr: false
   # LosslessCut saves its cuts and merges beside the source, and indexing them
   # would put every moment in the results twice.
   skip: ["*-??.??.??.*-??.??.??.*", "*-merged-[0-9]*"]
