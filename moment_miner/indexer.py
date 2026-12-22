@@ -277,14 +277,14 @@ def caption_indexed(
     bought; one without a mark is, so a video never marked loses nothing.
     """
     by_path = _indexed_videos(manifest, store, folder, log)
-    caption_backend.preflight()
     cache = CaptionCache(data_dir, caption_set)
-    # Only a pass that will buy needs to write: one that finds every caption
-    # in the cache fills the index from it, read-only cache or not.
+    # Only a pass that will buy needs credentials and a cache it can write: one
+    # that finds every caption in the cache fills the index from it.
     marks = MarkStore(data_dir) if only_marked else None
     if any((force or cache.get(r["id"]) is None)
            and not (marks is not None and marks.get(r["id"]) is False)
            for rows in by_path.values() for r in rows):
+        caption_backend.preflight()
         cache.check_writable()
     feeds_search = caption_set == DEFAULT_SET
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}

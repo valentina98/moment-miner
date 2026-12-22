@@ -358,6 +358,32 @@ def test_a_read_only_cache_that_holds_every_caption_still_fills_the_index(tmp_pa
                         force=True, log=lambda *a: None)
 
 
+@requires_ffmpeg
+def test_credentials_are_needed_only_by_a_pass_that_buys(tmp_path, synthetic_video):
+    """With every caption in the cache a fresh index is filled without them;
+    with one missing, the pass stops before it touches any video."""
+    from moment_miner.indexer import caption_indexed
+
+    class NoCredentials(MockCaptionBackend):
+        def preflight(self):
+            raise MissingCaptionCredentials("no credentials")
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    said = []
+    with pytest.raises(MissingCaptionCredentials):
+        caption_indexed(manifest, store, NoCredentials(), synthetic_video.parent,
+                        data_dir=tmp_path / "data", log=said.append)
+    assert said == []
+    caption_indexed(manifest, store, MockCaptionBackend(), synthetic_video.parent,
+                    data_dir=tmp_path / "data", log=lambda *a: None)
+    counts = caption_indexed(manifest, store, NoCredentials(), synthetic_video.parent,
+                             data_dir=tmp_path / "data", log=lambda *a: None)
+    assert counts["reused"] == 2 and counts["captioned"] == 0
+    with pytest.raises(MissingCaptionCredentials):
+        caption_indexed(manifest, store, NoCredentials(), synthetic_video.parent,
+                        data_dir=tmp_path / "data", force=True, log=lambda *a: None)
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
 def test_a_cache_in_a_folder_that_cannot_be_written_fails_the_write_check(tmp_path):
     CaptionCache(tmp_path)
