@@ -28,13 +28,22 @@ PROMPTS  ?= prompts.txt
 AXIS     ?= action
 RANKER   ?= mock
 ARGS     ?=
+# make resolves these paths and mounts them, and it reads a space as the gap
+# between two paths at every such step, so one that holds a space would reach
+# docker as two mounts. Each target checks only the paths it uses, when its
+# recipe runs: make also takes these names from the environment, where an
+# unrelated PROJECT or OUT must not stop `make test`. SUB is handed to mm
+# whole and may hold a space.
+empty :=
+space := $(empty) $(empty)
+no_space = $(if $(findstring $(space),$($(1))),$(error $(1) holds a space: "$($(1))". make would split it into two paths. Give a path without a space: rename it or link the top folder to a name without one and reach everything under it through that link))
 # Host paths let the tool print and take the paths you use, let projects name
 # their video from the host, and let the tool see that an OUT inside VIDEOS is
 # the same place, so it never indexes its own clips. Only a DATA that is a host
 # folder has a host path.
 HOST_PATHS = -e MM_HOST_PATHS="/videos=$(abspath $(VIDEOS))$(if $(OUT),;/out=$(abspath $(OUT)),)$(if $(filter /%,$(DATA)),;/data=$(DATA),)"
 OUT_OPT = $(if $(OUT),-o $(abspath $(OUT)),)
-LABELS_OPT = $(if $(LABELS),--labels $(abspath $(LABELS)),)
+LABELS_OPT = $(call no_space,LABELS)$(if $(LABELS),--labels $(abspath $(LABELS)),)
 PORT     ?= 7700
 # Left empty, these leave the option to PROFILE or to the command's own default.
 TEMPLATE ?=
@@ -77,7 +86,7 @@ TOKEN_MOUNT = -v "$$tok":/tmp/.claude/.credentials.json:ro
 # closed terminal then ends the run.
 # exec: make passes TERM only to the recipe's shell, so the shell becomes the
 # docker client, which passes the signal on to the container.
-RUN_NO_KEYS = $(if $(filter /%,$(DATA) $(CACHE) $(abspath $(OUT))),mkdir -p $(filter /%,$(DATA) $(CACHE) $(abspath $(OUT))) &&,) \
+RUN_NO_KEYS = $(foreach v,VIDEOS DATA CACHE OUT,$(call no_space,$(v)))$(if $(filter /%,$(DATA) $(CACHE) $(abspath $(OUT))),mkdir -p $(filter /%,$(DATA) $(CACHE) $(abspath $(OUT))) &&,) \
 	exec docker run --rm --init $(GPUS) \
 	--user $(shell id -u):$(shell id -g) -e HOME=/tmp -e XDG_CACHE_HOME=/cache \
 	$(HOST_PATHS) \
@@ -113,7 +122,7 @@ index: image
 
 # Captions an index that already exists; with `mark`, the only targets that can spend.
 caption: image
-	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt $(CAPTION_PROMPT),) $(PROFILE_OPT) $(ARGS) & } && run=$$! && wait $$run
+	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS) & } && run=$$! && wait $$run
 
 # Marks the segments worth captioning, for `make caption ARGS=--only-marked`.
 mark: image
@@ -124,7 +133,7 @@ search: image
 
 cut: image
 	@test -n "$(PROJECT)" || { echo "name the project: make cut PROJECT=<path to a .llc file>"; exit 1; }
-	$(RUN_NO_KEYS) $(IMAGE) cut "$(abspath $(PROJECT))" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
+	$(call no_space,PROJECT)$(RUN_NO_KEYS) $(IMAGE) cut "$(abspath $(PROJECT))" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
 
 # Interactive.
 annotate: image
@@ -144,7 +153,7 @@ prune: image
 # Keys only for the hosted ranker.
 probe: image
 	@test -f "$(PROMPTS)" || { echo "no prompts file at $(PROMPTS) -- write one, or pass PROMPTS=<path>"; exit 1; }
-	$(if $(filter jev,$(RANKER)),$(RUN),$(RUN_NO_KEYS)) -v "$(abspath $(PROMPTS))":/prompts.txt:ro $(IMAGE) probe /prompts.txt --axis $(AXIS) --ranker $(RANKER) -k $(K) $(PROFILE_OPT) $(ARGS)
+	$(call no_space,PROMPTS)$(if $(filter jev,$(RANKER)),$(RUN),$(RUN_NO_KEYS)) -v "$(abspath $(PROMPTS))":/prompts.txt:ro $(IMAGE) probe /prompts.txt --axis $(AXIS) --ranker $(RANKER) -k $(K) $(PROFILE_OPT) $(ARGS)
 
 serve: image
 	$(RUN_NO_KEYS) -p $(PORT):$(PORT) $(IMAGE) serve --host 0.0.0.0 --port $(PORT) $(PROFILE_OPT) $(ARGS)
