@@ -43,6 +43,13 @@ def test_a_still_marks_the_segments_its_second_overlaps():
     assert not important(3.0, 7.0, sections({1, 2, 3, 8}))
 
 
+def test_a_segment_past_what_the_model_saw_has_no_mark(tmp_path):
+    marks = MarkStore(tmp_path)
+    marks.put("v", 20.0, [(0, 3)], "mock")
+    assert marks.get({"video_id": "v", "t0": 18.0, "t1": 20.0}) is False
+    assert marks.get({"video_id": "v", "t0": 20.0, "t1": 22.0}) is None
+
+
 def test_neighbouring_stills_make_one_section():
     assert sections({9, 2, 1, 3, 11}) == [(0, 3), (8, 9), (10, 11)]
 
