@@ -105,6 +105,7 @@ def index_pending(
     axis_store: AxisStore | None = None,
     folder=None,
     failed: dict[str, str] | None = None,
+    max_duration: float | None = None,
     log=print,
     progress=None,
 ) -> dict:
@@ -114,8 +115,11 @@ def index_pending(
 
     `failed` maps the paths whose probe already failed in this run (the
     ETA estimate's) to the error; they are marked failed without a second
-    wait on the same hung probe, and the next run retries them."""
-    counts = {"indexed": 0, "errors": 0, "segments": 0}
+    wait on the same hung probe, and the next run retries them.
+
+    A video longer than `max_duration` seconds is left pending, so a run
+    without the limit indexes it."""
+    counts = {"indexed": 0, "errors": 0, "segments": 0, "too_long": 0}
     settings = index_settings(backend.name, win, stride, frames_per_window)
     failed = failed or {}
     videos = []
@@ -131,6 +135,11 @@ def index_pending(
         try:
             info = probe(path)
             duration = info["duration"]
+            if max_duration is not None and duration > max_duration:
+                log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.1f}s): "
+                    f"longer than --max-duration {max_duration:g}s, left out")
+                counts["too_long"] += 1
+                continue
             log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.0f}s): "
                 f"{manifest.why_pending(row, settings)}")
             if use_asr and info["has_audio"]:
@@ -242,6 +251,12 @@ def caption_indexed(
     for r in store.segments():
         if r["path"].startswith(prefix):
             by_path[r["path"]].append(r)
+    # A video waiting for `mm index` still has the rows of its last indexing,
+    # which a changed file no longer matches: captioning them from the file
+    # would pay for captions of the wrong frames.
+    for path in [p for p in by_path if (manifest.video(p) or {"status": "done"})["status"] != "done"]:
+        del by_path[path]
+        log(f"{on_host(path)}: waits for `mm index`, left out")
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
     unfilled_before = caption_backend.unfilled
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):

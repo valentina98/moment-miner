@@ -80,7 +80,8 @@ def test_index_and_export(tmp_path, synthetic_video):
     manifest.scan(synthetic_video.parent)
 
     result = index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
-    assert result == {"indexed": 1, "errors": 0, "segments": result["segments"]}
+    assert result == {"indexed": 1, "errors": 0, "segments": result["segments"],
+                      "too_long": 0}
     assert result["segments"] >= 2
     assert store.count() == result["segments"]
 
