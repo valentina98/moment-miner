@@ -698,7 +698,8 @@ def serve(data_dir, host, port, backend):
     be = get_backend(backend)
     store = SegmentStore(data_dir, be.name)
     be.embed_text(["warmup"])
-    server = make_server(be, store, host, port)
+    server = make_server(be, store, host, port,
+                         axes=click.get_current_context().meta.get(SEARCHED_AXES, ()))
     click.echo(f"listening on http://{host}:{port}"
                f" (backend {be.name}, {store.count()} segments)")
     server.serve_forever()
@@ -905,7 +906,7 @@ def locate(query, video, labels, videos, fps, locator_name, duration, top_k, bac
 
 # The commands that rank moments: a profile named there also adds the axes its
 # caption prompt asks to what the words are matched in.
-SEARCHES = ("search", "eval")
+SEARCHES = ("search", "eval", "serve")
 SEARCHED_AXES = "moment_miner.searched_axes"
 
 
@@ -920,17 +921,26 @@ def _profile(ctx, param, value):
     from .captions import DEFAULT_PROMPT, profile_axes
     from .profiles import all_profile_names, load_profile
 
+    if ctx.info_name not in SEARCHES:
+        # Only a search needs the axes, and they are read from the profile's
+        # caption prompt: a prompt file out of reach must not stop `mm status`.
+        profile_axes = lambda prompt: ()  # noqa: E731
+
     names = (all_profile_names(ctx.obj) if value == "all"
              else [n for n in value.split(",") if n])
     defaults, axes = {}, []
     try:
-        if len(names) != 1 and ctx.info_name not in SEARCHES:
+        # Two profiles' defaults can disagree, so several profiles, or `all`,
+        # add their axes to the search and set no option.
+        one = value != "all" and len(names) == 1
+        if not one and ctx.info_name not in SEARCHES:
             raise ValueError(f"`mm {ctx.info_name}` takes one profile; only "
-                             f"{' and '.join(SEARCHES)} take several, or `all`")
+                             f"{', '.join(SEARCHES)} take several, or `all`")
         for name in names:
             profile = load_profile(name, ctx.obj)
             sections = {cmd: _profile_section(cmd, keys) for cmd, keys in profile.items()}
-            defaults.update(sections.get(ctx.info_name, {}))
+            if one:
+                defaults.update(sections.get(ctx.info_name, {}))
             axes += profile_axes(
                 (profile.get("caption") or {}).get("caption-prompt", DEFAULT_PROMPT))
     except (ValueError, OSError) as e:

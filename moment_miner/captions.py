@@ -51,6 +51,10 @@ MAX_STILL_SIDE = 640
 # refused until the row-per-axis storage (caption-axes plan 4a) is built.
 AXES = ("action", "who", "scene", "light", "things", "move")
 UNKNOWN = "unclear"
+# What a profile's prompt has the model answer when its axis does not apply to
+# the segment (no named move in it). Search stores that as an empty value: the
+# word would be shown in every such hit and matched by a query that holds it.
+ABSENT = "none"
 # Closed set: light is a filter, and a filter with synonyms in it misses rows.
 LIGHTS = ("sunny", "overcast", "golden hour", "dusk/dawn", "night", "floodlit",
           "indoors")
@@ -180,7 +184,7 @@ def search_fields(axes: dict[str, str]) -> tuple[str, dict[str, str]]:
     one text, and each profile axis under its own name."""
     own = profile_axes()
     return (", ".join(axes[a] for a in AXES if a not in own and axes.get(a)),
-            {a: axes.get(a, "") for a in own})
+            {a: "" if axes.get(a, "").strip().lower() == ABSENT else axes.get(a, "") for a in own})
 
 
 def prompt_names() -> list[str]:
