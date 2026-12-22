@@ -1,5 +1,6 @@
 *
 !pyproject.toml
+!constraints.txt
 !moment_miner/
 !tests/
 **/__pycache__

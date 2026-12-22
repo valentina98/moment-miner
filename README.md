@@ -186,6 +186,15 @@ Absolute cosines carry almost no information here — a live search returned top
 
 Dependencies are declared once in `pyproject.toml`; `requirements.txt` / `requirements-dev.txt` select the extras (`asr` = faster-whisper, `siglip` = torch+transformers+pillow, `smartcut` = frame-accurate export, `dev` = pytest). System `ffmpeg`/`ffprobe` are required in every variant.
 
+The image installs exact versions: the base image is named by its digest in the `Dockerfile`, every Python package by its version in `constraints.txt`. `ffmpeg` comes from the base image's Ubuntu release. To update, change the base image or delete the lines to renew from `constraints.txt`, build, and write the new list:
+
+```bash
+make dev-image
+docker run --rm moment-miner:dev pip list --format=freeze --exclude moment-miner | sort -f > constraints.txt
+```
+
+Then run `make test`, and `make eval` on an index made before the update: `torch`, `transformers`, `pillow` and `ffmpeg` compute the embeddings, so a change there can make an old index and a new one differ.
+
 **Docker (recommended — same image locally and on Vast.ai):**
 
 ```bash
