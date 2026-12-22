@@ -1,8 +1,12 @@
+import json
+
 import pytest
 from click.testing import CliRunner
 
 from moment_miner.cli import _option_names, main
+from moment_miner.embeddings.mock import MockBackend
 from moment_miner.profiles import load_profile, profile_names
+from moment_miner.store import SegmentStore
 
 
 def _mm(data_dir, *args):
@@ -109,3 +113,28 @@ def test_only_the_searches_take_several_profiles(tmp_path):
     assert several.exit_code == 2 and "takes one profile" in several.output
     unknown = _mm(tmp_path / "data", "search", "kong", "--profile", "parkour,nosuch")
     assert unknown.exit_code == 2 and "unknown profile 'nosuch'" in unknown.output
+
+
+def test_several_profiles_set_no_option(tmp_path):
+    data = tmp_path / "data"
+    _own(data, "few", "search:\n  k: 1\n")
+    _own(data, "many", "search:\n  k: 7\n")
+    store = SegmentStore(data, "mock")
+    be = MockBackend()
+    store.add([{"id": f"v:{i}", "video_id": "v", "path": "/x/v.mp4", "t0": float(i),
+                "t1": i + 1.0, "text": "kong vault", "vector": be.embed_text(["kong vault"])[0]}
+               for i in range(3)])
+    store.rebuild_fts()
+    hits = lambda *profile: len(json.loads(_mm(
+        data, "search", "kong", "--backend", "mock", "--json", *profile).stdout))
+    assert hits("--profile", "few") == 1
+    assert hits("--profile", "few,many") == hits("--profile", "many,few") == hits() == 3
+
+
+def test_an_axis_the_model_answered_none_is_stored_empty_for_search():
+    from moment_miner.captions import search_fields
+
+    axes = {"action": "walks", "who": "a man", "scene": "a park", "light": "sunny",
+            "things": "", "move": "None"}
+    assert search_fields(axes) == ("walks, a man, a park, sunny", {"move": ""})
+    assert search_fields({**axes, "move": "kong vault"})[1] == {"move": "kong vault"}
