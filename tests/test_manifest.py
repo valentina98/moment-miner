@@ -140,7 +140,7 @@ def test_transcript_window(tmp_path):
 
 def test_mark_done_records_the_settings_it_indexed_under(tmp_path):
     m, path = _indexed(tmp_path)
-    row = m.recorded_settings(path)
+    row = m.recorded_settings(path, "mock")
     assert {k: row[k] for k in SETTINGS} == SETTINGS
     assert row["indexed_at"] > 0
 
@@ -162,13 +162,35 @@ def test_any_changed_setting_forces_a_reindex(tmp_path):
 
 
 def test_an_index_with_no_recorded_settings_needs_indexing(tmp_path):
-    """What every index built before this table existed looks like: done, with
-    nothing saying what produced it."""
     m, path = _indexed(tmp_path)
     with m.conn:
-        m.conn.execute("DELETE FROM index_settings")
-    assert m.recorded_settings(path) is None
+        m.conn.execute("DELETE FROM model_settings")
+    assert m.recorded_settings(path, "mock") is None
     assert [r["path"] for r in m.pending(SETTINGS)] == [path]
+
+
+def test_each_model_remembers_what_it_indexed(tmp_path):
+    m, path = _indexed(tmp_path)
+    other = {**SETTINGS, "backend": "siglip"}
+    [row] = m.pending(other)
+    assert m.why_pending(row, other) == "not indexed with siglip yet"
+    m.mark_done(path, 10.0, other)
+    assert m.pending(SETTINGS) == m.pending(other) == []
+    # Another window counts for the model it was asked for only.
+    assert [r["path"] for r in m.pending({**SETTINGS, "win": 4.0})] == [path]
+    m.mark_done(path, 10.0, {**SETTINGS, "win": 4.0})
+    assert m.pending(other) == [] and m.pending(SETTINGS) != []
+
+
+def test_a_changed_file_is_indexed_again_by_every_model(tmp_path):
+    m, path = _indexed(tmp_path)
+    other = {**SETTINGS, "backend": "siglip"}
+    m.mark_done(path, 10.0, other)
+    _fake_video(Path(path), b"y" * 5000)
+    m.scan(tmp_path / "archive")
+    m.mark_done(path, 10.0, SETTINGS)
+    assert m.pending(SETTINGS) == []
+    assert [r["path"] for r in m.pending(other)] == [path]
 
 
 def test_a_failed_video_is_retried_by_the_next_run(tmp_path):
@@ -199,8 +221,8 @@ def test_why_pending_names_the_reason(tmp_path):
     row = m.pending({**SETTINGS, "stride": 2.0})[0]
     assert m.why_pending(row, {**SETTINGS, "stride": 2.0}) == "settings differ: stride 4.0 -> 2.0"
     with m.conn:
-        m.conn.execute("DELETE FROM index_settings")
-    assert m.why_pending(m.pending(SETTINGS)[0], SETTINGS) == "no recorded settings"
+        m.conn.execute("DELETE FROM model_settings")
+    assert m.why_pending(m.pending(SETTINGS)[0], SETTINGS) == "not indexed with mock yet"
     m.reset(tmp_path / "archive")
     assert m.why_pending(m.pending(SETTINGS)[0], SETTINGS) == "new or changed file"
 
@@ -212,5 +234,5 @@ def test_scan_lists_a_deleted_video_and_forget_drops_it(tmp_path):
     assert m.scan(tmp_path / "archive")["missing"] == [path]
     m.forget(path)
     assert m.conn.execute("SELECT 1 FROM videos WHERE path = ?", (path,)).fetchone() is None
-    assert m.recorded_settings(path) is None
+    assert m.recorded_settings(path, "mock") is None
     assert m.scan(tmp_path / "archive")["missing"] == []

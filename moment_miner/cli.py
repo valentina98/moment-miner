@@ -123,7 +123,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
 
     from .captions import CAPTIONS_DB, CaptionCache
     from .embeddings import get_backend
-    from .indexer import index_pending, index_settings
+    from .indexer import index_pending, index_settings, refresh_captions
 
     try:
         captions = CaptionCache(data_dir) if (data_dir / CAPTIONS_DB).exists() else None
@@ -174,6 +174,9 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
             failed=failed,
             max_duration=max_duration,
         )
+    refreshed = refresh_captions(manifest, store, captions, folder) if captions else 0
+    if refreshed:
+        click.echo(f"captions: {refreshed} segment(s) indexed earlier took theirs from {CAPTIONS_DB}")
     took = f"; took {(time.time() - started) / 60:.1f} min"
     if eta is not None:
         took += f", estimated {eta / 60:.1f}"

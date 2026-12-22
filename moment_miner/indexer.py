@@ -268,6 +268,23 @@ def _fill_captions(manifest: Manifest, cache: CaptionCache, axis_store: AxisStor
     return changed
 
 
+def refresh_captions(manifest: Manifest, store: SegmentStore, cache: CaptionCache,
+                     folder) -> int:
+    """Put stored captions into the segments under `folder` that lack them, as
+    when they were bought while another embedding model was in use; returns
+    how many segments changed."""
+    if not store.count():
+        return 0
+    n = 0
+    for path, rows in _indexed_videos(manifest, store, folder, lambda *_: None).items():
+        changed = _fill_captions(manifest, cache, None, path, rows)
+        store.set_texts(changed)
+        n += len(changed)
+    if n:
+        store.rebuild_fts()
+    return n
+
+
 def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log) -> dict:
     """{path: its segment rows} for the indexed videos under `folder`, or for
     the one video it names; a video waiting for `mm index` is left out."""

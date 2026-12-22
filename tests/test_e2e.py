@@ -366,19 +366,18 @@ def test_the_settings_recorded_are_the_ones_the_run_was_asked_for(indexable):
     manifest, store, be, video = indexable
     index_pending(manifest, store, be, use_asr=False, win=4.0, stride=2.0,
                   log=lambda *_: None)
-    row = manifest.recorded_settings(video)
+    row = manifest.recorded_settings(video, be.name)
     assert row["win"] == 4.0 and row["stride"] == 2.0
     assert row["backend"] == be.name and row["frames_per_window"] == 8
     assert (row["frame_w"], row["frame_h"]) == (456, 256)
 
 
 def test_an_index_with_no_recorded_settings_still_searches(indexable):
-    """An index built before this table existed keeps answering queries; it is
-    only the next `mm index` that rebuilds it."""
+    """It keeps answering queries; the next `mm index` rebuilds it."""
     manifest, store, be, video = indexable
     index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
     with manifest.conn:
-        manifest.conn.execute("DELETE FROM index_settings")
+        manifest.conn.execute("DELETE FROM model_settings")
 
     assert [h["path"] for h in search("anything", be, store, k=3)] == [video]
     assert [r["path"] for r in manifest.pending(index_settings(be.name))] == [video]
