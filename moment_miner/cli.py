@@ -709,7 +709,7 @@ def annotate(data_dir, folder, template_name, labels_path):
     # Append against the file's own header, not a fixed field order: a labels file may carry
     # extra columns (the parkour template has `category`) and a positional write would shift
     # every field one place.
-    with labels.open(newline="") as f:
+    with labels.open(newline="", encoding="utf-8-sig") as f:
         fieldnames = next(csv.reader(f))
     added = 0
     while True:
