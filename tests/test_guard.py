@@ -1,6 +1,7 @@
 import hashlib
 import os
 import re
+import resource
 import sqlite3
 
 import pytest
@@ -51,6 +52,35 @@ def test_a_link_does_not_lead_a_result_out_of_the_named_folder(tmp_path):
     result = _mm(tmp_path, "caption-export", "default", "-o", str(out))
     assert result.exit_code == 1 and "outside the data folder" in result.output
     assert not (tmp_path / "elsewhere.csv").exists()
+
+
+@pytest.fixture
+def small_files():
+    """A file here stops growing at 100 bytes, as on a disk that is full."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (100, hard))
+    yield
+    resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+
+def test_a_text_file_that_cannot_be_finished_leaves_the_old_one(tmp_path, small_files):
+    path = tmp_path / "calibration.json"
+    guard.write_text(path, "old")
+    with pytest.raises(guard.WriteRefused, match="cannot write .*calibration.json"):
+        guard.write_text(path, "x" * 1000)
+    assert path.read_text() == "old"
+    assert [p.name for p in tmp_path.iterdir()] == ["calibration.json"]
+
+
+def test_an_export_that_cannot_be_finished_leaves_no_file(tmp_path, request):
+    from moment_miner.captions import CaptionCache
+
+    CaptionCache(tmp_path / "data").put("v:0.0", 0.0, 8.0, {"action": "jumps " * 50}, "mock")
+    request.getfixturevalue("small_files")
+    result = _mm(tmp_path, "caption-export", "default", "-o", str(tmp_path / "out"))
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert "Error: cannot write" in result.output
+    assert list((tmp_path / "out").iterdir()) == []
 
 
 @requires_ffmpeg

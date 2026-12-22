@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import ffbin
 from .ffbin import ffmpeg_exe
-from .guard import writable
+from .guard import writable, write_text
 from .indexer import index_pending, windows
 from .manifest import Manifest
 from .probe import probe
@@ -97,7 +97,7 @@ def calibrate(data_dir, backend, video, log=print, seconds: float = SAMPLE_S) ->
         entries = {}
     entries[f"{machine_key()} / {backend.name}"] = entry
     writable(path).parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(entries, indent=2) + "\n")
+    write_text(path, json.dumps(entries, indent=2) + "\n")
     log(f"calibrated: {entry['s_per_segment']} s per segment "
         f"({machine_key()}, {backend.name}, {entry['sample']})")
     return entry

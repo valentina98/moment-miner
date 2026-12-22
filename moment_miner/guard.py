@@ -5,7 +5,9 @@ footage folders included, and never lets an existing video be replaced. The
 CLI arms it for each command; library code called directly, as the tests do,
 runs unguarded.
 """
+import csv
 import errno
+import io
 import os
 import sqlite3
 from pathlib import Path
@@ -69,6 +71,31 @@ def output_folder(folder) -> Path:
         raise WriteRefused(f"cannot write to {on_host(folder)}: {e.strerror}; "
                            "name a folder that can be written with -o") from e
     return folder
+
+
+def write_text(path, text: str) -> None:
+    """Write a small file whole: under a hidden name, renamed once complete, so
+    a stopped run or a full disk never leaves half of it under its name."""
+    from .hostpaths import on_host
+    from .manifest import PARTIAL
+
+    path = writable(path)
+    part = path.with_name(PARTIAL + path.name)
+    try:
+        part.write_text(text, newline="")
+        os.replace(part, path)
+    except OSError as e:
+        raise WriteRefused(f"cannot write {on_host(path)}: {e.strerror}") from e
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def write_csv(path, columns: list[str], rows: list[dict]) -> None:
+    text = io.StringIO()
+    w = csv.DictWriter(text, fieldnames=columns, lineterminator="\n")
+    w.writeheader()
+    w.writerows(rows)
+    write_text(path, text.getvalue())
 
 
 def check_database(conn: sqlite3.Connection) -> None:

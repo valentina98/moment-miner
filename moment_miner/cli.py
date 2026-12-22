@@ -449,13 +449,10 @@ def caption_compare(data_dir, caption_sets, output, frames_dir, blind, seed):
             frames_dir=Path(frames_dir) if frames_dir else None, blind=blind, seed=seed)
     except ValueError as e:
         raise click.ClickException(str(e)) from e
-    page.write_text(html)
+    guard.write_text(page, html)
     click.echo(f"wrote {on_host(page)} ({page.stat().st_size / 1e6:.1f} MB)")
     if key_path:
-        with key_path.open("w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=list(order_map[0]), lineterminator="\n")
-            w.writeheader()
-            w.writerows(order_map)
+        guard.write_csv(key_path, list(order_map[0]), order_map)
         click.echo(f"key: {on_host(key_path)} — leave it shut until every segment is judged")
 
 
@@ -714,10 +711,10 @@ def annotate(data_dir, folder, template_name, labels_path):
             if not src.is_file():
                 raise click.BadParameter(
                     f"unknown template {template_name!r}; available: {_template_names()}")
-            labels.write_text(src.read_text())
+            guard.write_text(labels, src.read_text())
             click.echo(f"created {on_host(labels)} from template {template_name!r}")
         else:
-            labels.write_text("query,video,start,end\n")
+            guard.write_text(labels, "query,video,start,end\n")
             click.echo(f"created empty {on_host(labels)}"
                        f" (templates available: {_template_names()})")
     videos = sorted(p for p in Path(folder).rglob("*")
@@ -981,7 +978,7 @@ def locate(query, video, labels, videos, fps, locator_name, duration, top_k, bac
 
     if page:
         template = (pkg_files("moment_miner") / "templates" / "locate.html").read_text()
-        page.write_text(template.replace(
+        guard.write_text(page, template.replace(
             "__PANELS__", jsonlib.dumps(panels)).replace(
             "__META__", jsonlib.dumps({"fps": fps, "locator": locator_name,
                                        "duration": duration, "backend": be.name})))
