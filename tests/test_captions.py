@@ -15,7 +15,7 @@ from moment_miner.captions import (
     MissingCaptionCredentials,
     MockCaptionBackend,
     get_caption_backend,
-    resolve_credentials,
+    resolve_api_key,
     still_times,
     LIGHTS,
     fills_axes,
@@ -53,98 +53,44 @@ def fake_client(text="a person vaults a rail in a concrete plaza"):
     return types.SimpleNamespace(messages=FakeMessages(text))
 
 
-# --- credential resolution: the three paths -------------------------------
+# --- the API key -----------------------------------------------------------
 
-CLAUDE_CREDS = {"claudeAiOauth": {"accessToken": "oauth-value", "scopes": []}}
-# Another service's token, placed first in the file under the same key name.
-OTHER_CREDS = {"mcpOAuth": {"other|abc": {"accessToken": "not-claude"}}}
-
-
-def test_other_token_is_never_used(tmp_path):
-    (tmp_path / ".credentials.json").write_text(json.dumps({**OTHER_CREDS, **CLAUDE_CREDS}))
-    assert resolve_credentials(env={}, config_dir=tmp_path) == {"auth_token": "oauth-value"}
+KEY = {"ANTHROPIC_API_KEY": "sk-test"}
+PAID = {"allow_paid": True, "paid_budget_usd": 1.0}
 
 
-def test_other_token_alone_is_no_credential(tmp_path):
-    (tmp_path / ".credentials.json").write_text(json.dumps(OTHER_CREDS))
-    with pytest.raises(MissingCaptionCredentials):
-        resolve_credentials(env={}, config_dir=tmp_path)
+@pytest.mark.parametrize("given", [
+    {}, {"allow_paid": True}, {"paid_budget_usd": 5.0},
+    {"allow_paid": True, "paid_budget_usd": 0}, {"allow_paid": True, "paid_budget_usd": -1},
+])
+def test_a_key_is_refused_until_spending_is_allowed_and_capped(given):
+    with pytest.raises(MissingCaptionCredentials, match="--allow-paid AND --paid-budget-usd"):
+        resolve_api_key(KEY, **given)
 
 
-def test_subscription_wins_over_api_key(tmp_path):
-    """The free route is preferred: quota, not money, when both are available."""
-    (tmp_path / ".credentials.json").write_text(json.dumps(CLAUDE_CREDS))
-    got = resolve_credentials(env={"ANTHROPIC_API_KEY": "sk-test"}, config_dir=tmp_path)
-    assert got == {"auth_token": "oauth-value"}
+def test_a_key_is_used_when_allowed_with_a_budget():
+    assert resolve_api_key(KEY, **PAID) == "sk-test"
 
 
-def test_api_key_refused_without_permission(tmp_path):
-    """A key alone is not consent: no subscription and no --allow-paid means stop."""
-    with pytest.raises(MissingCaptionCredentials) as e:
-        resolve_credentials(env={"ANTHROPIC_API_KEY": "sk-test"}, config_dir=tmp_path)
-    assert "--allow-paid" in str(e.value)
+@pytest.mark.parametrize("env", [{}, {"ANTHROPIC_API_KEY": ""}])
+def test_no_key_is_an_error_naming_it(env):
+    with pytest.raises(MissingCaptionCredentials, match="no ANTHROPIC_API_KEY"):
+        resolve_api_key(env, **PAID)
 
 
-def test_api_key_refused_without_a_budget(tmp_path):
-    with pytest.raises(MissingCaptionCredentials):
-        resolve_credentials(env={"ANTHROPIC_API_KEY": "sk-test"}, config_dir=tmp_path,
-                            allow_paid=True)
-
-
-def test_api_key_refused_on_a_zero_budget(tmp_path):
-    with pytest.raises(MissingCaptionCredentials):
-        resolve_credentials(env={"ANTHROPIC_API_KEY": "sk-test"}, config_dir=tmp_path,
-                            allow_paid=True, paid_budget_usd=0)
-
-
-def test_api_key_used_when_allowed_with_a_budget(tmp_path):
-    got = resolve_credentials(env={"ANTHROPIC_API_KEY": "sk-test"}, config_dir=tmp_path,
-                              allow_paid=True, paid_budget_usd=5.0)
-    assert got == {"api_key": "sk-test"}
-
-
-def test_subscription_credentials_used_when_no_key(tmp_path):
-    (tmp_path / ".credentials.json").write_text(json.dumps(CLAUDE_CREDS))
-    assert resolve_credentials(env={}, config_dir=tmp_path) == {"auth_token": "oauth-value"}
-
-
-def test_no_credentials_raises_naming_both(tmp_path):
-    with pytest.raises(MissingCaptionCredentials) as e:
-        resolve_credentials(env={}, config_dir=tmp_path)
-    assert "ANTHROPIC_API_KEY" in str(e.value)
-    assert "Claude Code" in str(e.value)
-
-
-def test_a_credentials_file_that_is_not_json_is_a_credentials_error_naming_it(tmp_path):
-    cred = tmp_path / ".credentials.json"
-    cred.write_text('{"claudeAiOauth": {"accessToken": ')
-    for env in ({}, {"ANTHROPIC_API_KEY": "sk-paid"}):
-        with pytest.raises(MissingCaptionCredentials) as e:
-            resolve_credentials(env=env, config_dir=tmp_path, allow_paid=True, paid_budget_usd=1)
-        assert str(cred) in str(e.value) and "not valid JSON" in str(e.value)
-    backend = ClaudeCaptionBackend("claude-haiku-4-5", env={"CLAUDE_CONFIG_DIR": str(tmp_path)})
-    with pytest.raises(MissingCaptionCredentials, match="not valid JSON"):
-        backend.preflight()
-
-
-def test_oauth_route_sends_the_beta_header_and_a_timeout(tmp_path, monkeypatch):
-    (tmp_path / ".credentials.json").write_text(json.dumps(CLAUDE_CREDS))
+def test_the_client_gets_the_key_and_a_timeout(monkeypatch):
     captured = {}
 
     class FakeAnthropic:
         def __init__(self, **kwargs):
             captured.update(kwargs)
-            self.messages = FakeMessages()
 
     monkeypatch.setitem(
         __import__("sys").modules, "anthropic",
         types.SimpleNamespace(Anthropic=FakeAnthropic),
     )
-    be = ClaudeCaptionBackend("claude-haiku-4-5", env={"CLAUDE_CONFIG_DIR": str(tmp_path)})
-    be.client
-    assert captured["auth_token"] == "oauth-value"
-    assert captured["default_headers"]["anthropic-beta"] == "oauth-2025-04-20"
-    assert captured["timeout"] == 60.0
+    ClaudeCaptionBackend("claude-haiku-5-5", env=KEY, **PAID).client
+    assert captured == {"api_key": "sk-test", "timeout": 60.0}
 
 
 # --- captioning -----------------------------------------------------------
@@ -182,8 +128,8 @@ def test_the_last_still_falls_in_the_final_second():
         assert t1 - still_times(0.0, t1)[-1] < 1.0
 
 
-def test_preflight_raises_before_any_video_is_touched(tmp_path):
-    be = ClaudeCaptionBackend("claude-haiku-4-5", env={"CLAUDE_CONFIG_DIR": str(tmp_path)})
+def test_preflight_raises_before_any_video_is_touched():
+    be = ClaudeCaptionBackend("claude-haiku-5-5", env={})
     with pytest.raises(MissingCaptionCredentials):
         be.preflight()
 
@@ -389,10 +335,9 @@ def test_a_caption_request_that_never_answers_fails_its_video_not_the_pass(
 
     thread = threading.Thread(target=accept_and_say_nothing, daemon=True)
     thread.start()
-    (tmp_path / ".credentials.json").write_text(json.dumps(CLAUDE_CREDS))
     monkeypatch.setattr(captions, "REQUEST_TIMEOUT_S", 0.5)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.getsockname()[1]}")
-    be = ClaudeCaptionBackend("claude-haiku-4-5", env={"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    be = ClaudeCaptionBackend("claude-haiku-5-5", env=KEY, **PAID)
     try:
         counts = caption_indexed(manifest, store, be, synthetic_video.parent,
                                  data_dir=tmp_path / "data",
@@ -407,35 +352,24 @@ def test_a_caption_request_that_never_answers_fails_its_video_not_the_pass(
     assert held, "the request never reached the server"
 
 
-def _messages_api(cred_file, accept, refresh_to, refresh_after=0.0):
-    """A local Messages API that refuses every token but `accept` and, on each
-    refusal, writes `refresh_to` into the credential file `refresh_after`
-    seconds later, the way a refreshed token reaches the container's copy."""
+@requires_ffmpeg
+def test_a_refused_key_stops_the_caption_run_at_its_first_request(
+        tmp_path, synthetic_video, monkeypatch):
     import http.server
     import threading
 
+    from moment_miner.indexer import caption_indexed
+
     seen = []
 
-    class Handler(http.server.BaseHTTPRequestHandler):
+    class Refuse(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
-            token = (self.headers.get("Authorization", "").removeprefix("Bearer ")
-                     or self.headers.get("x-api-key"))
-            seen.append(token)
-            if token == accept:
-                code, body = 200, {
-                    "id": "msg_1", "type": "message", "role": "assistant",
-                    "model": "claude-haiku-4-5", "stop_reason": "end_turn",
-                    "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1},
-                    "content": [{"type": "text", "text": "kong vault over a rail, a man, plaza, sunny, rail"}]}
-            else:
-                threading.Timer(refresh_after, cred_file.write_text, [
-                    json.dumps({"claudeAiOauth": {"accessToken": refresh_to}})]).start()
-                code, body = 401, {"type": "error", "error": {
-                    "type": "authentication_error",
-                    "message": "OAuth access token has been revoked"}}
-            data = json.dumps(body).encode()
-            self.send_response(code)
+            seen.append(self.headers.get("x-api-key")
+                        or self.headers.get("Authorization", "").removeprefix("Bearer "))
+            data = json.dumps({"type": "error", "error": {
+                "type": "authentication_error", "message": "invalid x-api-key"}}).encode()
+            self.send_response(401)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -444,66 +378,18 @@ def _messages_api(cred_file, accept, refresh_to, refresh_after=0.0):
         def log_message(self, *args):
             pass
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server, seen
-
-
-def test_a_refreshed_token_is_waited_for_and_the_request_retried(tmp_path, monkeypatch):
-    cred = tmp_path / ".credentials.json"
-    cred.write_text(json.dumps(CLAUDE_CREDS))
-    server, seen = _messages_api(cred, accept="new-token", refresh_to="new-token",
-                                 refresh_after=1.5)
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}")
-    be = ClaudeCaptionBackend("claude-haiku-4-5", env={"CLAUDE_CONFIG_DIR": str(tmp_path)})
-    try:
-        out = be.caption(frames(8), span=8.0)
-    finally:
-        server.shutdown()
-    assert out["action"] == "kong vault over a rail"
-    assert seen == ["oauth-value", "new-token"]
-
-
-def test_a_refused_token_never_switches_the_run_to_the_paid_key(tmp_path, monkeypatch):
-    from moment_miner import captions
-
-    monkeypatch.setattr(captions, "TOKEN_REFRESH_WAIT_S", 0.5)
-    cred = tmp_path / ".credentials.json"
-    cred.write_text(json.dumps(CLAUDE_CREDS))
-    server, seen = _messages_api(cred, accept="sk-paid", refresh_to=None)
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}")
-    be = ClaudeCaptionBackend(
-        "claude-haiku-4-5", allow_paid=True, paid_budget_usd=2.0,
-        env={"CLAUDE_CONFIG_DIR": str(tmp_path), "ANTHROPIC_API_KEY": "sk-paid"})
-    try:
-        with pytest.raises(MissingCaptionCredentials, match="never switches"):
-            be.caption(frames(8), span=8.0)
-    finally:
-        server.shutdown()
-    assert seen == ["oauth-value"]
-
-
-@requires_ffmpeg
-def test_a_token_refused_twice_stops_the_caption_run(tmp_path, synthetic_video, monkeypatch):
-    from moment_miner import captions
-    from moment_miner.indexer import caption_indexed
-
-    monkeypatch.setattr(captions, "TOKEN_REFRESH_WAIT_S", 0.5)
-
     manifest, store = _indexed(tmp_path, synthetic_video)
-    cred = tmp_path / ".credentials.json"
-    cred.write_text(json.dumps(CLAUDE_CREDS))
-    server, seen = _messages_api(cred, accept=None, refresh_to="oauth-value")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Refuse)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}")
-    be = ClaudeCaptionBackend("claude-haiku-4-5", env={"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    be = ClaudeCaptionBackend("claude-haiku-5-5", env=KEY, **PAID)
     try:
-        with pytest.raises(MissingCaptionCredentials, match="rerun `mm caption`"):
+        with pytest.raises(MissingCaptionCredentials, match="refused ANTHROPIC_API_KEY"):
             caption_indexed(manifest, store, be, synthetic_video.parent,
                             data_dir=tmp_path / "data", log=lambda *a: None)
     finally:
         server.shutdown()
-    # Two segments: the first one's request and its one retry, then the run stops.
-    assert seen == ["oauth-value", "oauth-value"]
+    assert seen == ["sk-test"]
 
 
 @requires_ffmpeg

@@ -64,7 +64,7 @@ A profile holds the defaults of each command's options for one kind of footage, 
 index:
   stride: 4.0
 caption:
-  model: claude-haiku-4-5
+  model: claude-haiku-5-5
   caption-prompt: parkour
 annotate:
   template: parkour
@@ -347,7 +347,7 @@ Available templates (`moment_miner/templates/`, also listed by `mm annotate --te
 
 ### Captioning with a VLM
 
-Hand labels are ground truth for `mm eval`. Captions are the other half: `mm caption <folder> --model claude-haiku-4-5` writes one sentence per indexed segment into the searchable text, without re-embedding, so silent footage is findable by word and not only by pixel similarity. Captions are cached in the data folder, kept through a re-index, and never bought twice. `mm caption-compare a.csv b.csv --videos <folder>` renders several caption sets as one blind judging page, marking where the models disagree. Method, both routes, credentials and cost per hour: [docs/captions.md](docs/captions.md).
+Hand labels are ground truth for `mm eval`. Captions are the other half: `mm caption <folder> --allow-paid --paid-budget-usd 2` writes one sentence per indexed segment into the searchable text, without re-embedding, so silent footage is findable by word and not only by pixel similarity. Captions are cached in the data folder, kept through a re-index, and never bought twice. `mm caption-compare a.csv b.csv --videos <folder>` renders several caption sets as one blind judging page, marking where the models disagree. Method, API key and cost per hour: [docs/captions.md](docs/captions.md).
 
 ## Tests
 

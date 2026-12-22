@@ -18,7 +18,7 @@ They are separate files on purpose. **Captions are machine-written indexed conte
 
 Columns: `caption_set,id,video_id,t0,t1,action,who,scene,light,things,move,caption,model,written`; an axis the prompt did not ask is empty. `mm caption-export SET` writes one set as `SET.csv` with the same columns minus `caption_set`, for use outside the tool; nothing in the tool reads CSV captions.
 
-Captions are read back on every pass. `mm caption` buys only segments that don't have one, unless `--force`. `mm index`, `--reindex` included, spends nothing and keeps each segment's stored caption in its searchable text, as long as the segment geometry is unchanged. This is why the cache sits beside the index rather than in it: a caption costs session quota (money only on the API-key route), so re-indexing, a model change, `mm prune` or a deleted index never touches `captions.db`.
+Captions are read back on every pass. `mm caption` buys only segments that don't have one, unless `--force`. `mm index`, `--reindex` included, spends nothing and keeps each segment's stored caption in its searchable text, as long as the segment geometry is unchanged. This is why the cache sits beside the index rather than in it: a caption costs money, so re-indexing, a model change, `mm prune` or a deleted index never touches `captions.db`.
 
 ## The method
 
@@ -53,21 +53,15 @@ Three things are left out on purpose. **Outcome** — clean landing, bail, slip 
 
 **To re-evaluate the axes:** write down the queries the new task actually types, before looking at any caption; name the axis each one searches on, since an axis no caption names is a search that cannot work however good the ranker is; then edit the prompt template and re-caption into a separate `--caption-set`, so search keeps reading `default` while the two are compared; once the new prompt wins, caption `default` with it (`--force`). Each axis costs two to four words, and a longer label dilutes every term in it. Caption sets written by different prompts are different instruments — re-run a comparison rather than reading across.
 
-## Credentials
+## The API key
 
-Resolved in this order when the first caption is requested, and again after a refused request; a run stays on the route it started on, and stops rather than switch. The free route wins, and the paid one is refused unless it was asked for and capped.
+`mm caption` and `mm mark` use `ANTHROPIC_API_KEY`, from the environment or, through `make`, from `.env`. It spends money, so it is used only with `--allow-paid` and `--paid-budget-usd` above zero: a key alone may be there for another tool and is not consent. Without a key, or without both options, the command stops with one error before any frame is sent. A key the API refuses stops the run at the first request, and the captions bought so far are kept.
 
-1. Claude Code's subscription token: `claudeAiOauth.accessToken` in `$CLAUDE_CONFIG_DIR/.credentials.json` (default `~/.claude`), and nothing else in that file, which also holds refresh tokens and MCP servers' tokens. Under Docker the file never enters the container: `make caption` copies that one value into a temp file, mounts it read-only, copies it again every 5 s while the run lasts (Claude Code refreshes it and revokes the old one), and deletes it afterwards; no other target gets a token. A request the API refuses waits up to 15 s for a new token and is retried once; a second refusal stops the run, keeping the captions bought so far — spends session quota, no money
-2. `ANTHROPIC_API_KEY` — spends money, so it is used **only** with `--allow-paid` and `--paid-budget-usd` above zero. A key on its own, even with no subscription credentials present, raises rather than bills
-3. Neither — one error naming both, raised before any frame is sent
+The budget is a gate, not a meter: it is checked before the first request and nothing counts dollars as the pass runs.
 
-The budget is a gate, not a meter: it is checked before the first request and nothing counts dollars as the pass runs. Metering is a next step, not a feature this claims.
-
-Captioning and marking (`mm mark`) are the only stages that spend anything — money on an API key, session quota on a subscription. `mm index` needs no credentials at all.
+`mm index` needs no key, and never spends.
 
 ## What it costs
-
-**Nothing, on the subscription route.** The Claude Code token spends session quota and no money, and it is the route `make caption` takes. The figures below are what the same work would cost through `ANTHROPIC_API_KEY`, which is only reachable with `--allow-paid` and a budget.
 
 Segments per hour of footage is `3600 / stride` — 900 at the default stride 4, and higher on an archive of short clips, whose truncated windows do not overlap (a 50-clip corpus measured 1086). A 16:9 still, 640x360 after shrinking, is ~300 input tokens (a 4:3 one, 640x480, ~410) (299 by counting 28-pixel tiles, 307 by `w x h / 750`; confirm with `count_tokens` before a bulk run), the prompt adds ~400 (measured with the parkour prompt on Haiku 4.5: 1,003 input tokens with two stills, 2,801 with eight, #64), and ~30 output tokens come back. So an ordinary 8 s segment at a still a second is ~2,800 in and ~30 out, and an hour of footage is **2.52 M input, 0.027 M output**.
 
@@ -80,7 +74,7 @@ Segments per hour of footage is `3600 / stride` — 900 at the default stride 4,
 | Haiku 4.5 | $1 / $5 | $2.66 | $1.33 |
 | Haiku 5.5 | $0.10 / $0.50 | $0.45 | $0.22 |
 
-A small corpus makes that concrete: 131 segments is ~367 k input and ~4 k output tokens, about **$0.39** on Haiku 4.5 — and $0 on the subscription.
+A small corpus makes that concrete: 131 segments is ~367 k input and ~4 k output tokens, about **$0.39** on Haiku 4.5.
 
 **A Claude 5 model thinks before it answers, and thinking is billed as output.** The Haiku 5.5 row counts it: ~430 output tokens a caption, measured. The Opus 5 and Sonnet 5 rows do not, so a pass on either costs more than the table says. The reply limit leaves 8,192 tokens for thinking on top of the 200 for the caption, and a reply cut off at the limit ends that video with an error instead of storing `unclear`.
 
@@ -92,35 +86,34 @@ Thinking stays at the model's default, because less of it loses fields. Haiku 5.
 | Effort `low` | 13 of 30 | 112 | 1.4 |
 | Thinking off | 6 of 30 | 56 | 1.2 |
 
-Prices read from Anthropic's model pricing 2026-06-24 (Haiku 5.5: 2026-12-10); re-check before a bulk run. Prompt caching does not help — every image is unique. The Batch API's 50% does, and it is a price discount, so it buys nothing on the subscription.
+Prices read from Anthropic's model pricing 2026-06-24 (Haiku 5.5: 2026-12-10); re-check before a bulk run. Prompt caching does not help — every image is unique. The Batch API's 50% does; `mm` does not use it yet.
 
 ## Running it
 
 ```bash
-mm caption /videos --model claude-haiku-4-5
-mm caption /videos --model claude-opus-5 --stills-per-second 0.5
-mm caption /videos --model claude-haiku-4-5 --allow-paid --paid-budget-usd 2
-make caption VIDEOS=footage/src CAPTION_MODEL=claude-haiku-4-5 ARGS="--force"
+mm caption /videos --allow-paid --paid-budget-usd 2
+mm caption /videos --model claude-opus-5 --stills-per-second 0.5 --allow-paid --paid-budget-usd 20
+make caption VIDEOS=footage/src ARGS="--allow-paid --paid-budget-usd 2"
 ```
 
 **How it runs.** `mm caption` is a separate pass over an index that already exists: it reads each segment's span from the store, seeks to the instants the still rule above picks, decodes only those stills, upright and in the shape of the stored frame, shrunk only when a side is over 640 px (`MAX_STILL_SIDE` in `captions.py`: a 4K frame goes out 640x360, a phone clip 360x640, 4:3 640x480; a smaller video is sent as it is), then, for the `default` set, rewrites the row's `text` as transcript plus caption and rebuilds the FTS index. Vectors, schema and fusion are untouched, and the embedding model is never loaded. Use it when the caption model, prompt or raster changes and the embeddings have not, which costs no re-index. Segments that already have a cached caption are not bought again, whatever still rate or prompt bought it, but the cached caption is still written into the row; `--force` buys a fresh one, so a new rate needs `--force` or a new `--caption-set`. Naming one video in place of FOLDER (`mm caption clips/2M4A8050.MP4 --force`) buys new captions for that video alone.
 
-`make caption` mounts the footage `:ro` like every other target, and is, with `make mark`, the only target given the subscription token. A caption cache that cannot be written fails before the first paid request, rather than after.
+`make caption` mounts the footage `:ro` like every other target, and is, with `make mark`, one of the two targets that can spend. A caption cache that cannot be written fails before the first paid request, rather than after.
 
 ## Captioning only the segments worth it
 
 ```bash
-mm mark FOLDER --model claude-haiku-4-5
-mm caption FOLDER --only-marked
+mm mark FOLDER --allow-paid --paid-budget-usd 1
+mm caption FOLDER --only-marked --allow-paid --paid-budget-usd 1
 ```
 
-`mm mark` asks once per video which parts are worth keeping, judged against the rest of that video: a take that is all moves keeps all of them, and a long take with one flip keeps the flip. The model sees the whole video as numbered grids of one still a second, 81 tiles of 286x160 to an image (still k is the moment k - 0.5 s into the video), and answers with the numbers of the stills worth keeping. A segment is marked important when one of those seconds falls in it; the marks go into `captions.db` beside the captions, so a re-index keeps them. A video whose segments all have a mark is not asked again without `--force`. `make mark VIDEOS=/path` (and `SUB=`, `PROFILE=` as for the other targets) runs it in Docker with the same credentials as `make caption`.
+`mm mark` asks once per video which parts are worth keeping, judged against the rest of that video: a take that is all moves keeps all of them, and a long take with one flip keeps the flip. The model sees the whole video as numbered grids of one still a second, 81 tiles of 286x160 to an image (still k is the moment k - 0.5 s into the video), and answers with the numbers of the stills worth keeping. A segment is marked important when one of those seconds falls in it; the marks go into `captions.db` beside the captions, so a re-index keeps them. A video whose segments all have a mark is not asked again without `--force`. `make mark VIDEOS=/path` (and `SUB=`, `PROFILE=` as for the other targets) runs it in Docker with the same key as `make caption`.
 
 The reply must be a list of still numbers, ranges such as `4-7` included. Anything else ends that video with an error and leaves its marks as they were (none, on a first run): prose, a count echoed back, a timestamp, a reply cut off at its token limit, or a list naming no still of the video. So does a still that does not decode, because tiles are numbered in order and a gap would move every later number. The model cannot answer "nothing here is worth keeping": an unmarked video is captioned whole, which errs towards keeping. One request holds at most 60 grids (4,860 s of video): a grid of real 4K stills is about 1.6 MB in base64 and a request may be 128 MB.
 
 `mm caption --only-marked` then leaves out the segments marked not important, counted as `not_important`; despite the flag's name, a segment without a mark is captioned, because nobody judged it. A cached caption is still written into its row. With `--force` as well, only the segments not marked not important are bought again. Both are off by default: nothing else reads the marks.
 
-**What is measured, and what is not.** The prompt and the grid were measured with Claude Haiku 5.5 through `claude -p` on two parkour videos with hand cuts: marking 9-28% of each video, the important stills covered 71-100% of the cuts. On 17 local videos, captioning only the marked segments kept every eval label found (recall@10 0.92) and raised MRR from 0.59 to 0.66-0.68, with a third fewer captions. The default `claude-haiku-4-5` on the subscription token is not measured: Haiku 5.5 is not served on that route, and `claude-haiku-4-5` is on the API's standard image tier, which shrinks each 2,574x1,440 grid to 1,456x815 before the model sees it; Claude 4.7 and later models see it whole. The prompt is worded for parkour footage. A full grid is 4,784 image tokens, about 59 a second of video; check 1c estimated the pass at about $3 per 100 h of footage at Haiku 5.5's API prices.
+**What is measured, and what is not.** The prompt and the grid were measured with Claude Haiku 5.5 through `claude -p` on two parkour videos with hand cuts: marking 9-28% of each video, the important stills covered 71-100% of the cuts. On 17 local videos, captioning only the marked segments kept every eval label found (recall@10 0.92) and raised MRR from 0.59 to 0.66-0.68, with a third fewer captions. `claude-haiku-4-5` marks worse: it is on the API's standard image tier, which shrinks each 2,574x1,440 grid to 1,456x815 before the model sees it, and on one of the two videos it kept 97% of the stills once and answered in prose once. Claude 4.7 and later models see the grid whole. The prompt is worded for parkour footage. A full grid is 4,784 image tokens, about 59 a second of video; check 1c estimated the pass at about $3 per 100 h of footage at Haiku 5.5's API prices.
 
 ## Comparing caption sets
 

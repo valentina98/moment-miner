@@ -285,12 +285,12 @@ def _frame_size(ctx, param, value):
 @main.command(
     epilog="Caption prompts: " + ", ".join(_prompt_names()))
 @click.argument("folder", type=UserPath(exists=True))
-@click.option("--model", default="claude-haiku-4-5", show_default=True,
-              help="Claude model id, or 'mock'. Spends session quota via "
-                   "Claude Code credentials; ANTHROPIC_API_KEY spends money "
-                   "and needs --allow-paid with --paid-budget-usd.")
+@click.option("--model", default="claude-haiku-5-5", show_default=True,
+              help="Claude model id, or 'mock'. A Claude model spends money on "
+                   "ANTHROPIC_API_KEY, so it needs --allow-paid with "
+                   "--paid-budget-usd.")
 @click.option("--allow-paid", is_flag=True, default=False,
-              help="Permit the ANTHROPIC_API_KEY route, which spends money. "
+              help="Permit spending money on ANTHROPIC_API_KEY. "
                    "Refused without --paid-budget-usd.")
 @click.option("--paid-budget-usd", type=float, default=None,
               help="The cap you accept for this pass, in USD. Required by "
@@ -350,7 +350,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             force=force, only_marked=only_marked, log=click.echo,
         )
     except RuntimeError as e:
-        # Missing credentials, an unwritable cache, or no index yet.
+        # No usable key, an unwritable cache, or no index yet.
         raise click.ClickException(str(e)) from e
     click.echo(f"done: {result}")
     if caption_set != "default":
@@ -359,10 +359,10 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
 
 @main.command()
 @click.argument("folder", type=UserPath(exists=True))
-@click.option("--model", default="claude-haiku-4-5", show_default=True,
-              help="Claude model id, or 'mock'. Credentials as for `mm caption`.")
+@click.option("--model", default="claude-haiku-5-5", show_default=True,
+              help="Claude model id, or 'mock'. Spends as `mm caption` does.")
 @click.option("--allow-paid", is_flag=True, default=False,
-              help="Permit the ANTHROPIC_API_KEY route, which spends money. "
+              help="Permit spending money on ANTHROPIC_API_KEY. "
                    "Refused without --paid-budget-usd.")
 @click.option("--paid-budget-usd", type=float, default=None,
               help="The cap you accept for this pass, in USD. Required by --allow-paid.")

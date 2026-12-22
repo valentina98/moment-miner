@@ -17,7 +17,6 @@ import json
 import os
 import re
 import sqlite3
-import time
 from abc import ABC, abstractmethod
 from collections import Counter
 from datetime import date
@@ -62,9 +61,6 @@ DEFAULT_PROMPT = "general"
 # 600 s, retried twice, so a hung request stalled a pass for 30 minutes. A
 # failed request fails its video, and the next pass buys only what is missing.
 REQUEST_TIMEOUT_S = 60.0
-# `make caption` copies a refreshed subscription token into the container's
-# credential file every 5 s, so a refused request waits this long for it.
-TOKEN_REFRESH_WAIT_S = 15.0
 # Claude 5 models think before they answer unless told not to, and the output
 # limit covers that thinking as well as the reply. Thinking stays at the
 # model's own default: on the same 30 segments Haiku 5.5 lost `light` in 13
@@ -298,62 +294,27 @@ def _encode(frame: np.ndarray) -> str:
     return base64.standard_b64encode(buf.getvalue()).decode()
 
 
-def _find_token(obj) -> str | None:
-    """The Claude subscription token from the Claude Code credential file, or None.
+def resolve_api_key(env=None, *, allow_paid: bool = False,
+                    paid_budget_usd: float | None = None) -> str:
+    """ANTHROPIC_API_KEY, once the caller has allowed spending and capped it.
 
-    Reads `claudeAiOauth.accessToken` and nothing else: the file also holds
-    other services' tokens under the same key name. If Claude Code ever moves
-    the entry, captioning should fail for want of credentials, not guess.
-    """
-    entry = obj.get("claudeAiOauth") if isinstance(obj, dict) else None
-    token = entry.get("accessToken") if isinstance(entry, dict) else None
-    return token if isinstance(token, str) and token else None
-
-
-def resolve_credentials(env=None, config_dir=None, *, allow_paid: bool = False,
-                       paid_budget_usd: float | None = None) -> dict:
-    """The free route, or the paid one only when it was asked for and capped.
-
-    Returns kwargs for anthropic.Anthropic(). The subscription token spends
-    session quota; ANTHROPIC_API_KEY spends money. So the token wins whenever it
-    exists, and the key is used only when the caller both allows it and states a
-    positive budget -- Valya's rule, 2026-09-18: the paid route stays available
-    but is never reached by default. Until that day the order was reversed, and
-    a key exported for any other reason was enough to turn a caption pass paid;
-    the Makefile passes `-e ANTHROPIC_API_KEY` straight into the container.
+    A key alone is not consent: it may be exported for another tool, and the
+    Makefile passes it into the container.
 
     The budget is a gate, not a meter: nothing here counts dollars as the pass
-    runs. Metering is a separate piece of work, recorded as a next step.
+    runs.
     """
-    env = os.environ if env is None else env
-    base = Path(config_dir or env.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
-    cred = base / ".credentials.json"
-    if cred.exists():
-        try:
-            token = _find_token(json.loads(cred.read_text()))
-        except ValueError as e:
-            raise MissingCaptionCredentials(
-                f"{cred} is not valid JSON ({e}); sign in to Claude Code again "
-                "to have it written anew") from e
-        if token:
-            return {"auth_token": token}
-    key = env.get("ANTHROPIC_API_KEY")
-    if key:
-        if allow_paid and paid_budget_usd is not None and paid_budget_usd > 0:
-            return {"api_key": key}
+    key = (os.environ if env is None else env).get("ANTHROPIC_API_KEY")
+    if not key:
         raise MissingCaptionCredentials(
-            "ANTHROPIC_API_KEY is set but the paid route is refused: it needs "
-            "--allow-paid AND --paid-budget-usd above 0 (got "
-            f"allow_paid={allow_paid!r}, paid_budget_usd={paid_budget_usd!r}). "
-            f"The free route is Claude Code credentials at {cred} -- sign in, or "
-            "mount that file into the container."
-        )
-    raise MissingCaptionCredentials(
-        f"no captioning credentials: sign in to Claude Code so that {cred} "
-        "exists (mount it into the container). ANTHROPIC_API_KEY is the paid "
-        "alternative and needs --allow-paid with a budget. Only `mm caption` "
-        "and `mm mark` need either; indexing needs neither."
-    )
+            "no ANTHROPIC_API_KEY: put it in .env or export it. Only `mm caption` "
+            "and `mm mark` need it; indexing does not.")
+    if not (allow_paid and paid_budget_usd is not None and paid_budget_usd > 0):
+        raise MissingCaptionCredentials(
+            "captions spend money on ANTHROPIC_API_KEY, so they need --allow-paid "
+            "AND --paid-budget-usd above 0 (got "
+            f"allow_paid={allow_paid!r}, paid_budget_usd={paid_budget_usd!r}).")
+    return key
 
 
 class ClaudeCaptionBackend(CaptionBackend):
@@ -372,46 +333,16 @@ class ClaudeCaptionBackend(CaptionBackend):
         self._env = env
         self._allow_paid = allow_paid
         self._paid_budget_usd = paid_budget_usd
-        self._built_with: dict = {}
 
     @property
     def client(self):
         if self._client is None:
             import anthropic
 
-            creds = self._credentials()
-            # The token spends session quota and the key spends money, so a run
-            # stays on the route it started on.
-            if self._built_with and creds.keys() != self._built_with.keys():
-                raise MissingCaptionCredentials(
-                    "the captioning credentials changed route during the run; a run "
-                    "never switches between the subscription token and "
-                    "ANTHROPIC_API_KEY. Rerun `mm caption`; the captions bought so "
-                    "far are kept.")
-            self._built_with = creds
-            kwargs = dict(self._built_with)
-            if "auth_token" in kwargs:
-                kwargs["default_headers"] = {"anthropic-beta": "oauth-2025-04-20"}
-            self._client = anthropic.Anthropic(timeout=REQUEST_TIMEOUT_S, **kwargs)
+            key = resolve_api_key(self._env, allow_paid=self._allow_paid,
+                                  paid_budget_usd=self._paid_budget_usd)
+            self._client = anthropic.Anthropic(api_key=key, timeout=REQUEST_TIMEOUT_S)
         return self._client
-
-    def _credentials(self) -> dict:
-        return resolve_credentials(env=self._env, allow_paid=self._allow_paid,
-                                   paid_budget_usd=self._paid_budget_usd)
-
-    def _wait_for_a_new_token(self) -> None:
-        if "auth_token" not in self._built_with:
-            return
-        deadline = time.monotonic() + TOKEN_REFRESH_WAIT_S
-        while True:
-            try:
-                if self._credentials() != self._built_with:
-                    return
-            except (ValueError, MissingCaptionCredentials):
-                pass  # a half-written file, or a copy with no token yet
-            if time.monotonic() >= deadline:
-                return
-            time.sleep(min(1.0, TOKEN_REFRESH_WAIT_S))
 
     def preflight(self) -> None:
         self.client
@@ -419,22 +350,13 @@ class ClaudeCaptionBackend(CaptionBackend):
     def _create(self, messages: list, max_tokens: int):
         import anthropic
 
-        for attempt in (1, 2):
-            try:
-                return self.client.messages.create(
-                    model=self.model, max_tokens=max_tokens, messages=messages)
-            except anthropic.AuthenticationError as e:
-                if attempt == 2:
-                    raise MissingCaptionCredentials(
-                        f"the API refused the captioning credentials twice, read "
-                        f"again in between ({e}). Sign in to Claude Code again (or "
-                        "fix ANTHROPIC_API_KEY on the paid route) and rerun `mm "
-                        "caption`; the captions bought so far are kept."
-                    ) from e
-                # Claude Code refreshes its subscription token during a long run
-                # and revokes the old one, so the credentials are read again.
-                self._wait_for_a_new_token()
-                self._client = None
+        try:
+            return self.client.messages.create(
+                model=self.model, max_tokens=max_tokens, messages=messages)
+        except anthropic.AuthenticationError as e:
+            raise MissingCaptionCredentials(
+                f"the API refused ANTHROPIC_API_KEY ({e}). Fix the key and run the "
+                "command again; what was bought so far is kept.") from e
 
     def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
         content = [
@@ -488,7 +410,7 @@ def get_caption_backend(name: str, **kwargs) -> CaptionBackend:
         return ClaudeCaptionBackend(name, **kwargs)
     raise ValueError(
         f"unknown caption backend: {name!r} (use a Claude model id such as "
-        "claude-haiku-4-5, or 'mock')"
+        "claude-haiku-5-5, or 'mock')"
     )
 
 
@@ -518,7 +440,7 @@ class CaptionCache:
     """Every caption bought, in `<data-dir>/captions.db`, read back so a
     segment is never bought twice.
 
-    A caption spends session quota (money, on the API-key route), so the cache
+    A caption spends money, so the cache
     is kept apart from the index: re-indexing, a model change, prune or a
     deleted index never touches it. Each caption is committed the moment it is
     bought, so a pass that stops midway, however it stops, keeps all it paid
