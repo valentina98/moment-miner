@@ -9,22 +9,21 @@ It works for any kind of footage: sports, weddings, talks, travel, family archiv
 You need Docker and `make`. There is no Python or ffmpeg to install.
 
 ```bash
-make index VIDEOS=footage/src                     # the first run downloads about 4 GB of models
-make search Q="kong vault" OUT=clips              # ranked hits, and one LosslessCut project per video
-make cut PROJECT=clips/<video>-kong-vault.llc     # the project's segments as lossless clips
+export VIDEOS=~/Videos  # your footage; every target below reads it
+make index  # the first run downloads about 4 GB of models
+make search Q="kong vault" OUT=clips  # the best moments, one project file per video
+make cut OUT=clips PROJECT=clips/<video>-kong-vault.llc  # that project's moments as clips
 ```
 
-`make shell` opens a shell in the container with `mm`, the command behind every target:
+The search prints where the moments are and writes the projects:
 
 ```
-$ mm search "kong vault"
-/archive/parkour/video_001.mp4
+/home/me/Videos/video_001.mp4
   00:12:15 - 00:12:28  (score 0.0312)
-project: ~/.mm_data/cuts/kong-vault_<timestamp>/video_001-kong-vault.llc
-$ mm cut ~/.mm_data/cuts/kong-vault_<timestamp>/video_001-kong-vault.llc
+project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 ```
 
-`mm search` cuts nothing. Open the project in [LosslessCut](https://github.com/mifi/lossless-cut) to check or move the cuts, then cut there or with `mm cut`. Open it where it was written, because it names its video by a relative path.
+`make search` cuts nothing. Open the project in [LosslessCut](https://github.com/mifi/lossless-cut) to check or move the cuts, then cut there or with `make cut`. Leave the project where it was written, because it names its video by a relative path.
 
 ## Commands
 
@@ -34,11 +33,11 @@ $ mm cut ~/.mm_data/cuts/kong-vault_<timestamp>/video_001-kong-vault.llc
 | `mm search QUERY` | print the ranked moments and write one LosslessCut project per video |
 | `mm cut PROJECT.llc…` | cut every segment of a project into a clip ([cutting](docs/cutting.md)) |
 | `mm locate -q QUERY -v VIDEO` | find where inside one video the action is ([cutting](docs/cutting.md#finding-the-cut-mm-locate)) |
-| `mm caption FOLDER` | describe each indexed segment in words, so that search finds it by word; costs money ([captions](docs/captions.md)) |
-| `mm mark FOLDER` | mark the segments worth captioning, for `mm caption --only-marked`; costs money |
+| `mm caption FOLDER` | describe each indexed segment in words, so that search finds it by word; paid ([captions](docs/captions.md)) |
+| `mm mark FOLDER` | mark the segments worth captioning, for `mm caption --only-marked`; paid |
 | `mm caption-compare SET SET…` | show several caption sets side by side for judging |
 | `mm caption-export [SET]` | write a caption set as a CSV file |
-| `mm annotate FOLDER` | mark moments by hand, for `mm eval` ([labels](docs/labels.md)) |
+| `mm annotate FOLDER` | write down by hand which moment answers which query, for `mm eval` ([labels](docs/labels.md)) |
 | `mm eval` | score search against those labels |
 | `mm probe PROMPTS` | try your own prompts against the captions ([probe](docs/probe.md)) |
 | `mm serve` | answer searches over HTTP without loading the models each time |
@@ -46,22 +45,34 @@ $ mm cut ~/.mm_data/cuts/kong-vault_<timestamp>/video_001-kong-vault.llc
 | `mm prune [FOLDER]` | remove videos from the index whose file is gone |
 | `mm calibrate VIDEO` | measure this machine's speed, for the time estimate of `mm index` |
 
-`mm <command> --help` lists every option. Each target of the same name in the `Makefile` runs the command in Docker: `VIDEOS` is the footage folder, `SUB` one folder or video in it, `ARGS` any further options, and `GPUS=--gpus=all` uses the GPU.
+`mm` lives in the container. Most commands have a `make` target of the same name, which takes:
 
-`mm serve` listens on port 7700: `curl "localhost:7700/search?q=kong+vault&k=5"`.
+| Variable | Meaning |
+|---|---|
+| `VIDEOS` | the footage folder, the same one for every target |
+| `SUB` | one folder in it; for `caption` and `mark` also one video |
+| `K` | the number of hits, for `search` |
+| `ARGS` | any other option, such as `ARGS="--no-asr"` to index without speech recognition |
+| `GPUS=--gpus=all` | use the GPU |
+
+For the others, and to see every option, open a shell in the container with `make shell`. There the footage is in `/videos` and the command is `mm --data-dir /data`, for example `mm --data-dir /data search --help`.
+
+A paid command needs `ANTHROPIC_API_KEY`, `--allow-paid` and a limit, `--paid-budget-usd`. For `make`, keys go into `.env`; copy `.env.example`.
+
+`make serve` answers on port 7700: `curl "localhost:7700/search?q=kong+vault&k=5"`. It asks for no password and listens to the whole network, so run it only where you trust everyone.
 
 ## Profiles
 
-A profile holds the option defaults for one kind of footage. `--profile NAME` reads `<data>/profiles/NAME.yaml`, or a profile that ships with the tool, today `parkour`. An option typed on the command line wins.
+A profile holds the option defaults for one kind of footage. `--profile NAME` (`PROFILE=NAME` with `make`) reads `<data>/profiles/NAME.yaml`, or a profile that ships with the tool, today `parkour`. A path to a `.yaml` file works too. An option typed on the command line wins.
 
 ```yaml
 index:
-  asr: false          # no speech recognition
+  asr: false  # no speech recognition
 caption:
   caption-prompt: parkour
 ```
 
-Each section is a command, each key one of its long option names. With `--profile`, `mm search` also searches the caption parts that only this profile asks for, such as the move names of `parkour`. `--profile parkour,wedding` or `--profile all` searches the parts of several profiles and sets no option.
+Each section is a command, each key one of its long option names. With `--profile`, `mm search` also searches the caption parts that only this profile asks for, such as the move names of `parkour`. `--profile parkour,mine` or `--profile all` searches the parts of several profiles and sets no option.
 
 ## What it writes, and where
 
@@ -75,9 +86,9 @@ Everything goes to the data folder, `~/.mm_data` unless `mm --data-dir` (`DATA=`
 | projects, clips and pages | `cuts/<name>_<timestamp>/`, or the folder of `-o` |
 
 - An existing file is never replaced. A name that is taken is skipped and listed at the end.
-- `mm index` leaves out the clips the tool cut. Leave out others with `--skip PATTERN`, written as in `.gitignore`. For LosslessCut's own exports these are `*-??.??.??.*-??.??.??.*` and `*-merged-[0-9]*`.
+- `mm index` leaves out the clips the tool cut. Leave out others with `--skip PATTERN`, written as in `.gitignore`, on every run or in a profile. The patterns for LosslessCut's own exports are `*-??.??.??.*-??.??.??.*` and `*-merged-[0-9]*`.
 - A deleted index costs a new index run. A deleted `captions.db` costs the captions again.
-- API keys go into `.env`; copy `.env.example`. Only `mm caption`, `mm mark` and `mm probe --ranker jev` use one.
+- The models are kept in `~/.cache/moment-miner`, outside the data folder.
 
 How indexing and search work, and what happens with changed, long or damaged videos: [docs/how-it-works.md](docs/how-it-works.md).
 
@@ -89,7 +100,7 @@ How indexing and search work, and what happens with changed, long or damaged vid
 
 On a 6-core laptop without a GPU:
 
-- **Indexing** takes about 10 seconds for each 8-second segment, two to four times the length of the footage. Speech recognition adds about 1.2 times the length.
+- **Indexing** takes about 10 seconds a segment, and a new segment starts every 4 seconds: two to four times the length of the footage. Speech recognition adds about 1.2 times the length.
 - **A search** takes 16 to 20 seconds, most of it loading the model. With `mm serve` it takes less than a second.
 
 ## Evaluating search quality
@@ -97,8 +108,8 @@ On a 6-core laptop without a GPU:
 `mm eval` searches for the moments you labelled by hand and reports how many it finds in the first 10 hits (recall@10) and how high they rank (MRR):
 
 ```bash
-mm annotate footage --template parkour   # add labels to <data>/labels.csv
-mm eval                                  # score the index against them
+make annotate TEMPLATE=parkour  # add labels to <data>/labels.csv
+make eval  # score the index against them
 ```
 
 How to write labels that give an honest score: [docs/labels.md](docs/labels.md).

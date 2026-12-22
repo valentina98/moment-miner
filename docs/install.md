@@ -4,17 +4,20 @@
 
 ```bash
 docker build --target runtime -t moment-miner .
-docker run --rm --gpus all -v /path/to/archive:/videos:ro -v mm_data:/data moment-miner index /videos
-docker run --rm --gpus all -v mm_data:/data moment-miner search "kong vault"
+docker run --rm --gpus all -v /path/to/archive:/videos:ro -v mm_data:/data -v mm_cache:/root/.cache moment-miner index /videos
+docker run --rm --gpus all -v /path/to/archive:/videos:ro -v mm_data:/data -v mm_cache:/root/.cache moment-miner search "kong vault"
 ```
 
-`make` does the same and keeps the index in `~/.mm_data` and the model weights in `~/.cache/moment-miner`, as files that you own. `DATA` and `CACHE` name another absolute path or a Docker volume, for example on the drive that holds the footage.
+Leave out `--gpus all` on a machine without a GPU. `mm_cache` keeps the models between runs.
+
+`make` does the same and keeps the index in `~/.mm_data` and the model weights in `~/.cache/moment-miner`, as files that you own. `DATA` and `CACHE` name other absolute paths, for example on the drive that holds the footage.
 
 ## A rented GPU (Vast.ai)
 
 Push the image to a registry and use it as the instance image. Or start from a `pytorch/pytorch` template with this on-start script:
 
 ```bash
+export PIP_BREAK_SYSTEM_PACKAGES=1   # newer templates keep Python packages in the system Python
 apt-get update && apt-get install -y ffmpeg
 git clone <repo-url> /app && pip install -e "/app[asr,caption,rank,siglip,smartcut]"
 ```

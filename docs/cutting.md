@@ -12,11 +12,11 @@ A clip is named `<video>-<from>-<to>`, as LosslessCut names it, with the rank of
 | `--no-smart` | up to one keyframe distance early, a few frames late | nothing |
 | `--re-encode` | on the exact frame | the whole clip |
 
-A copied stream can only begin on a keyframe, which on 4K camera files is up to half a second before the cut you asked for. It also cannot stop on an exact frame, because a video stores some frames after later ones that they depend on. The default cut therefore encodes the frames next to the two cuts again, at near-lossless quality, and copies everything between them unchanged. It uses [smartcut](https://github.com/skeskinen/smartcut).
+A copied stream can only begin on a keyframe, which can be a second before the cut you asked for. It also cannot stop on an exact frame, because a video stores some frames after later ones that they depend on. The default cut therefore encodes the frames next to the two cuts again, at near-lossless quality, and copies everything between them unchanged. It uses [smartcut](https://github.com/skeskinen/smartcut).
 
 To check a cut, compare its frames with the source. A clip can be several frames out and still have the right length.
 
-`--no-smart` is the fastest and changes no byte of the picture. Use it when a second more or less does not matter.
+`--no-smart` is the fastest and changes no byte of the picture. Use it when an extra second at the start does not matter.
 
 ## Changing the clip: `--re-encode`
 
@@ -25,12 +25,12 @@ Use it for a clip that has to be smaller or in another format. Every setting you
 | Option | What it sets |
 |---|---|
 | `--size 1920x1080` | the frame size |
-| `--codec h264`, `h265` or `prores` | `h264` for phones and the web, `h265` for smaller files, `prores` for editing |
+| `--codec h264`, `h265` or `prores` | `h264` for phones and the web, `h265` for smaller files, `prores` for editing (written as `.mov`) |
 | `--crf 18` | constant quality in place of the source's bitrate; lower is better and bigger, 18 looks lossless |
 | `--fps 25` | the frame rate |
 | `--no-audio` | no sound |
 
-Timecode and creation time are kept. It is slow: 1.8 seconds of 4K took 40 seconds on a laptop CPU.
+A smaller frame alone does not make a smaller file, because the bitrate stays: add `--crf`. Timecode and creation time are kept. It is slow: 1.8 seconds of 4K took 40 seconds on a laptop CPU.
 
 ## Finding the cut: `mm locate`
 
@@ -48,4 +48,4 @@ The second form runs every row of a labels file. `-o` writes `locate.html`, a pa
 | `maxsub` (default) | the stretch of frames that together score highest above the video's average; the length follows from the action |
 | `window` | the best stretch of exactly `--duration` seconds |
 
-`maxsub` compares with the average of the video, so it works best when the action is a small part of it. The scores themselves say little: the first three hits of a search can lie less than a thousandth apart. Only their shape over time counts.
+`maxsub` compares with the average of the video, so it works best when the action is a small part of it. The scores themselves say little; only their shape over time counts.

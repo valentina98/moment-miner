@@ -4,7 +4,7 @@
 
 ## Adding labels
 
-`mm annotate` asks for them one by one, while you watch the video in any player. `--template` starts the file with a list of queries for one kind of footage: `parkour`, `wedding`, `concert`, `conference` or `travel`.
+`mm annotate` asks for them one by one, while you watch the video in any player. `--template` starts a new file with a list of queries for one kind of footage: `parkour`, `wedding`, `concert`, `conference` or `travel`.
 
 ```text
 $ mm annotate footage --template parkour

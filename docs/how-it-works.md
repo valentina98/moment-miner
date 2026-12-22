@@ -19,13 +19,13 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 **Only the folder you name is touched.** A video of that folder that is gone leaves the index. When every video of it is gone, nothing is removed, because an unplugged drive looks the same; `mm prune` removes them after asking.
 
-**Captions survive.** They are stored apart from the index, by the content of the video, so a renamed or moved video keeps them and no segment is paid for twice.
+**Captions are paid for once.** They are stored apart from the index, by the content of the video. After you rename or move a video and index it again, run `mm caption` once more: it puts the stored captions back into the search and buys nothing.
 
-**Some videos can wait.** `--max-duration SECONDS` leaves longer videos out of one run, so that a few long takes do not hold up a folder of short clips. A later run without it indexes them. `--skip PATTERN` leaves videos out for good and removes them from the index if they are in it.
+**Some videos can wait.** `--max-duration SECONDS` leaves longer videos out of one run, so that a few long takes do not hold up a folder of short clips. A later run without it indexes them. `--skip PATTERN` leaves videos out and removes them from the index if they are in it. It counts for that run only, so give it every time or put it into a profile.
 
 **A damaged video is indexed up to the break.** `mm status --errors` lists it with the time from which it cannot be read. This works for MP4, MOV and MKV, which record how long the picture is. A cut-off AVI, FLV, MPG, TS or WMV file is not noticed, nor is a loss of less than a second at the very end.
 
-**Speech is filtered.** Whisper invents words over music, so uncertain passages are dropped (`moment_miner/asr.py`). Change those limits only with an `mm eval` run before and after.
+**Speech is filtered.** Whisper invents words over music, so uncertain passages are dropped (`moment_miner/asr.py`). Change those limits only with an `mm eval` run before and after, and `mm index --reindex` between the two.
 
 ## Still or moving shots
 
