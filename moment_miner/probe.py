@@ -47,11 +47,15 @@ def probe(path: str) -> dict:
 
 
 def _duration_tag(stream: dict) -> float | None:
-    """A stream's length as Matroska keeps it, in a tag ("00:00:20.000000000")."""
-    try:
-        return parse_ts((stream.get("tags") or {})["DURATION"])
-    except (KeyError, ValueError):
-        return None
+    """A stream's length as Matroska keeps it, in a tag ("00:00:20.000000000")
+    that can carry a language, as in `DURATION-eng`."""
+    for key, value in (stream.get("tags") or {}).items():
+        if key.partition("-")[0] == "DURATION":
+            try:
+                return parse_ts(value)
+            except ValueError:
+                pass
+    return None
 
 
 def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> float | None:
@@ -66,7 +70,7 @@ def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> 
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          # pkt_duration_time is the older ffprobe's name for duration_time.
          "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
-         "-of", "json", "-read_intervals", f"{start + offset}%{end + offset}", path],
+         "-of", "json", "-read_intervals", f"{start + offset:.6f}%{end + offset:.6f}", path],
         capture_output=True, text=True,
     ).stdout
     return max(
