@@ -331,7 +331,6 @@ def caption_indexed(
             refused = e
             break
         except Exception as e:
-            cut_short = False
             counts["errors"] += 1
             log(f"    ERROR: {e}")
         finally:
