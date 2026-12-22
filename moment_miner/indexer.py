@@ -281,10 +281,12 @@ def caption_indexed(
     cache = CaptionCache(data_dir, caption_set)
     # Only a pass that will buy needs to write: one that finds every caption
     # in the cache fills the index from it, read-only cache or not.
-    if force or any(cache.get(r["id"]) is None for rows in by_path.values() for r in rows):
+    marks = MarkStore(data_dir) if only_marked else None
+    if any((force or cache.get(r["id"]) is None)
+           and not (marks is not None and marks.get(r["id"]) is False)
+           for rows in by_path.values() for r in rows):
         cache.check_writable()
     feeds_search = caption_set == DEFAULT_SET
-    marks = MarkStore(data_dir) if only_marked else None
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
     if only_marked:
         counts["not_important"] = 0
