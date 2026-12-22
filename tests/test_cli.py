@@ -286,6 +286,38 @@ def test_index_skip_removes_an_indexed_video_and_says_so(tmp_path, synthetic_vid
 
 
 @requires_ffmpeg
+def test_index_and_status_report_a_video_that_breaks_off(tmp_path, synthetic_video):
+    import re
+    import subprocess
+
+    def mm(*args):
+        r = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "mm_data"), *args])
+        assert r.exit_code == 0, r.output
+        return r.output
+
+    folder = synthetic_video.parent
+    index = ("index", str(folder), "--backend", "mock", "--no-asr", "--no-estimate")
+    assert "'partly_unreadable': 0" in mm(*index)
+    assert "unreadable" not in mm("status", "--errors")
+
+    # The MP4 index has to sit in front of the break for the file to open.
+    cut = folder / "cut.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(synthetic_video), "-c", "copy",
+                    "-movflags", "+faststart", str(cut)], check=True, capture_output=True)
+    data = cut.read_bytes()
+    cut.write_bytes(data[:int(len(data) * 0.9)])
+
+    done = mm(*index).rpartition("done: ")[2]
+    assert "'indexed': 1" in done and "'partly_unreadable': 1" in done
+    assert "partly unreadable: 1 of the done videos" in mm("status")
+    assert "cannot be read" not in mm("status")
+    [line] = [li for li in mm("status", "--errors").splitlines() if "cannot be read" in li]
+    assert re.fullmatch(r"  \S+/cut\.mp4: cannot be read from [89]\.\d s "
+                        r"\(00:00:0[89]\) on, of 10\.\d s", line), line
+    assert "'indexed': 0" in mm(*index)
+
+
+@requires_ffmpeg
 def test_index_max_duration_leaves_a_longer_video_for_a_later_run(tmp_path, synthetic_video):
     """The video is 10 s."""
     from moment_miner.store import SegmentStore

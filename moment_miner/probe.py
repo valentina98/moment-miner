@@ -2,6 +2,7 @@ import json
 
 from . import ffbin
 from .ffbin import ffprobe_exe
+from .timefmt import parse_ts
 
 
 def probe(path: str) -> dict:
@@ -20,8 +21,13 @@ def probe(path: str) -> dict:
     timecode = next((t["timecode"] for t in [*(s.get("tags") or {} for s in info["streams"]),
                                               info["format"].get("tags") or {}]
                      if t.get("timecode")), None)
+    duration = float(info["format"].get("duration") or v.get("duration") or 0)
     return {
-        "duration": float(info["format"].get("duration") or v.get("duration") or 0),
+        "duration": duration,
+        # The picture's own length: sound can go on after the last frame.
+        "video_duration": float(v.get("duration") or _duration_tag(v) or duration),
+        # MPEG-TS timestamps do not start at 0.
+        "start_time": float(info["format"].get("start_time") or 0),
         # When the camera was set. Reported, never depended on: a camera with
         # an unset clock writes a wrong time rather than none.
         "shot_at": (info["format"].get("tags") or {}).get("creation_time"),
@@ -38,6 +44,36 @@ def probe(path: str) -> dict:
         "audio_rate": (a or {}).get("sample_rate"),
         "audio_channels": (a or {}).get("channels"),
     }
+
+
+def _duration_tag(stream: dict) -> float | None:
+    """A stream's length as Matroska keeps it, in a tag ("00:00:20.000000000")."""
+    try:
+        return parse_ts((stream.get("tags") or {})["DURATION"])
+    except (KeyError, ValueError):
+        return None
+
+
+def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> float | None:
+    """When the last frame that decodes in [start, end] stops being shown, or
+    None when none does. `offset` is the file's `start_time`.
+
+    Decodes, because an MP4 lists every packet up front: one whose tail is
+    zeros, as an interrupted copy can leave it, still names them all.
+    """
+    # Not check=True: a damaged file is what this is for.
+    out = ffbin.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
+         # pkt_duration_time is the older ffprobe's name for duration_time.
+         "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
+         "-of", "json", "-read_intervals", f"{start + offset}%{end + offset}", path],
+        capture_output=True, text=True,
+    ).stdout
+    return max(
+        (float(f["best_effort_timestamp_time"])
+         + float(f.get("duration_time") or f.get("pkt_duration_time") or 0) - offset
+         for f in json.loads(out or "{}").get("frames", []) if "best_effort_timestamp_time" in f),
+        default=None)
 
 
 def _ratio(value: str | None) -> float:

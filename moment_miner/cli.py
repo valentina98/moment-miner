@@ -756,7 +756,9 @@ def serve(data_dir, host, port, backend):
 
 @main.command()
 @click.option("--errors", "show_errors", is_flag=True,
-              help="List files that failed to index, with the error.")
+              help="List files that failed to index, with the error, and those "
+                   "that break off part-way, with the time from which they "
+                   "cannot be read.")
 @click.pass_obj
 def status(data_dir, show_errors):
     """Index statistics and the caption sets in the cache."""
@@ -765,12 +767,18 @@ def status(data_dir, show_errors):
     manifest = Manifest(data_dir / "manifest.db")
     for row in manifest.stats():
         click.echo(f"{row['status']:>8}: {row['n']} videos, {row['dur'] / 3600:.1f} h")
+    partly = manifest.partly_unreadable()
+    if partly:
+        click.echo(f"partly unreadable: {len(partly)} of the done videos")
     if (data_dir / CAPTIONS_DB).exists():
         for name, n in CaptionCache(data_dir).sets():
             click.echo(f"captions: {n} in set {name!r}")
     if show_errors:
         for row in manifest.errors():
             click.echo(f"  {on_host(row['path'])}: {row['error']}")
+        for row in partly:
+            click.echo(f"  {on_host(row['path'])}: cannot be read from {row['unreadable_from']:.1f} s "
+                       f"({fmt_ts(row['unreadable_from'])}) on, of {row['duration']:.1f} s")
 
 
 @main.command()

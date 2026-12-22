@@ -14,6 +14,7 @@ from .captions import (
     still_times,
 )
 from .embeddings.base import EmbeddingBackend
+from .ffbin import FFmpegTimeout
 from .frames import FRAME_H, FRAME_W, extract_stills, extract_windows
 from .guard import WriteRefused
 from .hostpaths import on_host
@@ -21,12 +22,15 @@ from .manifest import Manifest
 from .marks import COLS, MAX_GRIDS, TILE_W, MarkStore, ask, kept_numbers
 from .marks import still_times as mark_times
 from .motion import moving_fraction
-from .probe import probe
+from .probe import last_frame_end, probe
 from .store import AxisStore, SegmentStore
 
 DEFAULT_WIN = 8.0
 DEFAULT_STRIDE = 4.0
 DEFAULT_FRAMES_PER_WINDOW = 8
+# The last frame of a whole file can end a little before the length its
+# container gives; a gap longer than this is a break.
+BREAK_S = 0.5
 
 
 def index_settings(
@@ -96,6 +100,33 @@ def windows(duration: float, win: float = 8.0, stride: float = 4.0):
     yield from sorted(set(spans))
 
 
+def _unreadable_from(path: str, info: dict, full: list[tuple[float, float]],
+                     short: list[tuple[float, float]]) -> float | None:
+    """The second from which the picture cannot be read, or None when it can be
+    to its end. `full` are the spans that gave all their frames, `short` those
+    that gave fewer or none.
+
+    A short span alone is no break: sound that outlasts the picture leaves
+    spans without frames, and a seek can lose a few. So the file is decoded
+    around each one, up to the first where the frames stop.
+    """
+    for t0, t1 in sorted(short):
+        if t0 >= info["video_duration"]:
+            break
+        before = max((span for span in full if span[0] < t0), default=(0.0, 0.0))
+        # A second past the span, so that a break at its very end shows too.
+        end = min(info["video_duration"], t1 + 1)
+        try:
+            stop = last_frame_end(path, before[0], end, info["start_time"])
+        except (FFmpegTimeout, ValueError):
+            stop = None
+        if stop is None:  # not even ffprobe can read on from there
+            stop = before[1]
+        if stop < end - BREAK_S:
+            return stop
+    return None
+
+
 def index_pending(
     manifest: Manifest,
     store: SegmentStore,
@@ -122,7 +153,8 @@ def index_pending(
 
     A video longer than `max_duration` seconds is left pending, so a run
     without the limit indexes it."""
-    counts = {"indexed": 0, "errors": 0, "segments": 0, "too_long": 0}
+    counts = {"indexed": 0, "errors": 0, "segments": 0, "too_long": 0,
+              "partly_unreadable": 0}
     settings = index_settings(backend.name, win, stride, frames_per_window)
     failed = failed or {}
     videos = []
@@ -149,7 +181,7 @@ def index_pending(
                 from .asr import transcribe
 
                 manifest.add_transcript(vid, transcribe(path, model_size=asr_model))
-            rows = []
+            rows, full, short = [], [], []
             unreadable = 0
             spans = windows(duration, win, stride)
             for t0, t1, frames in extract_windows(
@@ -157,12 +189,12 @@ def index_pending(
             ):
                 if progress:
                     progress(1)
-                if frames is None:
+                got = 0 if frames is None else len(frames)
+                (short if got < frames_per_window else full).append((t0, t1))
+                if not got:
                     # A truncated file stops yielding from its last good packet
                     # on; everything before it is still worth indexing.
                     unreadable += 1
-                    continue
-                if len(frames) == 0:
                     continue
                 seg_id = f"{vid}:{t0:.1f}"
                 text = manifest.transcript_between(vid, t0, t1)
@@ -190,12 +222,16 @@ def index_pending(
                         caption, own = search_fields(stored[row["id"]])
                         row["text"] = f"{row['text']} {caption}".strip()
                         row.update(own)
+            broken_at = _unreadable_from(path, info, full, short)
             store.delete_path(path)
             store.add(rows)
-            manifest.mark_done(path, duration, settings)
+            manifest.mark_done(path, duration, settings, broken_at)
             counts["indexed"] += 1
             counts["segments"] += len(rows)
             note = f" ({unreadable} unreadable skipped)" if unreadable else ""
+            if broken_at is not None:
+                counts["partly_unreadable"] += 1
+                note += f"; cannot be read from {broken_at:.1f} s on"
             log(f"    {len(rows)} segments in {time.time() - t_start:.1f}s{note}")
         except WriteRefused:
             raise
