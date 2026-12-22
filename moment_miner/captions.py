@@ -69,6 +69,14 @@ REQUEST_TIMEOUT_S = 60.0
 # `make caption` copies a refreshed subscription token into the container's
 # credential file every 5 s, so a refused request waits this long for it.
 TOKEN_REFRESH_WAIT_S = 15.0
+# Claude 5 models think before they answer unless told not to, and the output
+# limit covers that thinking as well as the reply. Thinking stays at the
+# model's own default: on the same 30 segments Haiku 5.5 lost `light` in 13
+# captions at effort low and in 6 with thinking off, and in none at the
+# default, which spent ~430 output tokens a caption (docs/captions.md). The
+# limit only caps what one reply may cost, so it is set well above that.
+# revisit: a caption request still cut off at this limit
+THINKING_ROOM = 8192
 
 
 def prompt_axes(prompt: str) -> tuple[str, ...]:
@@ -358,7 +366,7 @@ class ClaudeCaptionBackend(CaptionBackend):
     """Hosted Claude. One request per segment, with the stills it is given,
     sent once more when the reply misses an asked axis."""
 
-    def __init__(self, model: str, max_tokens: int = 200, client=None, env=None,
+    def __init__(self, model: str, max_tokens: int = 200 + THINKING_ROOM, client=None, env=None,
                  allow_paid: bool = False, paid_budget_usd: float | None = None,
                  prompt: str = DEFAULT_PROMPT):
         self.name = model
@@ -414,14 +422,13 @@ class ClaudeCaptionBackend(CaptionBackend):
     def preflight(self) -> None:
         self.client
 
-    def _create(self, messages: list, max_tokens: int | None = None):
+    def _create(self, messages: list, max_tokens: int):
         import anthropic
 
         for attempt in (1, 2):
             try:
                 return self.client.messages.create(
-                    model=self.model, max_tokens=max_tokens or self.max_tokens,
-                    messages=messages)
+                    model=self.model, max_tokens=max_tokens, messages=messages)
             except anthropic.AuthenticationError as e:
                 if attempt == 2:
                     raise MissingCaptionCredentials(
@@ -465,13 +472,13 @@ class ClaudeCaptionBackend(CaptionBackend):
             for im in images
         ]
         content.append({"type": "text", "text": text})
-        response = self._create([{"role": "user", "content": content}], max_tokens)
-        if getattr(response, "stop_reason", None) == "max_tokens":
-            raise RuntimeError(f"the reply was cut off at {max_tokens} tokens")
-        return " ".join(b.text.strip() for b in response.content if b.type == "text").strip()
+        return self._ask(content, max_tokens)
 
     def _ask(self, content: list[dict], max_tokens: int | None = None) -> str:
-        response = self._create([{"role": "user", "content": content}], max_tokens)
+        limit = max_tokens or self.max_tokens
+        response = self._create([{"role": "user", "content": content}], limit)
+        if getattr(response, "stop_reason", None) == "max_tokens":
+            raise RuntimeError(f"the reply was cut off at {limit} tokens")
         return " ".join(
             b.text.strip() for b in response.content if b.type == "text"
         ).strip()
