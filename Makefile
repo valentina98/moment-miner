@@ -104,7 +104,7 @@ index: image
 caption: image
 	$(RUN) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
 
-# Marks the segments worth captioning, for `make caption ARGS=--only-marked`.
+# Marks the segments worth captioning, for `mm caption --only-marked`.
 mark: image
 	$(RUN) $(IMAGE) mark "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(PROFILE_OPT) $(ARGS)
 

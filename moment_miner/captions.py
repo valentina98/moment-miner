@@ -14,6 +14,7 @@ import base64
 import csv
 import io
 import json
+import math
 import os
 import re
 import sqlite3
@@ -232,7 +233,7 @@ def load_prompt(name_or_path: str = DEFAULT_PROMPT) -> str:
 
 
 class MissingCaptionCredentials(RuntimeError):
-    """No usable credentials: neither route is available, or the API refused them."""
+    """No usable API key: none is set, spending was not allowed, or the API refused it."""
 
 
 class CaptionBackend(ABC):
@@ -304,15 +305,15 @@ def resolve_api_key(env=None, *, allow_paid: bool = False,
     The budget is a gate, not a meter: nothing here counts dollars as the pass
     runs.
     """
-    key = (os.environ if env is None else env).get("ANTHROPIC_API_KEY")
+    key = (os.environ if env is None else env).get("ANTHROPIC_API_KEY", "").strip()
     if not key:
         raise MissingCaptionCredentials(
-            "no ANTHROPIC_API_KEY: put it in .env or export it. Only `mm caption` "
+            "no ANTHROPIC_API_KEY: export it, or put it in .env for `make`. Only `mm caption` "
             "and `mm mark` need it; indexing does not.")
-    if not (allow_paid and paid_budget_usd is not None and paid_budget_usd > 0):
+    if not (allow_paid and paid_budget_usd is not None and 0 < paid_budget_usd < math.inf):
         raise MissingCaptionCredentials(
-            "captions spend money on ANTHROPIC_API_KEY, so they need --allow-paid "
-            "AND --paid-budget-usd above 0 (got "
+            "a Claude model spends money on ANTHROPIC_API_KEY, so it needs --allow-paid "
+            "AND a --paid-budget-usd above 0 (got "
             f"allow_paid={allow_paid!r}, paid_budget_usd={paid_budget_usd!r}).")
     return key
 
@@ -353,7 +354,7 @@ class ClaudeCaptionBackend(CaptionBackend):
         try:
             return self.client.messages.create(
                 model=self.model, max_tokens=max_tokens, messages=messages)
-        except anthropic.AuthenticationError as e:
+        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
             raise MissingCaptionCredentials(
                 f"the API refused ANTHROPIC_API_KEY ({e}). Fix the key and run the "
                 "command again; what was bought so far is kept.") from e

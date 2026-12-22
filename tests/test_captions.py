@@ -62,9 +62,10 @@ PAID = {"allow_paid": True, "paid_budget_usd": 1.0}
 @pytest.mark.parametrize("given", [
     {}, {"allow_paid": True}, {"paid_budget_usd": 5.0},
     {"allow_paid": True, "paid_budget_usd": 0}, {"allow_paid": True, "paid_budget_usd": -1},
+    {"allow_paid": True, "paid_budget_usd": float("inf")}, {"allow_paid": True, "paid_budget_usd": float("nan")},
 ])
 def test_a_key_is_refused_until_spending_is_allowed_and_capped(given):
-    with pytest.raises(MissingCaptionCredentials, match="--allow-paid AND --paid-budget-usd"):
+    with pytest.raises(MissingCaptionCredentials, match="--allow-paid AND a --paid-budget-usd"):
         resolve_api_key(KEY, **given)
 
 
@@ -72,7 +73,7 @@ def test_a_key_is_used_when_allowed_with_a_budget():
     assert resolve_api_key(KEY, **PAID) == "sk-test"
 
 
-@pytest.mark.parametrize("env", [{}, {"ANTHROPIC_API_KEY": ""}])
+@pytest.mark.parametrize("env", [{}, {"ANTHROPIC_API_KEY": ""}, {"ANTHROPIC_API_KEY": "  "}])
 def test_no_key_is_an_error_naming_it(env):
     with pytest.raises(MissingCaptionCredentials, match="no ANTHROPIC_API_KEY"):
         resolve_api_key(env, **PAID)
@@ -353,8 +354,9 @@ def test_a_caption_request_that_never_answers_fails_its_video_not_the_pass(
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("status, kind", [(401, "authentication_error"), (403, "permission_error")])
 def test_a_refused_key_stops_the_caption_run_at_its_first_request(
-        tmp_path, synthetic_video, monkeypatch):
+        tmp_path, synthetic_video, monkeypatch, status, kind):
     import http.server
     import threading
 
@@ -368,8 +370,8 @@ def test_a_refused_key_stops_the_caption_run_at_its_first_request(
             seen.append(self.headers.get("x-api-key")
                         or self.headers.get("Authorization", "").removeprefix("Bearer "))
             data = json.dumps({"type": "error", "error": {
-                "type": "authentication_error", "message": "invalid x-api-key"}}).encode()
-            self.send_response(401)
+                "type": kind, "message": "refused"}}).encode()
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
