@@ -8,3 +8,34 @@ def test_probe_reports_shot_at_when_the_container_has_it(synthetic_video):
     # Absent in a synthesised file; the key is always present so callers need
     # no special case for an older probe result.
     assert "shot_at" in probe(str(synthetic_video))
+
+
+@requires_ffmpeg
+def test_a_still_keeps_its_shape_and_only_a_large_one_shrinks(synthetic_video, portrait_video):
+    from moment_miner.frames import extract_stills
+
+    # The fixture is 320x240; the portrait one plays back 240x320.
+    assert extract_stills(str(synthetic_video), [0.5], 640).shape == (1, 240, 320, 3)
+    assert extract_stills(str(synthetic_video), [0.5], 160).shape == (1, 120, 160, 3)
+    assert extract_stills(str(portrait_video), [0.5], 160).shape == (1, 160, 120, 3)
+    assert extract_stills(str(synthetic_video), [999.0], 640).shape[0] == 0
+
+
+@requires_ffmpeg
+def test_a_still_from_10_bit_video_matches_its_8_bit_decode(tmp_path):
+    import subprocess
+
+    import numpy as np
+
+    from moment_miner.frames import extract_stills
+
+    clip = tmp_path / "ten.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc=size=320x240:rate=25:duration=1", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p10le", str(clip)], check=True)
+    ref = subprocess.run(["ffmpeg", "-v", "error", "-ss", "0.5", "-i", str(clip),
+                          "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                         capture_output=True, check=True).stdout
+    ref = np.frombuffer(ref, np.uint8).reshape(240, 320, 3).astype(int)
+    still = extract_stills(str(clip), [0.5], 640)[0].astype(int)
+    assert np.abs(still - ref).mean() < 2

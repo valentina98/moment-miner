@@ -9,6 +9,7 @@ from .captions import (
     DEFAULT_SET,
     CaptionCache,
     DEFAULT_STILLS_PER_SECOND,
+    MAX_STILL_SIDE,
     MissingCaptionCredentials,
     still_times,
 )
@@ -219,8 +220,6 @@ def caption_indexed(
     store: SegmentStore,
     caption_backend: CaptionBackend,
     folder,
-    frame_w: int = 640,
-    frame_h: int = 360,
     data_dir=None,
     caption_set: str = DEFAULT_SET,
     axis_store: AxisStore | None = None,
@@ -232,8 +231,8 @@ def caption_indexed(
 
     Captioning and embedding change on different cadences -- a new caption
     model, prompt or raster should not cost a re-index -- so this reads the
-    spans indexing recorded and decodes only the stills it sends, at a raster
-    of its own rather than the 456x256 frames decoded for the embedding.
+    spans indexing recorded and decodes only the stills it sends, each in the
+    video's own shape rather than the 456x256 frames decoded for the embedding.
 
     A segment with a cached caption is not bought again unless `force`; its
     cached caption is still written into the row, so a fresh index picks up
@@ -271,8 +270,7 @@ def caption_indexed(
                 axes = cached.get(r["id"])
                 if axes is None:
                     stills = extract_stills(
-                        path, still_times(t0, t1, stills_per_second),
-                        frame_w, frame_h)
+                        path, still_times(t0, t1, stills_per_second), MAX_STILL_SIDE)
                     if len(stills) == 0:
                         log(f"    {r['id']}: no frames decoded, skipped")
                         continue
