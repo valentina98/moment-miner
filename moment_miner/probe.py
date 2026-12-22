@@ -24,8 +24,9 @@ def probe(path: str) -> dict:
     duration = float(info["format"].get("duration") or v.get("duration") or 0)
     return {
         "duration": duration,
-        # The picture's own length: sound can go on after the last frame.
-        "video_duration": float(v.get("duration") or _duration_tag(v) or duration),
+        # The picture's own length, because sound can go on after the last
+        # frame; 0 where the file does not say (FLV, WMV, MPEG).
+        "video_duration": float(v.get("duration") or _duration_tag(v) or 0),
         # MPEG-TS timestamps do not start at 0.
         "start_time": float(info["format"].get("start_time") or 0),
         # When the camera was set. Reported, never depended on: a camera with

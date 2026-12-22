@@ -174,7 +174,7 @@ def test_a_file_whose_end_is_zeros_is_partly_unreadable(tmp_path):
 
 
 @requires_ffmpeg
-@pytest.mark.parametrize("name", ["a.mp4", "a.mkv"])
+@pytest.mark.parametrize("name", ["a.mp4", "a.mkv", "a.flv"])
 def test_sound_that_outlasts_the_picture_is_no_break(tmp_path, name):
     video = _video(tmp_path / "archive" / name, 10, sound=14)
     manifest, _, result = _index(tmp_path, video.parent)

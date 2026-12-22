@@ -103,7 +103,7 @@ def windows(duration: float, win: float = 8.0, stride: float = 4.0):
 def _unreadable_from(path: str, info: dict, full: list[tuple[float, float]],
                      short: list[tuple[float, float]]) -> float | None:
     """The second from which the picture cannot be read, or None when it can be
-    to its end. `full` are the spans that gave all their frames, `short` those
+    to its end, or when the file does not say how long the picture is. `full` are the spans that gave all their frames, `short` those
     that gave fewer or none.
 
     A short span alone is no break: sound that outlasts the picture leaves
@@ -365,7 +365,6 @@ def caption_indexed(
             refused = e
             break
         except Exception as e:
-            cut_short = False
             counts["errors"] += 1
             log(f"    ERROR: {e}")
         finally:
