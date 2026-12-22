@@ -622,6 +622,8 @@ def eval(data_dir, labels, k, backend):
         rows = load_labels(labels)
     except ValueError as e:
         raise click.ClickException(str(e)) from None
+    if not rows:
+        raise click.ClickException("no labels to score: no row has a video, a start and an end")
     be = get_backend(backend)
     store = SegmentStore(data_dir, be.name)
     report = evaluate(rows, be, store, k=k,

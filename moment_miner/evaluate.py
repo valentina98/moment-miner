@@ -38,8 +38,7 @@ def load_labels(path: str, timed: bool = True) -> list[dict]:
                     raise ValueError(f"line {rows.line_num}: {e}") from None
                 labels.append({"query": query, "video": video, "t0": t0, "t1": t1})
         except csv.Error as e:
-            raise ValueError(
-                f"after line {rows.line_num}: {e}; a quote may not be closed") from None
+            raise ValueError(f"after line {rows.line_num}: {e}; check the quotes there") from None
     return labels
 
 
