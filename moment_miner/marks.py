@@ -68,15 +68,23 @@ class MarkStore:
             writable(path).parent.mkdir(parents=True, exist_ok=True)
             self.conn = sqlite3.connect(str(path))
             self.conn.executescript(_SCHEMA)
-            # Writes the file's header back unchanged, so a store that cannot
-            # take marks fails here, before a request is paid for. It has to
-            # touch a page: SQLite makes its journal only then, and that is
-            # what a read-only folder refuses.
+        except (OSError, sqlite3.Error) as e:
+            raise RuntimeError(f"cannot open the marks in {path}: {e}") from e
+        self.path = path
+
+    def check_writable(self) -> None:
+        """Fail now if a mark could not be stored, before a request is paid
+        for. `mm caption --only-marked` only reads marks and does not ask.
+
+        Writes the file's header back unchanged. It has to touch a page:
+        SQLite makes its journal only then, and that is what a read-only
+        folder refuses."""
+        try:
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             with self.conn:
                 self.conn.execute(f"PRAGMA user_version = {version}")
-        except (OSError, sqlite3.Error) as e:
-            raise RuntimeError(f"cannot write marks to {path}: {e}") from e
+        except sqlite3.Error as e:
+            raise RuntimeError(f"cannot write marks to {self.path}: {e}") from e
 
     def get(self, seg_id: str) -> bool | None:
         row = self.conn.execute("SELECT important FROM marks WHERE id = ?", (seg_id,)).fetchone()

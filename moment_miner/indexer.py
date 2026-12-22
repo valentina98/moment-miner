@@ -364,6 +364,7 @@ def mark_indexed(
     by_path = _indexed_videos(manifest, store, folder, log)
     backend.preflight()
     marks = MarkStore(data_dir)
+    marks.check_writable()
     counts = {"videos": 0, "reused": 0, "segments": 0, "important": 0, "errors": 0}
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
         if not force and all(marks.get(r["id"]) is not None for r in rows):
