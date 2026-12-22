@@ -48,23 +48,22 @@ PROMPT = (
 )
 
 _SCHEMA = """
-CREATE TABLE IF NOT EXISTS marks (
-    id TEXT PRIMARY KEY,
-    video_id TEXT NOT NULL,
-    t0 REAL NOT NULL,
-    t1 REAL NOT NULL,
-    important INTEGER NOT NULL,
+CREATE TABLE IF NOT EXISTS video_marks (
+    video_id TEXT PRIMARY KEY,
+    kept TEXT NOT NULL,
     model TEXT NOT NULL,
     written TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_marks_video ON marks(video_id);
 """
 
 
 class MarkStore:
-    """Marks beside the captions in `<data-dir>/captions.db`: a mark is paid
-    for like a caption, so it outlives a re-index the same way, keyed by the
-    segment id whose video part is a content fingerprint."""
+    """What each video has worth keeping, beside the captions in
+    `<data-dir>/captions.db`: it is paid for like a caption, so it outlives a
+    re-index the same way, keyed by the video's content fingerprint.
+
+    Kept as the seconds the model named ("0-3, 8-9"), not as a mark per
+    segment, so that segments of any length are marked from one answer."""
 
     def __init__(self, data_dir: str | Path):
         path = Path(data_dir) / CAPTIONS_DB
@@ -84,24 +83,42 @@ class MarkStore:
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write marks to {self.path}: {e}") from e
 
-    def get(self, seg_id: str) -> bool | None:
-        row = self.conn.execute("SELECT important FROM marks WHERE id = ?", (seg_id,)).fetchone()
-        return None if row is None else bool(row[0])
+    def kept(self, video_id: str) -> list[tuple[int, int]] | None:
+        """The sections worth keeping as (from, to) in seconds; None for a
+        video never marked."""
+        row = self.conn.execute(
+            "SELECT kept FROM video_marks WHERE video_id = ?", (video_id,)).fetchone()
+        if row is None:
+            return None
+        return [tuple(int(t) for t in s.split("-")) for s in row[0].split(", ")]
 
-    def put(self, rows: list[dict], kept: set[int], model: str) -> int:
-        """Writes one mark per segment row; returns how many are important."""
-        written = date.today().isoformat()
-        marks = [(r["id"], r["video_id"], r["t0"], r["t1"], int(important(r["t0"], r["t1"], kept)),
-                  model, written) for r in rows]
+    def get(self, segment: dict) -> bool | None:
+        """Whether anything worth keeping falls in a segment; None when its
+        video was never marked."""
+        kept = self.kept(segment["video_id"])
+        return None if kept is None else important(segment["t0"], segment["t1"], kept)
+
+    def put(self, video_id: str, kept: list[tuple[int, int]], model: str) -> None:
         with self.conn:
-            self.conn.executemany("INSERT OR REPLACE INTO marks VALUES (?, ?, ?, ?, ?, ?, ?)", marks)
-        return sum(m[4] for m in marks)
+            self.conn.execute(
+                "INSERT OR REPLACE INTO video_marks VALUES (?, ?, ?, ?)",
+                (video_id, ", ".join(f"{a}-{b}" for a, b in kept), model, date.today().isoformat()))
 
 
-def important(t0: float, t1: float, kept: set[int]) -> bool:
-    """Still k stands for second k-1 to k, so a segment is important when any
-    kept still's second overlaps it."""
-    return any(k - 1 < t1 and k > t0 for k in kept)
+def important(t0: float, t1: float, kept: list[tuple[int, int]]) -> bool:
+    return any(a < t1 and b > t0 for a, b in kept)
+
+
+def sections(stills: set[int]) -> list[tuple[int, int]]:
+    """Still numbers -> the seconds they stand for, still k for second k-1 to
+    k, neighbours joined."""
+    out: list[tuple[int, int]] = []
+    for k in sorted(stills):
+        if out and out[-1][1] == k - 1:
+            out[-1] = (out[-1][0], k)
+        else:
+            out.append((k - 1, k))
+    return out
 
 
 def still_times(dur: float) -> list[float]:

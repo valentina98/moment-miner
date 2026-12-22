@@ -378,7 +378,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
 @click.option("--backend", default="siglip", show_default=True,
               help="Which index to mark. The embedding model is not loaded.")
 @click.option("--force", is_flag=True,
-              help="Ask again for a video whose segments all have a mark.")
+              help="Ask again for a video that was marked before.")
 @click.pass_obj
 def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force):
     """Mark which indexed segments under FOLDER, or of one video, are worth
