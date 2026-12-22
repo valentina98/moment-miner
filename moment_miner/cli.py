@@ -914,6 +914,11 @@ def _profile(ctx, param, value):
     from .captions import DEFAULT_PROMPT, profile_axes
     from .profiles import all_profile_names, load_profile
 
+    if ctx.info_name not in SEARCHES:
+        # Only a search needs the axes, and they are read from the profile's
+        # caption prompt: a prompt file out of reach must not stop `mm status`.
+        profile_axes = lambda prompt: ()  # noqa: E731
+
     names = (all_profile_names(ctx.obj) if value == "all"
              else [n for n in value.split(",") if n])
     defaults, axes = {}, []
