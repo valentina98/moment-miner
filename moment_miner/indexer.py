@@ -421,7 +421,7 @@ def mark_indexed(
     marks.check_writable()
     counts = {"videos": 0, "reused": 0, "segments": 0, "important": 0, "errors": 0}
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
-        if not force and marks.kept(rows[0]["video_id"]) is not None:
+        if not force and all(marks.get(r) is not None for r in rows):
             log(f"[{i}/{len(by_path)}] {on_host(path)}: already marked")
             counts["reused"] += 1
             continue
@@ -444,7 +444,7 @@ def mark_indexed(
             # A refusal or a cut-off reply is no judgment that nothing is worth
             # keeping, so it raises and the video keeps the marks it had.
             kept = sections(kept_numbers(ask(backend, stills, dur), n))
-            marks.put(rows[0]["video_id"], kept, backend.name)
+            marks.put(rows[0]["video_id"], dur, kept, backend.name)
             important = sum(marks.get(r) for r in rows)
             log(f"    {important} of {len(rows)} segments important")
             counts["videos"] += 1

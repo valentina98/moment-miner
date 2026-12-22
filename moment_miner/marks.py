@@ -50,6 +50,7 @@ PROMPT = (
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS video_marks (
     video_id TEXT PRIMARY KEY,
+    judged REAL NOT NULL,
     kept TEXT NOT NULL,
     model TEXT NOT NULL,
     written TEXT NOT NULL
@@ -63,7 +64,8 @@ class MarkStore:
     re-index the same way, keyed by the video's content fingerprint.
 
     Kept as the seconds the model named ("0-3, 8-9"), not as a mark per
-    segment, so that segments of any length are marked from one answer."""
+    segment, so that segments of any length are marked from one answer, and
+    with `judged`, the second up to which it saw the video."""
 
     def __init__(self, data_dir: str | Path):
         path = Path(data_dir) / CAPTIONS_DB
@@ -94,15 +96,20 @@ class MarkStore:
 
     def get(self, segment: dict) -> bool | None:
         """Whether anything worth keeping falls in a segment; None when its
-        video was never marked."""
-        kept = self.kept(segment["video_id"])
-        return None if kept is None else important(segment["t0"], segment["t1"], kept)
+        video was never marked, or was judged only up to a second before the
+        segment's end: another window can reach further into a video that
+        breaks off."""
+        row = self.conn.execute("SELECT judged FROM video_marks WHERE video_id = ?",
+                                (segment["video_id"],)).fetchone()
+        if row is None or segment["t1"] > row[0] + TAIL_MIN_S:
+            return None
+        return important(segment["t0"], segment["t1"], self.kept(segment["video_id"]))
 
-    def put(self, video_id: str, kept: list[tuple[int, int]], model: str) -> None:
+    def put(self, video_id: str, judged: float, kept: list[tuple[int, int]], model: str) -> None:
         with self.conn:
             self.conn.execute(
-                "INSERT OR REPLACE INTO video_marks VALUES (?, ?, ?, ?)",
-                (video_id, ", ".join(f"{a}-{b}" for a, b in kept), model, date.today().isoformat()))
+                "INSERT OR REPLACE INTO video_marks VALUES (?, ?, ?, ?, ?)",
+                (video_id, judged, ", ".join(f"{a}-{b}" for a, b in kept), model, date.today().isoformat()))
 
 
 def important(t0: float, t1: float, kept: list[tuple[int, int]]) -> bool:
