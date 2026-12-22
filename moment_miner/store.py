@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import lancedb
@@ -12,6 +13,17 @@ from .guard import writable
 
 COLUMNS = ["id", "video_id", "path", "t0", "t1", "text"]
 
+
+
+def _compact(table):
+    """Compaction is upkeep, not part of what a pass writes: when LanceDB
+    refuses it, as it does while another `mm` writes the same table, the pass
+    still finishes and the next pass that writes compacts."""
+    try:
+        table.optimize()
+    except Exception as e:
+        print(f"warning: index not compacted ({e}); the next pass that writes "
+              "compacts it", file=sys.stderr)
 
 class _InSegmentOrder(RRFReranker):
     """Reciprocal-rank fusion of the `k` best of each ranking, in which rows
@@ -118,6 +130,14 @@ class SegmentStore:
                           values={"text": text, **(profile or {})})
 
     def rebuild_fts(self):
+        """Ends a pass that wrote rows: merges what it wrote into few files,
+        then rebuilds the full-text indexes over them.
+
+        Every `add`, `set_text` and `delete_path` leaves its own small file
+        and table version. LanceDB asks for `optimize` after more than 20
+        writes; it also removes versions older than its default of 7 days,
+        which keeps a search that is running while this pass ends readable."""
+        _compact(self.table)
         for column in ("text", *profile_axes()):
             self.table.create_index(column, config=FTS(), replace=True)
 
@@ -207,6 +227,11 @@ class AxisStore:
             )
         else:
             self.db.create_table(self.TABLE, rows)
+
+    def compact(self):
+        """As `SegmentStore.rebuild_fts` does for its table, without an index."""
+        if self._exists():
+            _compact(self.db.open_table(self.TABLE))
 
     def delete_path(self, path: str):
         if self._exists():
