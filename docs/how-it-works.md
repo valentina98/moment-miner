@@ -1,0 +1,42 @@
+# How it works
+
+`mm index` cuts each video into 8-second segments that overlap by half. For each segment it stores a vector of what the picture shows, the words that were said, and how much moves. `mm caption` adds a few words that describe the segment.
+
+`mm search` ranks the segments twice, by picture and by words, and merges the two rankings. Hits that overlap become one hit.
+
+```
+folder ─► manifest.db (which videos, which settings, which failed)
+       ├─► speech recognition (faster-whisper) ─┐
+       ├─► 8 frames a segment (SigLIP2) ────────┼─► LanceDB: vector + text + motion
+       └─► captions (mm caption, optional) ─────┘
+
+query ─► vector ranking + word ranking ─► merged ─► hits ─► one LosslessCut project per video
+```
+
+## Indexing
+
+**Only what changed is indexed.** A video is indexed again when its file changes, when it failed the last time, or when the segment length, the overlap or the model differ from its last run. `--reindex` does it regardless. A run that is stopped goes on where it was.
+
+**Only the folder you name is touched.** A video of that folder that is gone leaves the index. When every video of it is gone, nothing is removed, because an unplugged drive looks the same; `mm prune` removes them after asking.
+
+**Captions survive.** They are stored apart from the index, by the content of the video, so a renamed or moved video keeps them and no segment is paid for twice.
+
+**Some videos can wait.** `--max-duration SECONDS` leaves longer videos out of one run, so that a few long takes do not hold up a folder of short clips. A later run without it indexes them. `--skip PATTERN` leaves videos out for good and removes them from the index if they are in it.
+
+**A damaged video is indexed up to the break.** `mm status --errors` lists it with the time from which it cannot be read. This works for MP4, MOV and MKV, which record how long the picture is. A cut-off AVI, FLV, MPG, TS or WMV file is not noticed, nor is a loss of less than a second at the very end.
+
+**Speech is filtered.** Whisper invents words over music, so uncertain passages are dropped (`moment_miner/asr.py`). Change those limits only with an `mm eval` run before and after.
+
+## Still or moving shots
+
+`mm search "…" --static` keeps only shots from a still camera, `--moving` only the others. Each segment stores the share of pixels that change between its frames, and below 0.35 it counts as still. `--static-max` moves that limit without a new index. The limit was set on the footage of one camera operator. A close-up that fills the picture reads like a moving camera.
+
+## What it may write
+
+Every file the tool writes passes one check, `moment_miner/guard.py`. It refuses to replace a video, and it refuses any path outside the data folder and the output folders you named. A clip is written as `.partial-<name>` and renamed when it is complete. A `.partial-` file left by a crash is never indexed and can be deleted.
+
+## Models
+
+The embedding model is behind one interface, `moment_miner/embeddings/base.py`. `siglip` is the one in use; `mock` is for the tests. A new one must return vectors of length 1, because search relies on it.
+
+Similar projects: [SentrySearch](https://github.com/ssrajadh/sentrysearch), [video-search-engine](https://github.com/AkashKumar7902/video-seach-engine), [VideoRAG](https://arxiv.org/abs/2502.01549).
