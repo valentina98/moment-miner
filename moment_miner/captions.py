@@ -234,6 +234,11 @@ class CaptionBackend(ABC):
     def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
         """(k, h, w, 3) uint8 stills of one segment -> one value per axis."""
 
+    def ask(self, images: list[np.ndarray], text: str, max_tokens: int) -> str:
+        """Any images and a question -> the reply's text, for a pass that is
+        not one caption per segment (`mm mark`)."""
+        raise NotImplementedError(f"{self.name} cannot answer a question about images")
+
     def preflight(self) -> None:
         """Resolve credentials before indexing starts.
 
@@ -252,6 +257,12 @@ class MockCaptionBackend(CaptionBackend):
         return {"action": f"mock caption of {len(frames)} frames",
                 "who": "one person", "scene": f"over {span:.1f}s", "light": "daylight",
                 "things": "mock things"}
+
+    def ask(self, images: list[np.ndarray], text: str, max_tokens: int) -> str:
+        # Keeps every odd-numbered still the question counts, so tests can
+        # tell which segments a reply marks.
+        n = int(re.search(r"(\d+) stills", text).group(1))
+        return ", ".join(str(k) for k in range(1, n + 1, 2))
 
 
 def still_times(t0: float, t1: float,
@@ -319,8 +330,8 @@ def resolve_credentials(env=None, config_dir=None, *, allow_paid: bool = False,
     raise MissingCaptionCredentials(
         f"no captioning credentials: sign in to Claude Code so that {cred} "
         "exists (mount it into the container). ANTHROPIC_API_KEY is the paid "
-        "alternative and needs --allow-paid with a budget. Captioning is the "
-        "only stage that needs either; indexing needs neither."
+        "alternative and needs --allow-paid with a budget. Only `mm caption` "
+        "and `mm mark` need either; indexing needs neither."
     )
 
 
@@ -384,13 +395,14 @@ class ClaudeCaptionBackend(CaptionBackend):
     def preflight(self) -> None:
         self.client
 
-    def _create(self, messages: list):
+    def _create(self, messages: list, max_tokens: int | None = None):
         import anthropic
 
         for attempt in (1, 2):
             try:
                 return self.client.messages.create(
-                    model=self.model, max_tokens=self.max_tokens, messages=messages)
+                    model=self.model, max_tokens=max_tokens or self.max_tokens,
+                    messages=messages)
             except anthropic.AuthenticationError as e:
                 if attempt == 2:
                     raise MissingCaptionCredentials(
@@ -427,8 +439,20 @@ class ClaudeCaptionBackend(CaptionBackend):
         # code is the same for every backend and cannot drift between runs.
         return {a: v[:1].lower() + v[1:] for a, v in axes.items()}
 
-    def _ask(self, content: list[dict]) -> str:
-        response = self._create([{"role": "user", "content": content}])
+    def ask(self, images: list[np.ndarray], text: str, max_tokens: int) -> str:
+        content = [
+            {"type": "image",
+             "source": {"type": "base64", "media_type": "image/jpeg", "data": _encode(im)}}
+            for im in images
+        ]
+        content.append({"type": "text", "text": text})
+        response = self._create([{"role": "user", "content": content}], max_tokens)
+        if getattr(response, "stop_reason", None) == "max_tokens":
+            raise RuntimeError(f"the reply was cut off at {max_tokens} tokens")
+        return " ".join(b.text.strip() for b in response.content if b.type == "text").strip()
+
+    def _ask(self, content: list[dict], max_tokens: int | None = None) -> str:
+        response = self._create([{"role": "user", "content": content}], max_tokens)
         return " ".join(
             b.text.strip() for b in response.content if b.type == "text"
         ).strip()
