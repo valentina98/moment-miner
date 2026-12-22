@@ -79,12 +79,13 @@ def load_frames(frames_dir: Path, seg_id: str) -> list[str]:
             for p in sorted(Path(frames_dir).glob(f"{seg_id}_*.jpg"))]
 
 
-def encode_frames(video: Path, t0: float, t1: float, n: int = 3) -> list[str]:
-    from .captions import _encode, subsample
-    from .frames import extract_frames
+def encode_frames(video: Path, t0: float, t1: float) -> list[str]:
+    """The stills a default `mm caption` pass sends, so the judge sees what the
+    caption was written from."""
+    from .captions import _encode, still_times
+    from .frames import FRAME_H, FRAME_W, extract_stills
 
-    frames = extract_frames(str(video), t0, t1, n=max(n, 3))
-    return [_encode(f) for f in subsample(frames)]
+    return [_encode(f) for f in extract_stills(str(video), still_times(t0, t1), FRAME_W, FRAME_H)]
 
 
 def balanced_order(n_segments: int, n_sets: int, seed: int) -> list[list[int]]:
