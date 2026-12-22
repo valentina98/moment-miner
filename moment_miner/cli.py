@@ -123,7 +123,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
 
     from .captions import CAPTIONS_DB, CaptionCache
     from .embeddings import get_backend
-    from .indexer import index_pending, index_settings, refresh_captions
+    from .indexer import index_pending, index_settings, refresh_segments
 
     try:
         captions = CaptionCache(data_dir) if (data_dir / CAPTIONS_DB).exists() else None
@@ -137,9 +137,9 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     if not any(counts[k] for k in ("new", "changed", "unchanged", "missing", "skipped", "excluded")):
         raise click.ClickException(
             f"no videos found under {on_host(folder)} -- is the drive mounted?")
-    if reindex:
-        manifest.reset(folder)
     be = get_backend(backend)
+    if reindex:
+        manifest.reset(folder, be.name)
     _forget_missing(manifest, counts, data_dir, folder)
     excluded = counts.pop("excluded")
     _forget(manifest, excluded, data_dir, "matches --skip")
@@ -154,7 +154,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     pending = manifest.pending(settings, folder)
     eta, segments, failed = (_estimate(data_dir, be, pending, window, stride, asr, max_duration)
                              if estimate and pending else (None, None, {}))
-    store = SegmentStore(data_dir, be.name)
+    store, axis_store = SegmentStore(data_dir, be.name), AxisStore(data_dir)
     started = time.time()
     # tqdm, not click.progressbar: click draws nothing when stdout is not a
     # terminal, and `make index` runs docker without -t. Log lines still go
@@ -168,15 +168,16 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
               dynamic_ncols=True) as bar:
         result = index_pending(
             manifest, store, be, use_asr=asr, asr_model=asr_model,
-            captions=captions, axis_store=AxisStore(data_dir),
+            captions=captions, axis_store=axis_store,
             win=window, stride=stride, log=log, progress=bar.update,
             folder=folder,
             failed=failed,
             max_duration=max_duration,
         )
-    refreshed = refresh_captions(manifest, store, captions, folder) if captions else 0
+    refreshed = refresh_segments(manifest, store, captions, axis_store, folder)
     if refreshed:
-        click.echo(f"captions: {refreshed} segment(s) indexed earlier took theirs from {CAPTIONS_DB}")
+        click.echo(f"refreshed: {refreshed} segment(s) indexed earlier took the captions and "
+                   "speech stored since")
     took = f"; took {(time.time() - started) / 60:.1f} min"
     if eta is not None:
         took += f", estimated {eta / 60:.1f}"

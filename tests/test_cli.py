@@ -320,9 +320,9 @@ def test_going_back_to_a_model_embeds_nothing_and_takes_the_new_captions(tmp_pat
     result = _mm(data_dir, *index)
     assert result.exit_code == 0, result.output
     assert "'indexed': 0" in result.output
-    assert "captions: 2 segment(s) indexed earlier took theirs from captions.db" in result.output
+    assert "refreshed: 2 segment(s) indexed earlier" in result.output
     assert all("mock caption" in s["text"] for s in SegmentStore(data_dir, "mock").segments())
-    assert "captions:" not in _mm(data_dir, *index).output
+    assert "refreshed:" not in _mm(data_dir, *index).output
 
 
 @requires_ffmpeg

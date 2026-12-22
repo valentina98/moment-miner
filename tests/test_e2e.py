@@ -1,4 +1,5 @@
 import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -383,6 +384,55 @@ def test_an_index_with_no_recorded_settings_still_searches(indexable):
     assert [r["path"] for r in manifest.pending(index_settings(be.name))] == [video]
 
 
+def test_a_video_whose_segments_could_not_be_stored_is_indexed_again(indexable, monkeypatch):
+    """Also when another model indexes it in between."""
+    manifest, store, be, video = indexable
+    index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
+    manifest.reset(Path(video).parent, "other")
+
+    def full(rows):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(store, "add", full)
+    assert index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)["errors"] == 1
+    assert store.count() == 0
+    manifest.mark_done(video, 10.0, index_settings("other"))
+    assert [r["path"] for r in manifest.pending(index_settings(be.name))] == [video]
+
+
+def test_a_skipped_video_takes_the_speech_and_the_axes_another_run_stored(indexable, tmp_path):
+    from moment_miner.captions import CaptionCache
+    from moment_miner.indexer import refresh_segments
+    from moment_miner.store import AxisStore
+
+    manifest, store, be, video = indexable
+    axis_store = AxisStore(tmp_path / "data")
+    index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
+    manifest.add_transcript(manifest.video(video)["id"], [(0.0, 9.0, "watch this")])
+
+    def refresh(cache):
+        return refresh_segments(manifest, store, cache, axis_store, Path(video).parent)
+
+    assert refresh(None) == 2 and refresh(None) == 0
+    assert [s["text"] for s in store.segments()] == ["watch this"] * 2
+
+    captions = CaptionCache(tmp_path / "data")
+    ids = {s["id"] for s in store.segments()}
+    for s in store.segments():
+        captions.put(s["id"], s["t0"], s["t1"], {"action": "kong vault"}, "mock")
+    assert refresh(captions) == 2
+    assert [s["text"] for s in store.segments()] == ["watch this kong vault"] * 2
+    # Another model with another window leaves only its own segments' axes.
+    other = {**axis_store.all()[0], "id": "v:6.0"}
+    axis_store.delete_path(video)
+    axis_store.add([other])
+    refresh(captions)
+    assert {a["id"] for a in axis_store.all()} == ids
+    # A deleted captions.db takes nothing out of the index.
+    assert refresh(None) == 0
+    assert [s["text"] for s in store.segments()] == ["watch this kong vault"] * 2
+
+
 def test_a_reindex_without_captioning_keeps_the_stored_captions(indexable, tmp_path):
     """Re-embedding a captioned video without a caption pass wrote transcript-only
     text over every caption, emptying the full-text half of search."""
@@ -396,7 +446,7 @@ def test_a_reindex_without_captioning_keeps_the_stored_captions(indexable, tmp_p
             "things": "rail", "move": ""}
     for s in store.segments():
         captions.put(s["id"], s["t0"], s["t1"], axes, "mock")
-    manifest.reset(tmp_path / "archive")
+    manifest.reset(tmp_path / "archive", "mock")
     index_pending(manifest, store, be, use_asr=False, captions=captions,
                   log=lambda *_: None)
     assert {s["text"] for s in store.segments()} == {"kong vault, one person, park, sunny, rail"}

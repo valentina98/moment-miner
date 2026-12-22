@@ -217,6 +217,7 @@ def index_pending(
             if captions is not None:
                 _fill_captions(manifest, captions, axis_store, path, rows)
             broken_at = _unreadable_from(path, info, full, short)
+            manifest.forget_settings(path, backend.name)
             store.delete_path(path)
             store.add(rows)
             manifest.mark_done(path, duration, settings, broken_at)
@@ -268,20 +269,38 @@ def _fill_captions(manifest: Manifest, cache: CaptionCache, axis_store: AxisStor
     return changed
 
 
-def refresh_captions(manifest: Manifest, store: SegmentStore, cache: CaptionCache,
-                     folder) -> int:
-    """Put stored captions into the segments under `folder` that lack them, as
-    when they were bought while another embedding model was in use; returns
-    how many segments changed."""
+def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCache | None,
+                     axis_store: AxisStore, folder) -> int:
+    """Put the captions and the speech stored since into the segments under
+    `folder` that lack them, and those segments' axes back into `axis_store`:
+    every embedding model shares the three, so a run with another one changes
+    them. Returns how many segments changed."""
     if not store.count():
         return 0
-    n = 0
+    held = defaultdict(set)
+    for a in axis_store.all():
+        held[a["path"]].add(a["id"])
+    n, axes_changed = 0, False
     for path, rows in _indexed_videos(manifest, store, folder, lambda *_: None).items():
-        changed = _fill_captions(manifest, cache, None, path, rows)
+        changed = []
+        if cache is not None:
+            captioned = {r["id"] for r in rows if cache.get(r["id"]) is not None}
+            stale = bool(captioned) and captioned != held[path]
+            axes_changed |= stale
+            changed = _fill_captions(manifest, cache, axis_store if stale else None, path, rows)
+        for r in rows:
+            # Only an empty text: one without a stored caption may hold a
+            # caption whose captions.db is gone.
+            if not r["text"]:
+                r["text"] = manifest.transcript_between(r["video_id"], r["t0"], r["t1"])
+                if r["text"]:
+                    changed.append(r)
         store.set_texts(changed)
         n += len(changed)
     if n:
         store.rebuild_fts()
+    if axes_changed:
+        axis_store.compact()
     return n
 
 

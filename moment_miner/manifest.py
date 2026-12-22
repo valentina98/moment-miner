@@ -128,9 +128,7 @@ class Manifest:
             vid = fingerprint(str(p))
             with self.conn:
                 if row:
-                    self.conn.execute(
-                        "DELETE FROM transcripts WHERE video_id = ?", (row["id"],)
-                    )
+                    self._drop_transcript(row["id"], str(p))
                     # Every model's rows are of the file as it was.
                     self.conn.execute(
                         "DELETE FROM model_settings WHERE path = ?", (str(p),))
@@ -165,22 +163,35 @@ class Manifest:
                 "SELECT id FROM videos WHERE path = ?", (path,)).fetchone()
             if row is None:
                 return
-            self.conn.execute(
-                # A moved file keeps its fingerprint; its transcript stays.
-                "DELETE FROM transcripts WHERE video_id = ? AND NOT EXISTS"
-                " (SELECT 1 FROM videos WHERE id = ? AND path != ?)",
-                (row["id"], row["id"], path))
+            self._drop_transcript(row["id"], path)
             self.conn.execute("DELETE FROM model_settings WHERE path = ?", (path,))
             self.conn.execute("DELETE FROM videos WHERE path = ?", (path,))
 
-    def reset(self, folder: str | Path):
-        """Mark all videos under folder pending so they re-index."""
+    def _drop_transcript(self, vid: str, path: str):
+        """The speech of the content `path` held, unless another file holds the
+        same: a moved one keeps its fingerprint."""
+        self.conn.execute(
+            "DELETE FROM transcripts WHERE video_id = ? AND NOT EXISTS"
+            " (SELECT 1 FROM videos WHERE id = ? AND path != ?)", (vid, vid, path))
+
+    def reset(self, folder: str | Path, backend: str):
+        """Mark all videos under folder pending so `backend` indexes them
+        again, also when another model's run comes first."""
         prefix = _prefix(folder)
+        under = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with self.conn:
             self.conn.execute(
-                "UPDATE videos SET status='pending' WHERE path LIKE ? ESCAPE '\\'",
-                (prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",),
-            )
+                "UPDATE videos SET status='pending' WHERE path LIKE ? ESCAPE '\\'", (under,))
+            self.conn.execute(
+                "DELETE FROM model_settings WHERE path LIKE ? ESCAPE '\\' AND backend = ?",
+                (under, backend))
+
+    def forget_settings(self, path: str, backend: str):
+        """`backend`'s segments of `path` are not to be relied on until its
+        next `mark_done`."""
+        with self.conn:
+            self.conn.execute(
+                "DELETE FROM model_settings WHERE path = ? AND backend = ?", (path, backend))
 
     def pending(
         self, settings: dict | None = None, folder: str | Path | None = None
