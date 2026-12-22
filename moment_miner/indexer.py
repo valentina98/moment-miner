@@ -346,6 +346,8 @@ def caption_indexed(
     force: bool = False,
     only_marked: bool = False,
     log=print,
+    confirm=None,
+    progress=None,
 ) -> dict:
     """Caption segments already in the store, without touching their vectors:
     those of the videos under `folder`, or of the one video it names.
@@ -365,17 +367,25 @@ def caption_indexed(
 
     With `only_marked`, a segment `mm mark` marked not important is not
     bought; one without a mark is, so a video never marked loses nothing.
+
+    `confirm(segments, stills)` is called once, before the first request, with
+    what is to be bought, and raises to buy nothing. `progress(1)` is called
+    for each caption bought.
     """
     by_path = _indexed_videos(manifest, store, folder, log)
     cache = CaptionCache(data_dir, caption_set)
     # Only a pass that will buy needs credentials and a cache it can write: one
     # that finds every caption in the cache fills the index from it.
     marks = MarkStore(data_dir) if only_marked else None
-    if any((force or cache.get(r) is None)
-           and not (marks is not None and marks.get(r) is False)
-           for rows in by_path.values() for r in rows):
+    to_buy = [r for rows in by_path.values() for r in rows
+              if (force or cache.get(r) is None)
+              and not (marks is not None and marks.get(r) is False)]
+    if to_buy:
         caption_backend.preflight()
         cache.check_writable()
+        if confirm:
+            confirm(len(to_buy), sum(len(still_times(r["t0"], r["t1"], stills_per_second))
+                                     for r in to_buy))
     feeds_search = caption_set == DEFAULT_SET
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
     if only_marked:
@@ -408,6 +418,8 @@ def caption_indexed(
                     axes = caption_backend.caption(stills, t1 - t0)
                     cache.put(r["id"], t0, t1, axes, caption_backend.name)
                     counts["captioned"] += 1
+                    if progress:
+                        progress(1)
                 else:
                     counts["reused"] += 1
             cut_short = False
@@ -449,20 +461,34 @@ def mark_indexed(
     footage: str = "",
     keep: str = "",
     log=print,
+    confirm=None,
+    progress=None,
 ) -> dict:
     """Mark which segments are worth captioning, one request per video: the
     model sees the whole video as numbered grids of one still a second and
     names the stills worth keeping; a segment is important when one of them
     falls in it. A video marked before is not asked again unless `force`,
     whatever window it is indexed with.
+
+    `confirm(videos, stills)` is called once, before the first request, with
+    what is to be asked about, and raises to ask nothing. `progress(n)` is
+    called for each video marked, with its number of stills.
     """
     by_path = _indexed_videos(manifest, store, folder, log)
     backend.preflight()
     marks = MarkStore(data_dir)
     marks.check_writable()
+
+    def marked(rows):
+        return not force and all(marks.get(r) is not None for r in rows)
+
+    to_ask = [len(mark_times(max(r["t1"] for r in rows)))
+              for rows in by_path.values() if not marked(rows)]
+    if confirm and to_ask:
+        confirm(len(to_ask), sum(to_ask))
     counts = {"videos": 0, "reused": 0, "segments": 0, "important": 0, "errors": 0}
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
-        if not force and all(marks.get(r) is not None for r in rows):
+        if marked(rows):
             log(f"[{i}/{len(by_path)}] {on_host(path)}: already marked, --force asks again")
             counts["reused"] += 1
             continue
@@ -491,6 +517,8 @@ def mark_indexed(
             counts["videos"] += 1
             counts["segments"] += len(rows)
             counts["important"] += important
+            if progress:
+                progress(n)
         except MissingCaptionCredentials:
             raise
         except Exception as e:
