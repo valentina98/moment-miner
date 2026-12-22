@@ -208,6 +208,26 @@ def test_the_tail_after_the_last_whole_second_gets_a_still(tmp_path, synthetic_v
     assert marks.get(last["id"]) is True
 
 
+@requires_ffmpeg
+def test_a_video_one_frame_over_a_whole_second_is_marked(tmp_path, synthetic_video):
+    """251 frames at 25 fps last 10.04 s, and the last one starts at 10.00 s:
+    a still at the centre of the last 0.04 s would find no frame."""
+    import subprocess
+
+    from moment_miner.indexer import mark_indexed
+
+    clip = tmp_path / "over" / "over.mp4"
+    clip.parent.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc=duration=10.04:size=160x120:rate=25", "-c:v", "libx264",
+                    "-preset", "ultrafast", str(clip)], check=True, capture_output=True)
+    manifest, store = _indexed(tmp_path, clip)
+    backend = Replies("10")
+    counts = mark_indexed(manifest, store, backend, clip.parent,
+                          data_dir=tmp_path / "data", log=lambda *a: None)
+    assert counts["errors"] == 0 and "10 stills" in backend.asked[0][2]
+
+
 def _read_only(monkeypatch):
     """Every SQLite file opens read-only, which holds for root too."""
     import sqlite3
