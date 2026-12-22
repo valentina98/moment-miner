@@ -184,6 +184,46 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     click.echo(f"done: {result}{took if pending else ''}")
 
 
+class _PaidRun:
+    """What a paid command does around its requests: says what it will buy and
+    about what that costs, waits for a yes, and keeps what the run cost for the
+    next estimate."""
+
+    def __init__(self, data_dir, budget, yes):
+        self.data_dir, self.budget, self.yes = data_dir, budget, yes
+        self.done = 0
+
+    def confirm(self, what: str, name: str, units: int):
+        """`units` of what `name` is counted in: runs that cost about the same
+        for each unit share a name."""
+        from .calibrate import load_rate
+
+        self.name = name
+        rate = load_rate(self.data_dir, name)
+        if rate:
+            usd, seconds = (units * rate[k] / rate["units"] for k in ("usd", "seconds"))
+            click.echo(f"estimate: {what}: about ${max(usd, 0.01):.2f} and "
+                       f"{max(seconds / 60, 1):.0f} min, by what earlier runs here cost")
+            if usd > self.budget:
+                click.echo(f"that is over --paid-budget-usd {self.budget:g}: the run stops there, "
+                           f"about {100 * self.budget / usd:.0f}% of the way")
+        else:
+            click.echo(f"estimate: {what}: cost not known, no earlier run like it here; "
+                       "this one measures it")
+        if not self.yes:
+            click.confirm(f"Spend up to ${self.budget:g}?", abort=True)
+        self.started = time.time()
+
+    def progress(self, units: int):
+        self.done += units
+
+    def record(self, usd: float):
+        from .calibrate import add_paid
+
+        if self.done:
+            add_paid(self.data_dir, self.name, self.done, usd, time.time() - self.started)
+
+
 def _estimate(data_dir, be, pending, window, stride, asr, max_duration=None):
     """The ETA line, the segment count the progress bar fills, and the files
     whose probe failed here, which the index pass marks failed without waiting
@@ -282,6 +322,10 @@ def _report_stale_elsewhere(manifest, settings, folder):
                    f"({reason}); `mm index` on their folder updates them")
 
 
+_yes_option = click.option("--yes", is_flag=True,
+                           help="Do not ask before a paid run; --paid-budget-usd still holds.")
+
+
 def _frame_size(ctx, param, value):
     try:
         w, h = (int(v) for v in value.lower().split("x"))
@@ -325,15 +369,17 @@ def _frame_size(ctx, param, value):
 @click.option("--only-marked", is_flag=True,
               help="Leave out the segments `mm mark` marked not important; a "
                    "segment without a mark is still captioned.")
+@_yes_option
 @click.pass_obj
 def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
-            caption_set, caption_prompt, stills_per_second, force, only_marked):
+            caption_set, caption_prompt, stills_per_second, force, only_marked, yes):
     """Caption the already-indexed segments under FOLDER, or of one video.
 
     FOLDER may name a single video, so that --force buys new captions for
     that video alone.
 
-    Spends, as `mm mark` and `mm probe --ranker jev` do. Reads the segments from the
+    Spends, as `mm mark` and `mm probe --ranker jev` do, and asks first with
+    an estimate from what earlier runs cost. Reads the segments from the
     index instead of re-embedding, decodes only the stills each caption
     needs, and rewrites the searchable text; a pass into another
     --caption-set leaves it as it was. Captions are cached in the data
@@ -350,6 +396,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
         # An unknown model or prompt, or a prompt file that cannot be read.
         raise click.BadParameter(str(e), param_hint="--model / --caption-prompt") from e
     store = SegmentStore(data_dir, backend)
+    paid = None if model == "mock" else _PaidRun(data_dir, paid_budget_usd, yes)
     try:
         result = caption_indexed(
             Manifest(data_dir / "manifest.db"), store, caption_backend,
@@ -358,11 +405,21 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             data_dir=data_dir, caption_set=caption_set,
             stills_per_second=stills_per_second,
             force=force, only_marked=only_marked, log=click.echo,
+            # A caption costs by its number of stills.
+            confirm=paid and (lambda n, stills: paid.confirm(
+                f"{n} captions by {model} from {stills} stills",
+                f"{model} captions of {stills / n:.0f} stills", n)),
+            progress=paid and paid.progress,
         )
+    except click.Abort:
+        raise
     except RuntimeError as e:
         # No usable key, an unknown price, a spent budget, an unwritable cache,
         # or no index yet.
         raise click.ClickException(str(e)) from e
+    finally:
+        if paid:
+            paid.record(caption_backend.spent_usd)
     click.echo(f"done: {result}")
     click.echo(f"spent: ${caption_backend.spent_usd:.4f}")
     if caption_set != "default":
@@ -389,8 +446,9 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
 @click.option("--keep", default="", metavar="TEXT",
               help="What to look for in it, e.g. 'moves, tricks'. Without it: "
                    "anything a viewer would want to see.")
+@_yes_option
 @click.pass_obj
-def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, footage, keep):
+def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, footage, keep, yes):
     """Mark which indexed segments under FOLDER, or of one video, are worth
     captioning, so `mm caption --only-marked` can leave the rest out.
 
@@ -409,13 +467,23 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, f
             model, allow_paid=allow_paid, paid_budget_usd=paid_budget_usd)
     except (ValueError, OSError) as e:
         raise click.BadParameter(str(e), param_hint="--model") from e
+    paid = None if model == "mock" else _PaidRun(data_dir, paid_budget_usd, yes)
     try:
         result = mark_indexed(
             Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend),
             mark_backend, folder, data_dir=data_dir, force=force, footage=footage,
-            keep=keep, log=click.echo)
+            keep=keep, log=click.echo,
+            confirm=paid and (lambda n, stills: paid.confirm(
+                f"marks for {n} video(s) by {model} from {stills} stills",
+                f"{model} marks, by still", stills)),
+            progress=paid and paid.progress)
+    except click.Abort:
+        raise
     except RuntimeError as e:
         raise click.ClickException(str(e)) from e
+    finally:
+        if paid:
+            paid.record(mark_backend.spent_usd)
     click.echo(f"done: {result}")
     click.echo(f"spent: ${mark_backend.spent_usd:.4f}")
 
@@ -865,8 +933,9 @@ def prune(data_dir, folder, yes):
 @click.option("-k", default=5, show_default=True, help="Hits shown per prompt.")
 @click.option("--backend", default="siglip", show_default=True,
               help="Which index to read video names from.")
+@_yes_option
 @click.pass_obj
-def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_usd, k, backend):
+def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_usd, k, backend, yes):
     """Run a file of free-form prompts against a caption set.
 
     `mm eval` scores the label set, which has ground truth and twelve rows.
@@ -900,8 +969,12 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
         raise click.UsageError(str(e)) from e
     queries = [q.strip() for q in open(prompts)
                if q.strip() and not q.startswith("#")]
+    paid = _PaidRun(data_dir, paid_budget_usd, yes) if ranker == "jev" else None
     try:
         r.preflight()
+        if paid and queries:
+            n = len(queries) * len(rows)
+            paid.confirm(f"{n} requests to Jev", "jev requests", n)
         for q in queries:
             click.echo(f"\n{q}")
             for hit in r.top(q, rows, k=k, axis=axis):
@@ -909,12 +982,17 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
                 click.echo(f"  {hit['score']:.3f}  {where} "
                            f"{fmt_ts(float(hit['t0']))} - {fmt_ts(float(hit['t1']))}  "
                            f"{hit.get(axis, '')}")
+            if paid:
+                paid.progress(len(rows))
+    except click.Abort:
+        raise
     except (RuntimeError, OSError) as e:
         # No key, no leave to spend, a spent budget or a request that failed.
         raise click.ClickException(str(e)) from e
     finally:
         if r.spent_usd:
             click.echo(f"\nspent: ${r.spent_usd:.4f}")
+            paid.record(r.spent_usd)
 
 
 def _score_video(path: str, query_vec, backend, fps: float):

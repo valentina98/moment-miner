@@ -377,6 +377,12 @@ def caption_indexed(
     # Only a pass that will buy needs credentials and a cache it can write: one
     # that finds every caption in the cache fills the index from it.
     marks = MarkStore(data_dir) if only_marked else None
+    replaced = 0 if force else sum(cache.holds_other_window(r) for rows in by_path.values() for r in rows)
+    if replaced:
+        raise RuntimeError(
+            f"set {caption_set!r} holds captions of another --window for {replaced} of these "
+            "segments, and the new ones would replace them. --force replaces them; "
+            "--caption-set NAME keeps the new ones apart, in a set that search does not read.")
     to_buy = [r for rows in by_path.values() for r in rows
               if (force or cache.get(r) is None)
               and not (marks is not None and marks.get(r) is False)]
@@ -437,7 +443,7 @@ def caption_indexed(
             # video would weigh as that many equal votes in the run that buys
             # the rest. That run votes over all of it.
             if not cut_short:
-                cache.vote(rows)
+                cache.vote(rows[0]["video_id"])
             # From the cache, because the vote changes what was bought.
             if feeds_search:
                 store.set_texts(_fill_captions(manifest, cache, axis_store, path, rows))

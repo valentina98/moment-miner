@@ -172,17 +172,15 @@ def test_a_caption_is_kept_the_moment_it_is_bought(tmp_path):
     assert CaptionCache(tmp_path / "data").get({"id": "a:4.0", "t1": 12.0}) is None
 
 
-def test_captions_of_another_window_are_kept_apart(tmp_path):
+def test_a_caption_belongs_to_its_time_span(tmp_path):
     cache = CaptionCache(tmp_path)
-    long, short = {"id": "a:0.0", "t1": 8.0}, {"id": "a:0.0", "t1": 4.0}
-    cache.put("a:0.0", 0.0, 8.0, {**parse_axes("long", GENERAL), "light": "sunny"}, "m")
-    assert cache.get(short) is None
-    cache.put("a:0.0", 0.0, 4.0, {**parse_axes("short", GENERAL), "light": "night"}, "m")
-    cache.vote([short])
-    assert (cache.get(long)["action"], cache.get(long)["light"]) == ("long", "sunny")
-    assert (cache.get(short)["action"], cache.get(short)["light"]) == ("short", "night")
+    cache.put("a:0.0", 0.0, 8.0, parse_axes("long", GENERAL), "m")
+    short = {"id": "a:0.0", "t1": 4.0}
+    assert cache.get(short) is None and cache.holds_other_window(short)
     # The same window, on a video whose length is read a little differently.
-    assert cache.get({"id": "a:0.0", "t1": 8.02})["action"] == "long"
+    same = {"id": "a:0.0", "t1": 8.02}
+    assert cache.get(same)["action"] == "long" and not cache.holds_other_window(same)
+    assert not cache.holds_other_window({"id": "a:4.0", "t1": 8.0})
 
 
 def test_caption_sets_are_kept_apart(tmp_path):
@@ -601,7 +599,7 @@ def _add_first_video(synthetic_video):
                    check=True, capture_output=True)
 
 
-def _mm(monkeypatch, tmp_path, command, folder, *args):
+def _mm(monkeypatch, tmp_path, command, folder, *args, answer=None):
     from click.testing import CliRunner
 
     from moment_miner.cli import main
@@ -609,7 +607,42 @@ def _mm(monkeypatch, tmp_path, command, folder, *args):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     return CliRunner().invoke(main, [
         "--data-dir", str(tmp_path / "data"), command, str(folder), "--backend", "mock",
-        "--allow-paid", "--paid-budget-usd", "1", *args])
+        "--allow-paid", "--paid-budget-usd", "1", *([] if answer else ["--yes"]), *args], input=answer)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("command, reply, what", [
+    ("caption", CAPTION, "2 captions by claude-haiku-5-5 from 16 stills"),
+    ("mark", "1, 2", "marks for 1 video(s) by claude-haiku-5-5 from 10 stills")])
+def test_a_paid_run_asks_first_and_the_next_one_knows_what_it_costs(
+        tmp_path, synthetic_video, monkeypatch, command, reply, what):
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    with _api(monkeypatch, _bought(reply)) as seen:
+        no = _mm(monkeypatch, tmp_path, command, folder, answer="n\n")
+        assert no.exit_code == 1 and seen == []
+        assert f"estimate: {what}: cost not known" in no.output
+        assert "Spend up to $1? [y/N]: n\nAborted!" in no.output
+
+        yes = _mm(monkeypatch, tmp_path, command, folder, answer="y\n")
+        assert yes.exit_code == 0 and seen, yes.output
+        again = _mm(monkeypatch, tmp_path, command, folder)
+        assert "estimate" not in again.output, "nothing is left to buy"
+        known = _mm(monkeypatch, tmp_path, command, folder, "--force")
+    assert f"estimate: {what}: about $0.01 and 1 min, by what earlier runs here cost" in known.output
+    assert "Spend up to" not in known.output
+
+
+def test_the_estimate_is_the_price_of_earlier_runs_and_warns_over_the_budget(tmp_path, capsys):
+    from moment_miner.calibrate import add_paid
+    from moment_miner.cli import _PaidRun
+
+    add_paid(tmp_path, "m captions", 10, 1.0, 1200)
+    add_paid(tmp_path, "m captions", 30, 7.0, 3600)
+    _PaidRun(tmp_path, 5.0, yes=True).confirm("100 captions", "m captions", 100)
+    assert capsys.readouterr().out == (
+        "estimate: 100 captions: about $20.00 and 200 min, by what earlier runs here cost\n"
+        "that is over --paid-budget-usd 5: the run stops there, about 25% of the way\n")
 
 
 @requires_ffmpeg
@@ -1105,11 +1138,10 @@ def test_clip_level_axes_are_voted_over_the_clip(tmp_path):
         sc.put(f"vid:{i}.0", float(i), float(i) + 8,
                {"action": f"move {i}", "who": "one person",
                 "scene": scene, "light": light, "things": "bench"}, "mock")
-    segments = [{"id": f"vid:{i}.0", "t1": float(i) + 8} for i in range(3)]
-    sc.vote(segments)
-    assert [sc.get(segments[i])["light"] for i in range(3)] == ["sunny"] * 3
+    sc.vote("vid")
+    assert [sc.get({"id": f"vid:{i}.0", "t1": i + 8.0})["light"] for i in range(3)] == ["sunny"] * 3
     # The window-level axes are untouched.
-    assert [sc.get(segments[i])["action"] for i in range(3)] == [
+    assert [sc.get({"id": f"vid:{i}.0", "t1": i + 8.0})["action"] for i in range(3)] == [
         "move 0", "move 1", "move 2"]
 
 
@@ -1119,7 +1151,7 @@ def test_an_abstention_never_wins_the_vote(tmp_path):
         sc.put(f"v:{i}.0", float(i), float(i) + 8,
                {"action": "x", "who": "nobody", "scene": "s", "light": light,
                 "things": "t"}, "mock")
-    sc.vote([{"id": f"v:{i}.0", "t1": float(i) + 8} for i in range(3)])
+    sc.vote("v")
     assert sc.get({"id": "v:0.0", "t1": 8.0})["light"] == "night"
 
 

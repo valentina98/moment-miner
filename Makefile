@@ -100,13 +100,14 @@ calibrate: image
 index: image
 	$(RUN_NO_KEYS) $(IMAGE) index "/videos/$(SUB)" $(PROFILE_OPT) $(ARGS)
 
-# Captions an index that already exists. Can spend, as `mark` and `probe RANKER=jev` can.
+# Captions an index that already exists. Can spend, as `mark` and `probe RANKER=jev` can:
+# each asks first (-i for the answer); ARGS=--yes spends without asking.
 caption: image
-	$(RUN) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
+	$(RUN) -i $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
 
 # Marks the segments worth captioning, for `mm caption --only-marked`.
 mark: image
-	$(RUN) $(IMAGE) mark "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(PROFILE_OPT) $(ARGS)
+	$(RUN) -i $(IMAGE) mark "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(PROFILE_OPT) $(ARGS)
 
 search: image
 	$(RUN_NO_KEYS) $(IMAGE) search "$(Q)" -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
@@ -133,7 +134,7 @@ prune: image
 # Keys only for the hosted ranker.
 probe: image
 	@test -f "$(PROMPTS)" || { echo "no prompts file at $(PROMPTS) -- write one, or pass PROMPTS=<path>"; exit 1; }
-	$(call no_space,PROMPTS)$(if $(filter jev,$(RANKER)),$(RUN),$(RUN_NO_KEYS)) -v "$(abspath $(PROMPTS))":/prompts.txt:ro $(IMAGE) probe /prompts.txt --axis $(AXIS) --ranker $(RANKER) -k $(K) $(PROFILE_OPT) $(ARGS)
+	$(call no_space,PROMPTS)$(if $(filter jev,$(RANKER)),$(RUN) -i,$(RUN_NO_KEYS)) -v "$(abspath $(PROMPTS))":/prompts.txt:ro $(IMAGE) probe /prompts.txt --axis $(AXIS) --ranker $(RANKER) -k $(K) $(PROFILE_OPT) $(ARGS)
 
 serve: image
 	$(RUN_NO_KEYS) -p $(PORT):$(PORT) $(IMAGE) serve --host 0.0.0.0 --port $(PORT) $(PROFILE_OPT) $(ARGS)

@@ -85,15 +85,20 @@ def test_jev_sends_nothing_without_leave_and_a_budget(tmp_path, jev, options):
 
 def test_jev_stops_at_the_budget(tmp_path, jev):
     """Two prompts over two segments are four requests; the third reaches it."""
-    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "0.126")
+    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "0.126", "--yes")
     assert result.exit_code == 1 and len(jev) == 3
     assert "Error: --paid-budget-usd 0.126 is reached: this run spent $0.1260" in result.output
 
 
 def test_a_probe_within_the_budget_says_what_it_spent(tmp_path, jev):
-    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1")
+    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1", "--yes")
     assert result.exit_code == 0 and len(jev) == 4
+    assert "estimate: 4 requests to Jev: cost not known" in result.output
     assert result.output.endswith("spent: $0.1680\n")
+    # Not answered: nothing more is sent.
+    asked = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1")
+    assert "estimate: 4 requests to Jev: about $0.17" in asked.output
+    assert asked.exit_code == 1 and len(jev) == 4
 
 
 def test_a_local_ranker_asks_for_no_budget_and_reports_no_cost(tmp_path, jev):
@@ -111,7 +116,7 @@ def test_a_request_that_fails_ends_in_one_line_with_the_amount_spent(tmp_path, j
         return answer(req, timeout)
 
     monkeypatch.setattr(urllib.request, "urlopen", refuse_the_third)
-    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1")
+    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1", "--yes")
     assert result.exit_code == 1
     assert result.output.endswith("spent: $0.0840\nError: HTTP Error 429: Too Many Requests\n")
 

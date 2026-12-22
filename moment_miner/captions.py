@@ -516,7 +516,7 @@ CREATE TABLE IF NOT EXISTS captions (
 {_AXIS_COLUMNS}    caption TEXT NOT NULL,
     model TEXT NOT NULL,
     written TEXT NOT NULL,
-    PRIMARY KEY (caption_set, id, t1)
+    PRIMARY KEY (caption_set, id)
 );
 CREATE INDEX IF NOT EXISTS idx_captions_video ON captions(caption_set, video_id);
 """
@@ -536,8 +536,7 @@ class CaptionCache:
     bought, so a pass that stops midway, however it stops, keeps all it paid
     for. Rows are keyed by segment id, whose video part is a content
     fingerprint, so the same file reached through another mount or after a
-    rename finds its captions, and by the segment's end, so captions for
-    another `--window` stay beside them. A caption set is a name: `default`, or another
+    rename finds its captions. A caption set is a name: `default`, or another
     one holding a prompt or model to compare against it.
     """
 
@@ -560,17 +559,20 @@ class CaptionCache:
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
 
-    def _row(self, segment: dict) -> sqlite3.Row | None:
-        return self.conn.execute(
-            "SELECT rowid, * FROM captions WHERE caption_set = ? AND id = ? "
-            "AND abs(t1 - ?) < ? ORDER BY abs(t1 - ?) LIMIT 1",
-            (self.caption_set, segment["id"], segment["t1"], SAME_END_S,
-             segment["t1"])).fetchone()
-
     def get(self, segment: dict) -> dict[str, str] | None:
         """The caption made for this segment's time span, by its `id` and `t1`."""
-        row = self._row(segment)
-        return {a: row[a] for a in AXES} if row else None
+        row = self.conn.execute(
+            f"SELECT {_AXIS_LIST} FROM captions WHERE caption_set = ? AND id = ? "
+            "AND abs(t1 - ?) < ?",
+            (self.caption_set, segment["id"], segment["t1"], SAME_END_S)).fetchone()
+        return dict(row) if row else None
+
+    def holds_other_window(self, segment: dict) -> bool:
+        """Whether this segment's place holds a caption of another time span,
+        which `put` would replace."""
+        return self.get(segment) is None and self.conn.execute(
+            "SELECT 1 FROM captions WHERE caption_set = ? AND id = ?",
+            (self.caption_set, segment["id"])).fetchone() is not None
 
     def put(self, seg_id: str, t0: float, t1: float, axes: dict[str, str],
             model: str) -> None:
@@ -592,9 +594,9 @@ class CaptionCache:
         rows = self.conn.execute(query + " ORDER BY video_id, t0", args).fetchall()
         return [{k: r[k] for k in EXPORT_COLUMNS} for r in rows]
 
-    def vote(self, segments: list[dict]) -> None:
-        """Collapse the clip-level axes of the captions of one video's segments."""
-        rows = [dict(row) for s in segments if (row := self._row(s))]
+    def vote(self, video_id: str) -> None:
+        """Collapse the clip-level axes of one video's captions in this set."""
+        rows = self.rows([video_id])
         won = vote_clip_axes(rows)
         try:
             with self.conn:
@@ -603,8 +605,8 @@ class CaptionCache:
                         row.update(won)
                         self.conn.execute(
                             "UPDATE captions SET scene = ?, light = ?, caption = ? "
-                            "WHERE rowid = ?",
-                            (row["scene"], row["light"], joined(row), row["rowid"]))
+                            "WHERE caption_set = ? AND id = ?",
+                            (row["scene"], row["light"], joined(row), self.caption_set, row["id"]))
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
 

@@ -327,7 +327,6 @@ def test_going_back_to_a_model_embeds_nothing_and_takes_the_new_captions(tmp_pat
 
 @requires_ffmpeg
 def test_another_window_neither_shows_nor_replaces_the_captions_of_the_first(tmp_path, synthetic_video):
-    from moment_miner.captions import CaptionCache
     from moment_miner.store import SegmentStore
 
     folder = str(synthetic_video.parent)
@@ -342,10 +341,17 @@ def test_another_window_neither_shows_nor_replaces_the_captions_of_the_first(tmp
     first = texts()
     assert _mm(data_dir, *index, "--window", "4", "--stride", "2").exit_code == 0
     assert set(texts()) & set(first) and set(texts().values()) == {""}
-    assert f"'captioned': {len(texts())}, 'reused': 0" in _mm(data_dir, *caption, "--force").output
+
+    refused = _mm(data_dir, *caption)
+    assert refused.exit_code == 1
+    assert "Error: set 'default' holds captions of another --window" in refused.output
+    trial = _mm(data_dir, *caption, "--caption-set", "short")
+    assert f"'captioned': {len(texts())}, 'reused': 0" in trial.output
+    assert "no segment is captioned in every set" in _mm(
+        data_dir, "caption-compare", "default", "short", "-o", str(tmp_path / "page")).output
+
     assert _mm(data_dir, *index).exit_code == 0
     assert texts() == first
-    assert len(CaptionCache(data_dir).rows()) > len(first)
 
 
 @requires_ffmpeg
