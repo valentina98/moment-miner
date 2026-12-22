@@ -1,6 +1,7 @@
 import json
 import os
 
+import click
 import pytest
 
 from moment_miner import export
@@ -114,6 +115,19 @@ def test_a_project_naming_no_video_is_refused(tmp_path):
     project = tmp_path / "x.llc"
     project.write_text("{version: 2, cutSegments: []}")
     with pytest.raises(Exception, match="names no video"):
+        read_project(project)
+
+
+@pytest.mark.parametrize("text", [
+    "", "{version: 2, mediaFileName: 'a.mp4', cutSegm", "[1, 2]", "{mediaFileName: 3}",
+    "{mediaFileName: 'a.mp4', cutSegments: 5}",
+    "{mediaFileName: 'a.mp4', cutSegments: [{start: 'soon'}]}",
+    "{mediaFileName: 'a.mp4', cutSegments: [{start: 1, end: 'late'}]}",
+])
+def test_a_file_that_is_no_project_is_refused_by_name(tmp_path, text):
+    project = tmp_path / "broken.llc"
+    project.write_text(text)
+    with pytest.raises(click.ClickException, match="broken.llc: not a LosslessCut project"):
         read_project(project)
 
 

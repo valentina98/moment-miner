@@ -1,3 +1,5 @@
+import click
+
 from .base import EmbeddingBackend
 
 
@@ -8,4 +10,5 @@ def get_backend(name: str, **kwargs) -> EmbeddingBackend:
     if name == "siglip":
         from .siglip import SiglipBackend
         return SiglipBackend(**kwargs)
-    raise ValueError(f"unknown embedding backend: {name!r} (available: mock, siglip)")
+    raise click.BadParameter(f"unknown embedding backend: {name!r} (available: mock, siglip)",
+                             param_hint="--backend")

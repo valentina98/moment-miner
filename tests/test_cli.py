@@ -183,6 +183,57 @@ def test_search_without_output_writes_a_run_folder_named_after_the_query(tmp_pat
     assert [p.name for p in run.iterdir()] == ["test_video-test-pattern.llc"]
 
 
+def _one_error_line(result):
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), result.exception
+    return result.output.splitlines()[-1]
+
+
+def test_a_search_before_the_first_index_says_what_to_do(tmp_path):
+    labels = tmp_path / "labels.csv"
+    labels.write_text("query,video,start,end\nkong vault,a.mp4,1,2\n")
+    for args in (["search", "kong vault"], ["eval", "--labels", str(labels)]):
+        line = _one_error_line(_mm(tmp_path / "mm_data", *args, "--backend", "mock"))
+        assert line.startswith("Error: no index for backend") and "run `mm index` first" in line
+
+
+@requires_ffmpeg
+def test_a_search_with_a_backend_never_indexed_names_the_one_that_was(tmp_path, synthetic_video,
+                                                                      monkeypatch):
+    from moment_miner.embeddings.mock import MockBackend
+
+    data_dir = _indexed(tmp_path, synthetic_video)
+    monkeypatch.setattr(MockBackend, "name", "other")
+    line = _one_error_line(_mm(data_dir, "search", "kong vault", "--backend", "mock"))
+    assert "'segments_other'" in line and "available: ['segments_mock']" in line
+
+
+def test_a_backend_that_does_not_exist_is_refused_by_name(tmp_path):
+    result = _mm(tmp_path / "mm_data", "search", "kong vault", "--backend", "siglipp")
+    assert result.exit_code == 2 and isinstance(result.exception, SystemExit)
+    assert "unknown embedding backend: 'siglipp'" in result.output
+
+
+@requires_ffmpeg
+def test_cut_goes_on_past_projects_it_cannot_read(tmp_path, synthetic_video):
+    """A project cut off while it was copied, one whose video is gone and one
+    whose video is not a video, then a good one."""
+    (tmp_path / "text.mp4").write_text("not a video")
+    projects = {"broken": "{version: 2, mediaFileN",
+                "gone": "{mediaFileName: 'gone.mp4', cutSegments: [{start: 1, end: 2}]}",
+                "unreadable": "{mediaFileName: 'text.mp4', cutSegments: [{start: 1, end: 2}]}",
+                "good": "{mediaFileName: 'archive/test_video.mp4', cutSegments: [{start: 1, end: 2}]}"}
+    for name, text in projects.items():
+        (tmp_path / f"{name}.llc").write_text(text)
+    result = _mm(tmp_path / "mm_data", "cut", *(str(tmp_path / f"{n}.llc") for n in projects),
+                 "-o", str(tmp_path / "clips"))
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert len(list((tmp_path / "clips").iterdir())) == 1
+    assert "Error: 3 file(s) not written:" in result.output
+    for name in ("broken", "gone", "unreadable"):
+        assert f"failed: {tmp_path / name}.llc: " in result.output
+
+
 def _captioned(tmp_path, synthetic_video):
     data_dir = _indexed(tmp_path, synthetic_video)
     result = _mm(data_dir, "caption", str(synthetic_video.parent), "--model", "mock",

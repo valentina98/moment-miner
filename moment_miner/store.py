@@ -1,6 +1,7 @@
 import sys
 from pathlib import Path
 
+import click
 import lancedb
 import numpy as np
 from lancedb.index import FTS
@@ -74,7 +75,7 @@ class SegmentStore:
     @property
     def table(self):
         if self.table_name not in self._names():
-            raise RuntimeError(
+            raise click.ClickException(
                 f"no index for backend {self.table_name!r};"
                 f" available: {self._names()} — run `mm index` first"
             )
