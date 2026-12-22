@@ -1,6 +1,12 @@
+import pytest
+from click.testing import CliRunner
+
+from moment_miner.cli import main
 from moment_miner.embeddings.mock import MockBackend
 from moment_miner.evaluate import evaluate, load_labels
 from moment_miner.store import SegmentStore
+
+from .conftest import requires_ffmpeg
 
 
 def _store_with(tmp_path, be, docs):
@@ -55,3 +61,34 @@ def test_load_labels_ignores_extra_columns_and_blank_lines(tmp_path):
     assert set(labels[0]) == {"query", "video", "t0", "t1"}
     assert labels[0]["query"] == "kong vault" and labels[0]["t0"] == 12.0
     assert labels[1]["video"] == "clip1.mp4"
+
+
+@pytest.mark.parametrize("command", ["eval", "locate"])
+@pytest.mark.parametrize("rows, message", [
+    ("video,vault,start,end\nclip0.mp4,lazy,1,2\n", "labels CSV needs columns: query,video"),
+    ("query,video,start,end\nlazy,clip0.mp4,soon,2\n", "could not convert string to float: 'soon'"),
+])
+def test_a_labels_file_that_cannot_be_read_ends_in_one_error_line(
+        tmp_path, command, rows, message):
+    labels = tmp_path / "labels.csv"
+    labels.write_text(rows)
+    args = [command, "--labels", str(labels), "--backend", "mock"]
+    if command == "locate":
+        args += ["--videos", str(tmp_path)]
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), *args])
+    assert result.exit_code == 1
+    assert f"Error: {message}" in result.output
+
+
+@requires_ffmpeg
+def test_locate_reads_the_times_that_eval_reads(tmp_path, synthetic_video):
+    labels = tmp_path / "labels.csv"
+    labels.write_text("query,video,start,end\n"
+                      "test pattern,test_video.mp4,0:01.5,0:03\n"
+                      "no times yet,test_video.mp4\n")
+    result = CliRunner().invoke(main, [
+        "--data-dir", str(tmp_path / "data"), "locate", "--labels", str(labels),
+        "--videos", str(synthetic_video.parent), "--backend", "mock", "-o", str(tmp_path / "out")])
+    assert result.exit_code == 0, result.output
+    page = (tmp_path / "out" / "locate.html").read_text()
+    assert '"label": [1.5, 3.0]' in page and '"label": null' in page

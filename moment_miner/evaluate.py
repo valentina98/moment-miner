@@ -8,19 +8,28 @@ from .store import SegmentStore
 from .timefmt import parse_ts
 
 
-def load_labels(path: str) -> list[dict]:
+def load_labels(path: str, timed: bool = True) -> list[dict]:
+    """The rows of a labels CSV as query, video, t0 and t1, in seconds.
+
+    `timed=False` needs no start and end: a row without them has None for both.
+    """
+    needed = ("query", "video", "start", "end") if timed else ("query", "video")
     with open(path, newline="") as f:
-        rows = list(csv.DictReader(f))
-    if not rows or set(rows[0]) < {"query", "video", "start", "end"}:
-        raise ValueError("labels CSV needs columns: query,video,start,end")
-    # Unfilled template rows (video/time left blank) are skipped, so the
-    # shipped templates can be copied and filled incrementally.
-    return [
-        {"query": r["query"].strip(), "video": r["video"].strip(),
-         "t0": parse_ts(r["start"]), "t1": parse_ts(r["end"])}
-        for r in rows
-        if r["video"].strip() and r["start"].strip() and r["end"].strip()
-    ]
+        rows = list(csv.DictReader(f, restval=""))
+    if not rows or not set(needed) <= set(rows[0]):
+        raise ValueError(f"labels CSV needs columns: {','.join(needed)}")
+    labels = []
+    for r in rows:
+        query, video = r["query"].strip(), r["video"].strip()
+        start, end = r.get("start", "").strip(), r.get("end", "").strip()
+        has_time = bool(start and end)
+        # Unfilled template rows (video/time left blank) are skipped, so the
+        # shipped templates can be copied and filled incrementally.
+        if video and (has_time or not timed):
+            labels.append({"query": query, "video": video,
+                           "t0": parse_ts(start) if has_time else None,
+                           "t1": parse_ts(end) if has_time else None})
+    return labels
 
 
 def _matches(hit: dict, label: dict) -> bool:

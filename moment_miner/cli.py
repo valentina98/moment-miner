@@ -611,9 +611,13 @@ def eval(data_dir, labels, k, backend):
     if not labels.is_file():
         raise click.ClickException(f"no labels file at {on_host(labels)}")
     click.echo(f"labels: {on_host(labels)}")
+    try:
+        rows = load_labels(labels)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from None
     be = get_backend(backend)
     store = SegmentStore(data_dir, be.name)
-    report = evaluate(load_labels(labels), be, store, k=k,
+    report = evaluate(rows, be, store, k=k,
                       axes=click.get_current_context().meta.get(SEARCHED_AXES, ()))
     for q in report["per_query"]:
         click.echo(f"  {q['found']}/{q['total']}  {q['query']}")
@@ -907,15 +911,18 @@ def locate(query, video, labels, videos, fps, locator_name, duration, top_k, bac
     The index ranks whole segments; this says where inside one the action is.
     """
     from .embeddings import get_backend
+    from .evaluate import load_labels
     from .locate import build_locator
 
     if labels:
         if not videos:
             raise click.UsageError("--labels needs --videos")
-        rows = [r for r in csv.DictReader(open(labels, newline=""))
-                if r.get("video", "").strip()]
+        try:
+            rows = load_labels(labels, timed=False)
+        except ValueError as e:
+            raise click.ClickException(str(e)) from None
     elif query and video:
-        rows = [{"query": query, "video": video, "start": "", "end": ""}]
+        rows = [{"query": query, "video": video, "t0": None, "t1": None}]
     else:
         raise click.UsageError("give --query and --video, or --labels and --videos")
 
@@ -948,8 +955,7 @@ def locate(query, video, labels, videos, fps, locator_name, duration, top_k, bac
             "times": [round(float(t), 3) for t in times],
             "scores": [round(float(s), 5) for s in scores],
             "regions": [{"t0": g.t0, "t1": g.t1, "peak": g.peak} for g in regions],
-            "label": ([float(r["start"]), float(r["end"])]
-                      if r.get("start", "").strip() and r.get("end", "").strip() else None),
+            "label": None if r["t0"] is None else [r["t0"], r["t1"]],
         })
 
     if page:
