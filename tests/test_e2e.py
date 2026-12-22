@@ -428,9 +428,33 @@ def test_a_skipped_video_takes_the_speech_and_the_axes_another_run_stored(indexa
     axis_store.add([other])
     refresh(captions)
     assert {a["id"] for a in axis_store.all()} == ids
+    # Speech transcribed again, as with a larger --asr-model.
+    manifest.add_transcript(manifest.video(video)["id"], [(0.0, 1.5, "watch that")])
+    assert refresh(captions) == 2
+    assert [s["text"] for s in sorted(store.segments(), key=lambda s: s["t0"])] == [
+        "watch that kong vault", "kong vault"]
     # A deleted captions.db takes nothing out of the index.
     assert refresh(None) == 0
-    assert [s["text"] for s in store.segments()] == ["watch this kong vault"] * 2
+    # The file changes and another model indexes it: these segments show the old one.
+    with manifest.conn:
+        manifest.conn.execute("UPDATE videos SET id = 'new'")
+    manifest.add_transcript("new", [(0.0, 9.0, "new words")])
+    axis_store.delete_path(video)
+    assert refresh(captions) == 0 and axis_store.all() == []
+
+
+def test_speech_transcribed_again_replaces_the_old_in_a_segment_without_caption(indexable, tmp_path):
+    from moment_miner.indexer import refresh_segments
+    from moment_miner.store import AxisStore
+
+    manifest, store, be, video = indexable
+    vid = manifest.pending()[0]["id"]
+    manifest.add_transcript(vid, [(0.0, 9.0, "wash this")])
+    index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
+    manifest.add_transcript(vid, [(0.0, 9.0, "watch this")])
+    assert refresh_segments(manifest, store, None, AxisStore(tmp_path / "data"),
+                            Path(video).parent) == 2
+    assert [s["text"] for s in store.segments()] == ["watch this"] * 2
 
 
 def test_a_reindex_without_captioning_keeps_the_stored_captions(indexable, tmp_path):

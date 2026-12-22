@@ -289,12 +289,12 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
             axes_changed |= stale
             changed = _fill_captions(manifest, cache, axis_store if stale else None, path, rows)
         for r in rows:
-            # Only an empty text: one without a stored caption may hold a
+            # A text without stored speech stays as it is: it may hold a
             # caption whose captions.db is gone.
-            if not r["text"]:
-                r["text"] = manifest.transcript_between(r["video_id"], r["t0"], r["t1"])
-                if r["text"]:
-                    changed.append(r)
+            speech = manifest.transcript_between(r["video_id"], r["t0"], r["t1"])
+            if not r["text"].startswith(speech):
+                r["text"] = speech
+                changed.append(r)
         store.set_texts(changed)
         n += len(changed)
     if n:
@@ -324,10 +324,13 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log) -> dic
                            "content was last indexed under")
     # A video waiting for `mm index` still has the rows of its last indexing,
     # which a changed file no longer matches: captioning them from the file
-    # would pay for captions of the wrong frames.
-    for path in [p for p in by_path if (manifest.video(p) or {"status": "done"})["status"] != "done"]:
-        del by_path[path]
-        log(f"{on_host(path)}: waits for `mm index`, left out")
+    # would pay for captions of the wrong frames. It can wait for this model
+    # alone, when another one has indexed the changed file.
+    for path, rows in list(by_path.items()):
+        video = manifest.video(path)
+        if video and (video["status"] != "done" or video["id"] != rows[0]["video_id"]):
+            del by_path[path]
+            log(f"{on_host(path)}: waits for `mm index`, left out")
     return by_path
 
 
