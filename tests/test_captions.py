@@ -127,6 +127,12 @@ def test_a_credentials_file_that_is_not_json_is_a_credentials_error_naming_it(tm
         backend.preflight()
 
 
+def test_a_credentials_path_that_cannot_be_read_is_a_credentials_error_naming_it(tmp_path):
+    (tmp_path / ".credentials.json").mkdir()
+    with pytest.raises(MissingCaptionCredentials, match="cannot be read"):
+        resolve_credentials(env={}, config_dir=tmp_path)
+
+
 def test_oauth_route_sends_the_beta_header_and_a_timeout(tmp_path, monkeypatch):
     (tmp_path / ".credentials.json").write_text(json.dumps(CLAUDE_CREDS))
     captured = {}

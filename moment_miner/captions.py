@@ -327,9 +327,10 @@ def resolve_credentials(env=None, config_dir=None, *, allow_paid: bool = False,
     if cred.exists():
         try:
             token = _find_token(json.loads(cred.read_text()))
-        except ValueError as e:
+        except (OSError, ValueError) as e:
+            what = "cannot be read" if isinstance(e, OSError) else "is not valid JSON"
             raise MissingCaptionCredentials(
-                f"{cred} is not valid JSON ({e}). Run the command again in case "
+                f"{cred} {what} ({e}). Run the command again in case "
                 "Claude Code was rewriting the file; if it stays so, sign in to "
                 "Claude Code again to have it written anew") from e
         if token:
