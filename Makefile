@@ -34,7 +34,9 @@ ARGS     ?=
 # recipe runs: make also takes these names from the environment, where an
 # unrelated PROJECT or OUT must not stop `make test`. SUB is handed to mm
 # whole and may hold a space.
-no_space = $(if $(word 2,$($(1))),$(error $(1) holds a space: "$($(1))". make would split it into two paths. Give a path without a space: rename it or link the top folder to a name without one and reach everything under it through that link))
+empty :=
+space := $(empty) $(empty)
+no_space = $(if $(findstring $(space),$($(1))),$(error $(1) holds a space: "$($(1))". make would split it into two paths. Give a path without a space: rename it or link the top folder to a name without one and reach everything under it through that link))
 # Host paths let the tool print and take the paths you use, let projects name
 # their video from the host, and let the tool see that an OUT inside VIDEOS is
 # the same place, so it never indexes its own clips. Only a DATA that is a host
@@ -120,7 +122,7 @@ index: image
 
 # Captions an index that already exists; with `mark`, the only targets that can spend.
 caption: image
-	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt $(CAPTION_PROMPT),) $(PROFILE_OPT) $(ARGS) & } && run=$$! && wait $$run
+	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS) & } && run=$$! && wait $$run
 
 # Marks the segments worth captioning, for `make caption ARGS=--only-marked`.
 mark: image
