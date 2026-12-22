@@ -908,8 +908,9 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
     except (RuntimeError, OSError) as e:
         # No key, no leave to spend, a spent budget or a request that failed.
         raise click.ClickException(str(e)) from e
-    if r.spent_usd is not None:
-        click.echo(f"\nspent: ${r.spent_usd:.4f}")
+    finally:
+        if r.spent_usd:
+            click.echo(f"\nspent: ${r.spent_usd:.4f}")
 
 
 def _score_video(path: str, query_vec, backend, fps: float):
