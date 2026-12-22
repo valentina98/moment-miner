@@ -326,29 +326,6 @@ def test_going_back_to_a_model_embeds_nothing_and_takes_the_new_captions(tmp_pat
 
 
 @requires_ffmpeg
-def test_another_window_neither_shows_nor_replaces_the_captions_of_the_first(tmp_path, synthetic_video):
-    from moment_miner.captions import CaptionCache
-    from moment_miner.store import SegmentStore
-
-    folder = str(synthetic_video.parent)
-    index = ("index", folder, "--backend", "mock", "--no-asr", "--no-estimate")
-    caption = ("caption", folder, "--model", "mock", "--backend", "mock")
-    data_dir = _indexed(tmp_path, synthetic_video)
-
-    def texts():
-        return {s["id"]: s["text"] for s in SegmentStore(data_dir, "mock").segments()}
-
-    assert "'captioned': 2" in _mm(data_dir, *caption).output
-    first = texts()
-    assert _mm(data_dir, *index, "--window", "4", "--stride", "2").exit_code == 0
-    assert set(texts()) & set(first) and set(texts().values()) == {""}
-    assert f"'captioned': {len(texts())}, 'reused': 0" in _mm(data_dir, *caption, "--force").output
-    assert _mm(data_dir, *index).exit_code == 0
-    assert texts() == first
-    assert len(CaptionCache(data_dir).rows()) > len(first)
-
-
-@requires_ffmpeg
 def test_an_index_run_makes_no_caption_file(tmp_path, synthetic_video):
     assert not (_indexed(tmp_path, synthetic_video) / "captions.db").exists()
 

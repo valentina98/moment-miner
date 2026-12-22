@@ -18,7 +18,7 @@ They are separate files on purpose. **Captions are machine-written indexed conte
 
 Columns: `caption_set,id,video_id,t0,t1,action,who,scene,light,things,move,caption,model,written`; an axis the prompt did not ask is empty. `mm caption-export SET` writes one set as `SET.csv` with the same columns minus `caption_set`, for use outside the tool; nothing in the tool reads CSV captions.
 
-Captions are read back on every pass. `mm caption` buys only segments that don't have one, unless `--force`. `mm index`, `--reindex` included, spends nothing and puts each segment's stored caption into its searchable text, also after a video was renamed or moved. A caption belongs to its time span: with another `--window` the segments start without captions, and `mm caption` buys theirs beside the first ones, which are there again when you go back. This is why the cache sits beside the index rather than in it: a caption costs money, so re-indexing, a model change, `mm prune` or a deleted index never touches `captions.db`.
+Captions are read back on every pass. `mm caption` buys only segments that don't have one, unless `--force`. `mm index`, `--reindex` included, spends nothing and puts each segment's stored caption into its searchable text, also after a video was renamed or moved, as long as the segment geometry is unchanged. This is why the cache sits beside the index rather than in it: a caption costs money, so re-indexing, a model change, `mm prune` or a deleted index never touches `captions.db`.
 
 ## The method
 

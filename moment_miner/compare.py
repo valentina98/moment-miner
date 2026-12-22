@@ -112,17 +112,17 @@ def build(
     t1 and caption), stills decoded from `videos` (video id -> path) or read
     from `frames_dir`. Returns (html, order_map)."""
     names = list(sets)
-    by_span = [{(r["id"], r["t1"]): r for r in rows} for rows in sets.values()]
-    spans = [i for i in by_span[0] if all(i in s for s in by_span)]
-    if not spans:
+    by_id = [{r["id"]: r for r in rows} for rows in sets.values()]
+    ids = [i for i in by_id[0] if all(i in s for s in by_id)]
+    if not ids:
         raise ValueError(f"no segment is captioned in every set ({', '.join(names)})")
 
-    deck = balanced_order(len(spans), len(by_span), seed) if blind else \
-        [list(range(len(by_span)))] * len(spans)
+    deck = balanced_order(len(ids), len(by_id), seed) if blind else \
+        [list(range(len(by_id)))] * len(ids)
 
     data, order_map = [], []
-    for span, order in zip(spans, deck):
-        seg_id, row = span[0], by_span[0][span]
+    for seg_id, order in zip(ids, deck):
+        row = by_id[0][seg_id]
         t0, t1 = float(row["t0"]), float(row["t1"])
         shots = []
         if frames and frames_dir:
@@ -131,7 +131,7 @@ def build(
             path = Path(videos[row["video_id"]])
             if path.exists():
                 shots = encode_frames(path, t0, t1)
-        ordered = [by_span[i][span]["caption"] for i in order]
+        ordered = [by_id[i][seg_id]["caption"] for i in order]
         data.append({
             "seg": seg_id,
             "t0": t0,

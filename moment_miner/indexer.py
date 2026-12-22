@@ -257,7 +257,7 @@ def _fill_captions(manifest: Manifest, cache: CaptionCache, axis_store: AxisStor
     `axis_store`; returns the rows this changed, which are not written here."""
     axis_rows, changed = [], []
     for r in rows:
-        axes = cache.get(r)
+        axes = cache.get(r["id"])
         if axes is None:
             continue
         if _take_caption(manifest, r, axes):
@@ -279,12 +279,12 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
         return 0
     held = defaultdict(set)
     for a in axis_store.all():
-        held[a["path"]].add((a["id"], a["t1"]))
+        held[a["path"]].add(a["id"])
     n, axes_changed = 0, False
     for path, rows in _indexed_videos(manifest, store, folder, lambda *_: None).items():
         changed = []
         if cache is not None:
-            captioned = {(r["id"], r["t1"]) for r in rows if cache.get(r) is not None}
+            captioned = {r["id"] for r in rows if cache.get(r["id"]) is not None}
             stale = bool(captioned) and captioned != held[path]
             axes_changed |= stale
             changed = _fill_captions(manifest, cache, axis_store if stale else None, path, rows)
@@ -371,7 +371,7 @@ def caption_indexed(
     # Only a pass that will buy needs credentials and a cache it can write: one
     # that finds every caption in the cache fills the index from it.
     marks = MarkStore(data_dir) if only_marked else None
-    if any((force or cache.get(r) is None)
+    if any((force or cache.get(r["id"]) is None)
            and not (marks is not None and marks.get(r) is False)
            for rows in by_path.values() for r in rows):
         caption_backend.preflight()
@@ -383,7 +383,7 @@ def caption_indexed(
     unfilled_before = caption_backend.unfilled
     refused = None
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
-        cached = {} if force else {r["id"]: cache.get(r) for r in rows}
+        cached = {} if force else {r["id"]: cache.get(r["id"]) for r in rows}
         skip = {r["id"] for r in rows
                 if marks is not None and cached.get(r["id"]) is None and marks.get(r) is False}
         if only_marked:
@@ -425,7 +425,7 @@ def caption_indexed(
             # video would weigh as that many equal votes in the run that buys
             # the rest. That run votes over all of it.
             if not cut_short:
-                cache.vote(rows)
+                cache.vote(rows[0]["video_id"])
             # From the cache, because the vote changes what was bought.
             if feeds_search:
                 store.set_texts(_fill_captions(manifest, cache, axis_store, path, rows))
