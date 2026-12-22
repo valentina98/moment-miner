@@ -116,14 +116,19 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     Skips the clips this tool exported, videos matching --skip, and videos
     longer than --max-duration.
 
-    Never captions and never spends: `mm caption` does that. A re-indexed
-    segment keeps the captions it already had.
+    Never captions and never spends: `mm caption` does that. A segment captioned
+    before keeps its caption, also when its video was renamed or moved.
     """
     from tqdm import tqdm
 
+    from .captions import CAPTIONS_DB, CaptionCache
     from .embeddings import get_backend
     from .indexer import index_pending, index_settings
 
+    try:
+        captions = CaptionCache(data_dir) if (data_dir / CAPTIONS_DB).exists() else None
+    except RuntimeError as e:
+        raise click.ClickException(str(e)) from e
     manifest = Manifest(data_dir / "manifest.db")
     counts = manifest.scan(folder, skip)
     # Docker Desktop binds an unmounted drive as an empty folder, so an empty
@@ -163,7 +168,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
               dynamic_ncols=True) as bar:
         result = index_pending(
             manifest, store, be, use_asr=asr, asr_model=asr_model,
-            axis_store=AxisStore(data_dir),
+            captions=captions, axis_store=AxisStore(data_dir),
             win=window, stride=stride, log=log, progress=bar.update,
             folder=folder,
             failed=failed,

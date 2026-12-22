@@ -19,7 +19,7 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 **Only the folder you name is touched.** A video of that folder that is gone leaves the index. When every video of it is gone, nothing is removed, because an unplugged drive looks the same; `mm prune` removes them after asking.
 
-**Captions are paid for once.** They are stored apart from the index, by the content of the video. After you rename or move a video and index it again, run `mm caption` once more: it puts the stored captions back into the search and buys nothing.
+**Captions are paid for once.** They are stored apart from the index, by the content of the video. After you rename or move a video, `mm index` finds its captions again and buys nothing.
 
 **Some videos can wait.** `--max-duration SECONDS` leaves longer videos out of one run, so that a few long takes do not hold up a folder of short clips. A later run without it indexes them. `--skip PATTERN` leaves videos out and removes them from the index if they are in it. It counts for that run only, so give it every time or put it into a profile.
 

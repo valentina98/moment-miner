@@ -7,7 +7,6 @@ from lancedb.index import FTS
 from lancedb.query import MatchQuery, MultiMatchQuery
 from lancedb.rerankers import RRFReranker
 
-from .captions import AXES
 from .captions import profile_axes
 from .guard import writable
 
@@ -244,15 +243,4 @@ class AxisStore:
         if not self._exists():
             return []
         return self.db.open_table(self.TABLE).search().limit(0).to_list()
-
-    def get(self, ids: list[str]) -> dict[str, dict]:
-        """Axes by segment id. Ids with no row are simply absent."""
-        if not ids or not self._exists():
-            return {}
-        quoted = ", ".join("'{}'".format(i.replace("'", "''")) for i in ids)
-        rows = (
-            self.db.open_table(self.TABLE)
-            .search().where(f"id IN ({quoted})").limit(len(ids)).to_list()
-        )
-        return {r["id"]: {k: r[k] for k in AXES} for r in rows}
 
