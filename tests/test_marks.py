@@ -6,7 +6,8 @@ import pytest
 
 from .conftest import requires_ffmpeg
 from moment_miner.captions import ClaudeCaptionBackend, MockCaptionBackend
-from moment_miner.marks import COLS, TILE_H, TILE_W, MarkStore, grids, important, kept_numbers
+from moment_miner.marks import (COLS, THINKING_ROOM, TILE_H, TILE_W, MarkStore, grids, important,
+                                kept_numbers)
 
 
 class Replies(MockCaptionBackend):
@@ -77,7 +78,7 @@ def test_marks_decide_which_segments_caption_only_marked_buys(tmp_path, syntheti
     assert counts == {"videos": 1, "reused": 0, "segments": 2, "important": 1, "errors": 0}
     [(images, shape, text, max_tokens)] = backend.asked
     assert images == 1 and shape == (2 * TILE_H, COLS * TILE_W, 3)  # 10 tiles: two rows
-    assert "10 stills" in text and max_tokens >= 256 + 4 * 10
+    assert "10 stills" in text and max_tokens == 256 + 4 * 10 + THINKING_ROOM
     marks = MarkStore(tmp_path / "data")
     assert {(r["t0"], marks.get(r["id"])) for r in store.segments()} == {(0.0, False), (2.0, True)}
 
@@ -208,16 +209,70 @@ def test_the_tail_after_the_last_whole_second_gets_a_still(tmp_path, synthetic_v
 
 
 @requires_ffmpeg
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a read-only file")
-def test_a_data_folder_that_cannot_be_written_stops_before_any_request(tmp_path, synthetic_video):
+def test_a_video_one_frame_over_a_whole_second_is_marked(tmp_path, synthetic_video):
+    """251 frames at 25 fps last 10.04 s, and the last one starts at 10.00 s:
+    a still at the centre of the last 0.04 s would find no frame."""
+    import subprocess
+
+    from moment_miner.indexer import mark_indexed
+
+    clip = tmp_path / "over" / "over.mp4"
+    clip.parent.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc=duration=10.04:size=160x120:rate=25", "-c:v", "libx264",
+                    "-preset", "ultrafast", str(clip)], check=True, capture_output=True)
+    manifest, store = _indexed(tmp_path, clip)
+    backend = Replies("10")
+    counts = mark_indexed(manifest, store, backend, clip.parent,
+                          data_dir=tmp_path / "data", log=lambda *a: None)
+    assert counts["errors"] == 0 and "10 stills" in backend.asked[0][2]
+
+
+def _read_only(monkeypatch):
+    """Every SQLite file opens read-only, which holds for root too."""
+    import sqlite3
+
+    connect = sqlite3.connect
+    monkeypatch.setattr("moment_miner.marks.sqlite3.connect",
+                        lambda path: connect(f"file:{path}?mode=ro", uri=True))
+
+
+@requires_ffmpeg
+def test_a_store_that_cannot_be_written_stops_before_any_request(tmp_path, synthetic_video,
+                                                                  monkeypatch):
     from moment_miner.indexer import mark_indexed
 
     manifest, store = _indexed(tmp_path, synthetic_video)
     MarkStore(tmp_path / "data")
-    (tmp_path / "data" / "captions.db").chmod(0o444)
+    _read_only(monkeypatch)
     backend = Replies("1")
     with pytest.raises(RuntimeError, match="cannot write marks"):
         mark_indexed(manifest, store, backend, synthetic_video.parent,
                      data_dir=tmp_path / "data", log=lambda *a: None)
     assert backend.asked == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+def test_a_store_in_a_folder_that_cannot_be_written_fails_the_write_check(tmp_path):
+    MarkStore(tmp_path)
+    tmp_path.chmod(0o555)
+    try:
+        with pytest.raises(RuntimeError, match="cannot write marks"):
+            MarkStore(tmp_path).check_writable()
+    finally:
+        tmp_path.chmod(0o755)
+
+
+@requires_ffmpeg
+def test_only_marked_reads_marks_from_a_store_that_cannot_be_written(tmp_path, synthetic_video,
+                                                                     monkeypatch):
+    from moment_miner.indexer import caption_indexed
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    again = lambda: caption_indexed(manifest, store, MockCaptionBackend(), synthetic_video.parent,
+                                    data_dir=tmp_path / "data", only_marked=True,
+                                    log=lambda *a: None)
+    assert again()["captioned"] == 2
+    _read_only(monkeypatch)
+    assert (again()["reused"], again()["errors"]) == (2, 0)
 

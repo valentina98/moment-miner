@@ -105,7 +105,17 @@ class SegmentStore:
 
     def delete_path(self, path: str):
         if self.table_name in self._names():
-            self.table.delete("path = '{}'".format(path.replace("'", "''")))
+            table = self.table
+            # The rows written back after a delete carry every profile axis.
+            # A table without those columns refuses them, so the delete would
+            # be all that happened: stop before it.
+            missing = [a for a in profile_axes() if a not in table.schema.names]
+            if missing:
+                raise RuntimeError(
+                    f"the index has no column for {', '.join(missing)}: it was made before a "
+                    "profile's caption parts had columns of their own and has to be "
+                    "converted once before it can change")
+            table.delete("path = '{}'".format(path.replace("'", "''")))
 
     def segments(self) -> list[dict]:
         """Every row without its vector, for passes that only need the spans."""

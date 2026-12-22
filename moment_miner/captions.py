@@ -51,6 +51,10 @@ MAX_STILL_SIDE = 640
 # refused until the row-per-axis storage (caption-axes plan 4a) is built.
 AXES = ("action", "who", "scene", "light", "things", "move")
 UNKNOWN = "unclear"
+# What a profile's prompt has the model answer when its axis does not apply to
+# the segment (no named move in it). Search stores that as an empty value: the
+# word would be shown in every such hit and matched by a query that holds it.
+ABSENT = "none"
 # Closed set: light is a filter, and a filter with synonyms in it misses rows.
 LIGHTS = ("sunny", "overcast", "golden hour", "dusk/dawn", "night", "floodlit",
           "indoors")
@@ -185,7 +189,7 @@ def search_fields(axes: dict[str, str]) -> tuple[str, dict[str, str]]:
     one text, and each profile axis under its own name."""
     own = profile_axes()
     return (", ".join(axes[a] for a in AXES if a not in own and axes.get(a)),
-            {a: axes.get(a, "") for a in own})
+            {a: "" if axes.get(a, "").strip().lower() == ABSENT else axes.get(a, "") for a in own})
 
 
 def prompt_names() -> list[str]:
@@ -222,9 +226,9 @@ def load_prompt(name_or_path: str = DEFAULT_PROMPT) -> str:
     try:
         text.format(n=0, span=0.0)
     except KeyError as e:
-        bad = f"the placeholder {{{e.args[0]}}}"
-    except (IndexError, AttributeError, ValueError) as e:
-        bad = f"braces that are not a placeholder ({e})"
+        bad = f"the placeholder {{{' '.join(str(e.args[0]).split())}}}"
+    except (IndexError, AttributeError, TypeError, ValueError) as e:
+        bad = f"braces that are not a placeholder ({' '.join(str(e).split())})"
     else:
         return text
     raise ValueError(f"caption prompt {name_or_path!r} holds {bad}; only {{n}} and {{span}} "
@@ -466,10 +470,13 @@ class CaptionCache:
         """Raises when a caption could not be stored. Creating a table that
         exists writes nothing, so a read-only file opens without complaint;
         a pass that buys captions asks here first, and one that only reads
-        them does not."""
+        them does not. The check writes the file's header back unchanged: it
+        has to touch a page, because SQLite makes its journal only then, and
+        that is what a read-only folder refuses."""
         try:
+            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             with self.conn:
-                self.conn.execute("DELETE FROM captions WHERE 0")
+                self.conn.execute(f"PRAGMA user_version = {version}")
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
 

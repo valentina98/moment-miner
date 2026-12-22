@@ -3,6 +3,8 @@
 # actions began with "person"/"a"/"the" — while asking for a label gave 0 of 131.
 # The fields are parsed back out in captions.py; nothing downstream sees this line.
 # Lines starting with # are stripped before the prompt is sent.
+# {n} and {span} are filled in with the number of stills and the segment's
+# length; any other brace must be doubled ({{ or }}) or the prompt is refused.
 These {n} images are one {span:.0f}-second video segment, sampled across it in time order.
 
 Label it for a search index: what someone would type to find this clip again, not a description of the picture.
