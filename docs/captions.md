@@ -78,10 +78,21 @@ Segments per hour of footage is `3600 / stride` — 900 at the default stride 4,
 | Opus 5 | $5 / $25 | $13.28 | $6.64 |
 | Sonnet 5 | $2 / $10 | $5.31 | $2.66 |
 | Haiku 4.5 | $1 / $5 | $2.66 | $1.33 |
+| Haiku 5.5 | $0.10 / $0.50 | $0.45 | $0.22 |
 
 A small corpus makes that concrete: 131 segments is ~367 k input and ~4 k output tokens, about **$0.39** on Haiku 4.5 — and $0 on the subscription.
 
-Prices read from Anthropic's model pricing 2026-06-24; re-check before a bulk run. Prompt caching does not help — every image is unique. The Batch API's 50% does, and it is a price discount, so it buys nothing on the subscription.
+**A Claude 5 model thinks before it answers, and thinking is billed as output.** The Haiku 5.5 row counts it: ~430 output tokens a caption, measured. The Opus 5 and Sonnet 5 rows do not, so a pass on either costs more than the table says. The reply limit leaves 8,192 tokens for thinking on top of the 200 for the caption, and a reply cut off at the limit ends that video with an error instead of storing `unclear`.
+
+Thinking stays at the model's default, because less of it loses fields. Haiku 5.5 on 30 four-second segments of one 4K clip, `general` prompt, one run each (2026-12-22):
+
+| Setting | Captions that lost `light` | Output tokens a caption | Seconds a request |
+| --- | --- | --- | --- |
+| Default effort | 0 of 30 | 432 | 2.8 |
+| Effort `low` | 13 of 30 | 112 | 1.4 |
+| Thinking off | 6 of 30 | 56 | 1.2 |
+
+Prices read from Anthropic's model pricing 2026-06-24 (Haiku 5.5: 2026-12-10); re-check before a bulk run. Prompt caching does not help — every image is unique. The Batch API's 50% does, and it is a price discount, so it buys nothing on the subscription.
 
 ## Running it
 

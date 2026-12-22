@@ -826,6 +826,38 @@ def test_a_reply_missing_an_axis_is_asked_again():
     assert len(client.messages.calls) == 2 and be.unfilled == 0
 
 
+def test_a_caption_request_leaves_room_for_thinking():
+    client = replies("cliff diving, a man, rocky cliffs, sunny, ocean waves")
+    ClaudeCaptionBackend("claude-haiku-5-5", client=client).caption(frames(4), span=4.0)
+    assert client.messages.calls[0]["max_tokens"] == 200 + 8192
+
+
+@requires_ffmpeg
+def test_a_caption_cut_off_at_the_limit_fails_its_video_and_stores_nothing(
+        tmp_path, synthetic_video):
+    """Thinking can use up the whole limit, which leaves a reply with no text."""
+    from moment_miner.indexer import caption_indexed
+
+    client = fake_client()
+
+    def create(**kwargs):
+        client.messages.calls.append(kwargs)
+        return types.SimpleNamespace(stop_reason="max_tokens",
+                                     content=[types.SimpleNamespace(type="thinking", thinking="")])
+
+    client.messages.create = create
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    be = ClaudeCaptionBackend("claude-haiku-5-5", client=client)
+    said = []
+    counts = caption_indexed(manifest, store, be, synthetic_video.parent,
+                             data_dir=tmp_path / "data", log=lambda *a: said.append(str(a)))
+    assert counts["errors"] == 1 and counts["captioned"] == 0
+    assert any("cut off at 8392 tokens" in s for s in said)
+    assert len(client.messages.calls) == 1
+    cache = CaptionCache(tmp_path / "data")
+    assert not any(cache.get(r["id"]) for r in store.segments())
+
+
 def test_a_second_miss_is_stored_and_counted():
     client = replies(SEMICOLONS, SEMICOLONS)
     be = ClaudeCaptionBackend("claude-haiku-4-5", client=client)
