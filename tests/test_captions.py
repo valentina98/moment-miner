@@ -776,6 +776,29 @@ def test_prompt_comments_are_not_sent_to_the_model():
     assert text.startswith("These {n} images")
 
 
+@pytest.mark.parametrize("line, named", [
+    ("Describe {the scene} in these stills.", "{the scene}"),
+    ("Answer as {} or {0}.", "braces that are not a placeholder"),
+    ('Answer as {"action": "..."}.', '{"action"}'),
+    ("A lone } here.", "braces that are not a placeholder"),
+    ("Answer as {n[0]}.", "braces that are not a placeholder"),
+    ('Answer as {\n  "action": "..."\n}.', '{"action"}'),
+    ("Answer as {n.a\nb}.", "braces that are not a placeholder"),
+])
+def test_a_prompt_with_a_placeholder_it_cannot_fill_is_refused_when_loaded(tmp_path, line, named):
+    prompt = tmp_path / "brace.txt"
+    prompt.write_text(f"These {{n}} stills span {{span:.0f}} s.\n{line}\n- action: what happens\n")
+    with pytest.raises(ValueError) as e:
+        load_prompt(str(prompt))
+    assert named in str(e.value) and "{{ or }}" in str(e.value) and "\n" not in str(e.value)
+
+
+def test_a_prompt_with_doubled_braces_loads(tmp_path):
+    prompt = tmp_path / "ok.txt"
+    prompt.write_text("These {n} stills span {span:.0f} s. Answer as {{json}}.\n- action: what happens\n")
+    assert "{{json}}" in load_prompt(str(prompt))
+
+
 def test_clip_level_axes_are_voted_over_the_clip(tmp_path):
     sc = CaptionCache(tmp_path)
     for i, (scene, light) in enumerate(
