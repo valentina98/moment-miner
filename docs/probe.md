@@ -26,7 +26,7 @@ A caption carries the axes its prompt asks, five in each shipped prompt, and a q
 | --- | --- | --- |
 | `mock` | word overlap | none; a baseline that must be beaten |
 | `laya` | a 421M decision model, Apache-2.0, run locally on CPU | CPU time, about a second per segment |
-| `jev` | a hosted decision model, same typed questions | metered; needs `TYPESAFE_API_KEY` in `.env` (see `.env.example`) |
+| `jev` | a hosted decision model, same typed questions | metered, one request per prompt and segment; needs `TYPESAFE_API_KEY` in `.env` (see `.env.example`) and `ARGS="--allow-paid --paid-budget-usd 1"`, and stops at that budget |
 
 Both classifiers answer a typed yes/no question per segment and return a calibrated probability, which is why a query can match a caption that shares none of its words. Word overlap cannot: on this corpus `Descent` scores 0.000 against every segment because no caption uses the word, and `Pull-ups` scores 0.500 against the caption `pull-up on bar`, its `pull` matching and its `ups` not. A query that happens to share its words does fine without a classifier -- `Pull-ups` scores 1.000 against `pull-ups on bar` -- which is why the baseline has to be run, not assumed.
 

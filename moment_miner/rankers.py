@@ -14,11 +14,18 @@ import re
 import urllib.request
 from abc import ABC, abstractmethod
 
+from .captions import spending_allowed
+
 
 class Ranker(ABC):
     """Scores one query against many texts. Higher is a better match."""
 
     name: str
+    # What the requests cost so far; None for a ranker that sends none.
+    spent_usd: float | None = None
+
+    def preflight(self) -> None:
+        """Raises RuntimeError when the next request may not be sent."""
 
     @abstractmethod
     def score(self, query: str, texts: list[str]) -> list[float]:
@@ -109,26 +116,44 @@ class JevRanker(Ranker):
     name = "jev"
     URL = "https://api.typesafe.ai/v1/systemone"
     MODEL = "jev-latest"
+    # Dollars per million input tokens; the answers are free (typesafe.ai/pricing,
+    # 2026-12-23).
+    PRICE = 0.042
     QUESTION = LayaRanker.QUESTION
 
-    def __init__(self, api_key: str | None = None):
+    def __init__(self, api_key: str | None = None, allow_paid: bool = False,
+                 paid_budget_usd: float | None = None):
         self._key = api_key or os.environ.get("TYPESAFE_API_KEY")
+        self._allow_paid = allow_paid
+        self._paid_budget_usd = paid_budget_usd
+        self.spent_usd = 0.0
+
+    def preflight(self) -> None:
+        if not self._key:
+            raise RuntimeError(
+                "TYPESAFE_API_KEY is not set, and the jev ranker is metered: "
+                "export it, or use --ranker laya, which runs locally.")
+        if not spending_allowed(self._allow_paid, self._paid_budget_usd):
+            raise RuntimeError(
+                "the jev ranker spends money on TYPESAFE_API_KEY, so it needs --allow-paid "
+                "AND a --paid-budget-usd above 0; --ranker laya runs locally and is free.")
+        if self.spent_usd >= self._paid_budget_usd:
+            raise RuntimeError(
+                f"--paid-budget-usd {self._paid_budget_usd:g} is reached: this run spent "
+                f"${self.spent_usd:.4f}. The hits printed so far are complete.")
 
     def score(self, query: str, texts: list[str]) -> list[float]:
         return self.score_many([query], texts)[query]
 
     def score_many(self, queries: list[str], texts: list[str]
                    ) -> dict[str, list[float]]:
-        if not self._key:
-            raise RuntimeError(
-                "TYPESAFE_API_KEY is not set, and the jev ranker is metered: "
-                "export it, or use --ranker laya, which runs locally.")
         keys = {f"q{i}": q for i, q in enumerate(queries)}
         questions = {k: {"type": "noul",
                          "instructions": self.QUESTION.format(query=q)}
                      for k, q in keys.items()}
         out: dict[str, list[float]] = {q: [] for q in queries}
         for text in texts:
+            self.preflight()
             answers = self._ask(text, questions)
             for k, q in keys.items():
                 out[q].append(float(answers.get(k, {}).get("noul", 0.0)))
@@ -142,7 +167,11 @@ class JevRanker(Ranker):
             headers={"Authorization": f"Bearer {self._key}",
                      "Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=60) as r:
-            return json.load(r).get("answers", {})
+            reply = json.load(r)
+        cost = reply["usage"]["input_tokens"] * self.PRICE / 1e6
+        # Rounded as in ClaudeCaptionBackend: float sums fall short.
+        self.spent_usd = round(self.spent_usd + cost, 10)
+        return reply.get("answers", {})
 
 
 def ranker_names() -> list[str]:
@@ -152,10 +181,9 @@ def ranker_names() -> list[str]:
 RANKERS = {"mock": MockRanker, "laya": LayaRanker, "jev": JevRanker}
 
 
-def get_ranker(name: str) -> Ranker:
-    try:
-        return RANKERS[name]()
-    except KeyError:
+def get_ranker(name: str, **spending) -> Ranker:
+    """`spending` is `allow_paid` and `paid_budget_usd`, for the one that spends."""
+    if name not in RANKERS:
         raise ValueError(
-            f"unknown ranker: {name!r} (available: {', '.join(ranker_names())})"
-        ) from None
+            f"unknown ranker: {name!r} (available: {', '.join(ranker_names())})")
+    return JevRanker(**spending) if name == "jev" else RANKERS[name]()

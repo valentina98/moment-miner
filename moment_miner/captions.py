@@ -342,6 +342,10 @@ def _encode(frame: np.ndarray) -> str:
     return base64.standard_b64encode(buf.getvalue()).decode()
 
 
+def spending_allowed(allow_paid: bool, paid_budget_usd: float | None) -> bool:
+    return allow_paid and paid_budget_usd is not None and 0 < paid_budget_usd < math.inf
+
+
 def resolve_api_key(env=None, *, allow_paid: bool = False,
                     paid_budget_usd: float | None = None) -> str:
     """ANTHROPIC_API_KEY, once the caller has allowed spending and capped it.
@@ -357,7 +361,7 @@ def resolve_api_key(env=None, *, allow_paid: bool = False,
         raise MissingCaptionCredentials(
             "no ANTHROPIC_API_KEY: export it, or put it in .env for `make`. Only `mm caption` "
             "and `mm mark` need it; indexing does not.")
-    if not (allow_paid and paid_budget_usd is not None and 0 < paid_budget_usd < math.inf):
+    if not spending_allowed(allow_paid, paid_budget_usd):
         raise MissingCaptionCredentials(
             "a Claude model spends money on ANTHROPIC_API_KEY, so it needs --allow-paid "
             "AND a --paid-budget-usd above 0 (got "

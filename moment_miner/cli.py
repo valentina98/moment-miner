@@ -329,7 +329,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
     FOLDER may name a single video, so that --force buys new captions for
     that video alone.
 
-    One of the two commands that spend, with `mm mark`. Reads the segments from the
+    Spends, as `mm mark` and `mm probe --ranker jev` do. Reads the segments from the
     index instead of re-embedding, decodes only the stills each caption
     needs, and rewrites the searchable text; a pass into another
     --caption-set leaves it as it was. Captions are cached in the data
@@ -852,17 +852,25 @@ def prune(data_dir, folder, yes):
               help="Which axis each prompt is scored against.")
 @click.option("--ranker", default="mock", show_default=True,
               help="How to score. See the list below.")
+@click.option("--allow-paid", is_flag=True, default=False,
+              help="Permit `--ranker jev` to spend money on TYPESAFE_API_KEY. "
+                   "Refused without --paid-budget-usd.")
+@click.option("--paid-budget-usd", type=float, default=None,
+              help="Stop sending requests once this run has spent this much, in "
+                   "USD; the last one can pass it. Required by --allow-paid.")
 @click.option("-k", default=5, show_default=True, help="Hits shown per prompt.")
 @click.option("--backend", default="siglip", show_default=True,
               help="Which index to read video names from.")
 @click.pass_obj
-def probe(data_dir, prompts, caption_set, axis, ranker, k, backend):
+def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_usd, k, backend):
     """Run a file of free-form prompts against a caption set.
 
     `mm eval` scores the label set, which has ground truth and twelve rows.
     This answers the other question — whether the words you would actually
     type find the moment — and it has no ground truth, so it prints hits to
     read rather than a number to quote.
+
+    Spends only with `--ranker jev`: one request per prompt and segment.
     """
     from .captions import CaptionCache
     from .rankers import get_ranker
@@ -883,18 +891,25 @@ def probe(data_dir, prompts, caption_set, axis, ranker, k, backend):
     except Exception:
         names = {}
     try:
-        r = get_ranker(ranker)
+        r = get_ranker(ranker, allow_paid=allow_paid, paid_budget_usd=paid_budget_usd)
     except ValueError as e:
         raise click.UsageError(str(e)) from e
     queries = [q.strip() for q in open(prompts)
                if q.strip() and not q.startswith("#")]
-    for q in queries:
-        click.echo(f"\n{q}")
-        for hit in r.top(q, rows, k=k, axis=axis):
-            where = names.get(hit["id"], hit["id"].split(":")[0])
-            click.echo(f"  {hit['score']:.3f}  {where} "
-                       f"{fmt_ts(float(hit['t0']))} - {fmt_ts(float(hit['t1']))}  "
-                       f"{hit.get(axis, '')}")
+    try:
+        r.preflight()
+        for q in queries:
+            click.echo(f"\n{q}")
+            for hit in r.top(q, rows, k=k, axis=axis):
+                where = names.get(hit["id"], hit["id"].split(":")[0])
+                click.echo(f"  {hit['score']:.3f}  {where} "
+                           f"{fmt_ts(float(hit['t0']))} - {fmt_ts(float(hit['t1']))}  "
+                           f"{hit.get(axis, '')}")
+    except (RuntimeError, OSError) as e:
+        # No key, no leave to spend, a spent budget or a request that failed.
+        raise click.ClickException(str(e)) from e
+    if r.spent_usd is not None:
+        click.echo(f"\nspent: ${r.spent_usd:.4f}")
 
 
 def _score_video(path: str, query_vec, backend, fps: float):
