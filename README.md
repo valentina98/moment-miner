@@ -105,7 +105,7 @@ folder scan ─► SQLite manifest (size/mtime/partial-hash → incremental, res
   changing any of them re-indexes it without --reindex; scoped to the folder
   given, and a deleted video's rows are dropped unless the whole folder is gone)
   ├─ ffprobe metadata
-  ├─ ASR: faster-whisper → word-timestamped transcript
+  ├─ ASR: faster-whisper → transcript with a time per phrase
   ├─ TIER 1: embeddings per 8s overlapping window ─► LanceDB (vector + FTS)
   ├─ TIER 1.5: mm locate re-scores one shortlisted video frame by frame and
   │    picks the region to cut — same embedding, no re-index, resolution
