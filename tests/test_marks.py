@@ -131,7 +131,8 @@ def test_claude_backend_asks_with_the_images_the_text_and_the_token_limit():
 
     def create(**kwargs):
         calls.append(kwargs)
-        return types.SimpleNamespace(content=[types.SimpleNamespace(type="text", text="1, 2")])
+        return types.SimpleNamespace(content=[types.SimpleNamespace(type="text", text="1, 2")],
+                                     usage=types.SimpleNamespace(input_tokens=1, output_tokens=1))
 
     backend = ClaudeCaptionBackend("claude-haiku-4-5",
                                    client=types.SimpleNamespace(messages=types.SimpleNamespace(create=create)))
@@ -177,6 +178,7 @@ def test_a_still_that_does_not_decode_leaves_the_video_unmarked(tmp_path, synthe
 def test_a_reply_cut_off_at_the_token_limit_is_refused():
     def create(**kwargs):
         return types.SimpleNamespace(stop_reason="max_tokens",
+                                     usage=types.SimpleNamespace(input_tokens=1, output_tokens=1),
                                      content=[types.SimpleNamespace(type="text", text="1, 2, 3, 1")])
 
     backend = ClaudeCaptionBackend("claude-haiku-4-5",

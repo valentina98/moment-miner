@@ -293,8 +293,8 @@ def _frame_size(ctx, param, value):
               help="Permit spending money on ANTHROPIC_API_KEY. "
                    "Refused without --paid-budget-usd.")
 @click.option("--paid-budget-usd", type=float, default=None,
-              help="The cap you accept for this pass, in USD. Required by "
-                   "--allow-paid; a gate before the first request, not a meter.")
+              help="Stop sending requests once this run has spent this much, in "
+                   "USD; the last one can pass it. Required by --allow-paid.")
 @click.option("--backend", default="siglip", show_default=True,
               help="Which index to caption. The embedding model is not loaded.")
 @click.option("--caption-set", default="default", show_default=True, callback=_set_name,
@@ -350,9 +350,11 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             force=force, only_marked=only_marked, log=click.echo,
         )
     except RuntimeError as e:
-        # No usable key, an unwritable cache, or no index yet.
+        # No usable key, an unknown price, a spent budget, an unwritable cache,
+        # or no index yet.
         raise click.ClickException(str(e)) from e
     click.echo(f"done: {result}")
+    click.echo(f"spent: ${caption_backend.spent_usd:.4f}")
     if caption_set != "default":
         click.echo(f"set {caption_set!r} is kept in the cache only; search reads 'default'")
 
@@ -365,7 +367,8 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
               help="Permit spending money on ANTHROPIC_API_KEY. "
                    "Refused without --paid-budget-usd.")
 @click.option("--paid-budget-usd", type=float, default=None,
-              help="The cap you accept for this pass, in USD. Required by --allow-paid.")
+              help="Stop sending requests once this run has spent this much, in "
+                   "USD; the last one can pass it. Required by --allow-paid.")
 @click.option("--backend", default="siglip", show_default=True,
               help="Which index to mark. The embedding model is not loaded.")
 @click.option("--force", is_flag=True,
@@ -397,6 +400,7 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force):
     except RuntimeError as e:
         raise click.ClickException(str(e)) from e
     click.echo(f"done: {result}")
+    click.echo(f"spent: ${mark_backend.spent_usd:.4f}")
 
 
 @main.command("caption-compare")
