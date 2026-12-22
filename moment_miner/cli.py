@@ -635,7 +635,7 @@ def _end_run(taken: list[str] = (), failed: list[str] = ()) -> None:
 
 def _new_file(folder: Path, name: str) -> Path:
     """`folder/name`, refused before anything is written if the name is taken."""
-    path = guard.output_folder(folder) / name
+    path = guard.writable(guard.output_folder(folder) / name)
     if path.exists():
         raise click.ClickException(f"not written, the name was taken: {on_host(path)}")
     return path
