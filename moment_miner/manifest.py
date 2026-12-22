@@ -191,12 +191,12 @@ class Manifest:
         `settings` is what the caller is about to index with; a done video
         whose recorded row for that model differs or is missing comes back
         too, so a geometry change re-indexes without `--reindex`, and going
-        back to an earlier model embeds nothing again. Omit it and only new, changed and
-        failed videos come back, which is what a caller that is not about to
-        index wants. A failed video comes back on every run, so retrying it
-        never needs `--reindex`, which would redo the whole folder. `folder`
-        limits the answer to videos under it, so indexing one folder never
-        touches another.
+        back to an earlier model embeds nothing again. Omit it and only new,
+        changed and failed videos come back, which is what a caller that is
+        not about to index wants. A failed video comes back on every run, so
+        retrying it never needs `--reindex`, which would redo the whole
+        folder. `folder` limits the answer to videos under it, so indexing
+        one folder never touches another.
         """
         prefix = None if folder is None else _prefix(folder)
         if settings is None:
