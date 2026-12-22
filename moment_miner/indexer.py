@@ -244,13 +244,14 @@ def index_pending(
     return counts
 
 
-def _write_caption(manifest: Manifest, store: SegmentStore, row: dict, axes: dict):
-    """Put a caption into its segment's row, if the row does not hold it yet."""
+def _take_caption(manifest: Manifest, row: dict, axes: dict) -> bool:
+    """Put a caption into its segment's row; False if the row holds it already."""
     caption, own = search_fields(axes)
     text = f"{manifest.transcript_between(row['video_id'], row['t0'], row['t1'])} {caption}".strip()
-    if text != row["text"] or any(row[a] != v for a, v in own.items()):
-        store.set_text(row["id"], text, own)
-        row.update(own, text=text)
+    if text == row["text"] and all(row[a] == v for a, v in own.items()):
+        return False
+    row.update(own, text=text)
+    return True
 
 
 def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log) -> dict:
@@ -356,9 +357,6 @@ def caption_indexed(
                     counts["captioned"] += 1
                 else:
                     counts["reused"] += 1
-                if not feeds_search:
-                    continue
-                _write_caption(manifest, store, r, axes)
             cut_short = False
             counts["videos"] += 1
         except MissingCaptionCredentials as e:
@@ -376,17 +374,18 @@ def caption_indexed(
             # the rest. That run votes over all of it.
             if not cut_short:
                 cache.vote(rows[0]["video_id"])
-            # The vote can change rows already written, so the store is
-            # refreshed from the cache rather than from the per-segment pass.
+            # From the cache, because the vote changes what was bought.
             if feeds_search:
-                axis_rows = []
+                axis_rows, changed = [], []
                 for r in rows:
                     voted = cache.get(r["id"])
                     if voted is None:
                         continue
-                    _write_caption(manifest, store, r, voted)
+                    if _take_caption(manifest, r, voted):
+                        changed.append(r)
                     axis_rows.append({"id": r["id"], "path": path,
                                       "t0": r["t0"], "t1": r["t1"], **voted})
+                store.set_texts(changed)
                 if axis_store is not None:
                     axis_store.delete_path(path)
                     axis_store.add(axis_rows)
