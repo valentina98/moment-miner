@@ -1,10 +1,12 @@
 import csv
+import os
 
 import pytest
 from click.testing import CliRunner
 
 from moment_miner.cli import main
 from moment_miner.compare import agreement, balanced_order, build, tokens
+from moment_miner.manifest import Manifest
 
 
 def rows(n, text, video="v"):
@@ -181,3 +183,44 @@ def test_caption_export_writes_the_set_as_csv(tmp_path):
     assert [r["id"] for r in rows_] == ["v:0.0", "v:4.0", "v:8.0"]
     status = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "status"])
     assert "captions: 3 in set 'm1'" in status.output
+
+
+def _refused(data, *args):
+    """The one line of a command that could not write its output."""
+    result = CliRunner().invoke(main, ["--data-dir", str(data), *args])
+    assert isinstance(result.exception, SystemExit) and result.exit_code == 1, result.exception
+    [line] = result.output.splitlines()
+    return line
+
+
+@pytest.mark.parametrize("command", ["caption-export", "caption-compare"])
+def test_a_default_folder_that_cannot_be_made_is_one_error_line(tmp_path, command):
+    """A file named `cuts` refuses the folder to root too."""
+    data = tmp_path / "data"
+    cache(data, "m1", 3, lambda i: f"caption {i}")
+    (data / "cuts").write_text("")
+    line = _refused(data, command, "m1")
+    assert line.startswith(f"Error: cannot write to {data / 'cuts' / command}_") and "-o" in line
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+@pytest.mark.parametrize("command", ["caption-export", "caption-compare"])
+def test_a_read_only_data_folder_needs_a_writable_output_folder(tmp_path, command):
+    data, locked, out = tmp_path / "data", tmp_path / "locked", tmp_path / "out"
+    cache(data, "m1", 3, lambda i: f"caption {i}")
+    locked.mkdir()
+    for folder in (data, locked):
+        folder.chmod(0o555)
+    try:
+        line = _refused(data, command, "m1")
+        assert line.startswith(f"Error: cannot write to {data / 'cuts' / command}_") and "-o" in line
+        data.chmod(0o755)
+        Manifest(data / "manifest.db")
+        data.chmod(0o555)
+        line = _refused(data, command, "m1", "-o", str(locked))
+        assert line.startswith(f"Error: cannot write to {locked}: ") and "-o" in line
+        result = CliRunner().invoke(main, ["--data-dir", str(data), command, "m1", "-o", str(out)])
+        assert result.exit_code == 0 and list(out.iterdir()), result.output
+    finally:
+        for folder in (data, locked):
+            folder.chmod(0o755)

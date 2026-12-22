@@ -5,6 +5,8 @@ footage folders included, and never lets an existing video be replaced. The
 CLI arms it for each command; library code called directly, as the tests do,
 runs unguarded.
 """
+import errno
+import os
 from pathlib import Path
 
 import click
@@ -49,3 +51,20 @@ def writable(path) -> Path:
             f"refusing to write {on_host(p)}: it is outside the data folder {on_host(_data)} "
             "and every output folder named to this command.")
     return path
+
+
+def output_folder(folder) -> Path:
+    """`folder`, made if it is missing, once it takes a new file; WriteRefused if not."""
+    from .hostpaths import on_host
+
+    folder = writable(folder)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        # mkdir accepts an existing folder that refuses new files. Asked, not
+        # tried: a file made and removed would change the folder's time.
+        if not os.access(folder, os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+    except OSError as e:
+        raise WriteRefused(f"cannot write to {on_host(folder)}: {e.strerror}; "
+                           "name a folder that can be written with -o") from e
+    return folder

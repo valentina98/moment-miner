@@ -96,6 +96,25 @@ def test_a_second_run_into_the_same_folder_replaces_nothing(tmp_path, synthetic_
         assert _tree(out / name) == written, name
 
 
+@requires_ffmpeg
+def test_search_and_cut_end_in_one_error_line_when_the_default_folder_cannot_be_made(
+        tmp_path, synthetic_video):
+    """A file named `cuts` refuses the folder to root too."""
+    for args in (["index", str(synthetic_video.parent), "--backend", "mock", "--no-asr",
+                  "--no-estimate"],
+                 ["search", "test pattern", "--backend", "mock", "-k", "1",
+                  "-o", str(tmp_path / "out")]):
+        assert _mm(tmp_path, *args).exit_code == 0
+    cuts = tmp_path / "data" / "cuts"
+    cuts.write_text("")
+    for args in (["search", "test pattern", "--backend", "mock", "-k", "1"],
+                 ["cut", str(tmp_path / "out" / "test_video-test-pattern.llc")]):
+        result = _mm(tmp_path, *args)
+        assert isinstance(result.exception, SystemExit) and result.exit_code == 1, result.exception
+        [line] = [l for l in result.output.splitlines() if "error" in l.lower()]
+        assert line.startswith(f"Error: cannot write to {cuts}/") and "-o" in line
+
+
 def test_an_existing_video_is_never_replaced(tmp_path, armed):
     (tmp_path / "data" / "cuts").mkdir(parents=True)
     (tmp_path / "data" / "cuts" / "a.MP4").write_bytes(b"x")

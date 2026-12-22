@@ -10,7 +10,7 @@ import json5
 
 from . import ffbin
 from .ffbin import ffmpeg_exe
-from .guard import WriteRefused, writable
+from .guard import WriteRefused, output_folder, writable
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
 from .probe import keyframe_before, probe
@@ -276,8 +276,7 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path,
     to the video — open the files in place, do not move them. Inside a
     container it is computed between the host paths, see `on_host`.
     """
-    target_dir = writable(out_dir)
-    target_dir.mkdir(parents=True, exist_ok=True)
+    target_dir = output_folder(out_dir)
     # A hit is the search's guess, so its name says so: "kong vault? #2".
     by_video: dict[str, list[tuple[int, dict]]] = defaultdict(list)
     for rank, h in enumerate(hits, 1):
@@ -343,8 +342,7 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
         raise click.ClickException(
             f"{on_host(project)}: its video {on_host(video)} is not there")
     duration = probe(video)["duration"]
-    target = writable(out_dir)
-    target.mkdir(parents=True, exist_ok=True)
+    target = output_folder(out_dir)
     written, taken, failed = [], [], []
     for start, end, name in segments:
         end = duration if end is None else min(float(end), duration)

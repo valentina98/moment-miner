@@ -428,11 +428,11 @@ def caption_compare(data_dir, caption_sets, output, frames_dir, blind, seed):
     for name, rows in sets.items():
         if not rows:
             raise click.ClickException(f"no captions in set {name!r}; `mm status` lists the sets")
-    manifest = Manifest(data_dir / "manifest.db")
-    videos = {vid: manifest.video(vid) for vid in {r["video_id"] for rows in sets.values() for r in rows}}
     folder = Path(output) if output else _cut_dir(data_dir, "caption-compare")
     page = _new_file(folder, "caption-comparison.html")
     key_path = _new_file(folder, "caption-comparison-key.csv") if blind else None
+    manifest = Manifest(data_dir / "manifest.db")
+    videos = {vid: manifest.video(vid) for vid in {r["video_id"] for rows in sets.values() for r in rows}}
     try:
         html, order_map = build(
             sets, videos={vid: row["path"] for vid, row in videos.items() if row},
@@ -631,10 +631,9 @@ def _end_run(taken: list[str] = (), failed: list[str] = ()) -> None:
 
 def _new_file(folder: Path, name: str) -> Path:
     """`folder/name`, refused before anything is written if the name is taken."""
-    path = guard.writable(Path(folder) / name)
+    path = guard.output_folder(folder) / name
     if path.exists():
         raise click.ClickException(f"not written, the name was taken: {on_host(path)}")
-    path.parent.mkdir(parents=True, exist_ok=True)
     return path
 
 
