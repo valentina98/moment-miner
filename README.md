@@ -57,7 +57,7 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 
 For the others, and to see every option, open a shell in the container with `make shell`. There the footage is in `/videos` and the command is `mm --data-dir /data`, for example `mm --data-dir /data search --help`.
 
-A paid command needs `ANTHROPIC_API_KEY`, `--allow-paid` and a limit, `--paid-budget-usd`. For `make`, keys go into `.env`; copy `.env.example`.
+A paid command needs `ANTHROPIC_API_KEY`, `--allow-paid` and a limit, `--paid-budget-usd`. It says what it will buy and waits for a yes; `--yes` skips the question. For `make`, keys go into `.env`; copy `.env.example`.
 
 `make serve` answers on port 7700: `curl "localhost:7700/search?q=kong+vault&k=5"`. It asks for no password and listens to the whole network, so run it only where you trust everyone.
 

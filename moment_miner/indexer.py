@@ -377,15 +377,15 @@ def caption_indexed(
     # Only a pass that will buy needs credentials and a cache it can write: one
     # that finds every caption in the cache fills the index from it.
     marks = MarkStore(data_dir) if only_marked else None
-    replaced = 0 if force else sum(cache.holds_other_window(r) for rows in by_path.values() for r in rows)
+    wanted = [r for rows in by_path.values() for r in rows
+              if not (marks is not None and marks.get(r) is False)]
+    replaced = 0 if force else sum(cache.holds_other_window(r) for r in wanted)
     if replaced:
         raise RuntimeError(
             f"set {caption_set!r} holds captions of another --window for {replaced} of these "
             "segments, and the new ones would replace them. --force replaces them; "
             "--caption-set NAME keeps the new ones apart, in a set that search does not read.")
-    to_buy = [r for rows in by_path.values() for r in rows
-              if (force or cache.get(r) is None)
-              and not (marks is not None and marks.get(r) is False)]
+    to_buy = [r for r in wanted if force or cache.get(r) is None]
     if to_buy:
         caption_backend.preflight()
         cache.check_writable()

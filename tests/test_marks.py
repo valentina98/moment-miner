@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from .conftest import requires_ffmpeg
-from moment_miner.captions import ClaudeCaptionBackend, MockCaptionBackend
+from moment_miner.captions import CaptionCache, ClaudeCaptionBackend, MockCaptionBackend
 from moment_miner.marks import (COLS, THINKING_ROOM, TILE_H, TILE_W, MarkStore, grids, important,
                                 kept_numbers, sections)
 
@@ -128,6 +128,9 @@ def test_marks_hold_for_another_window_without_another_request(tmp_path, synthet
     index_pending(manifest, store, MockBackend(), use_asr=False, win=2.0, stride=2.0,
                   log=lambda *a: None)
 
+    # A caption of the first window in a place this pass leaves alone is no reason to stop.
+    vid = store.segments()[0]["video_id"]
+    CaptionCache(tmp_path / "data").put(f"{vid}:0.0", 0.0, 8.0, {"action": "old"}, "mock")
     counts = caption_indexed(manifest, store, MockCaptionBackend(), synthetic_video.parent,
                              data_dir=tmp_path / "data", only_marked=True, log=lambda *a: None)
     assert (counts["captioned"], counts["not_important"]) == (1, 4)
