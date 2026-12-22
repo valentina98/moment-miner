@@ -110,6 +110,7 @@ def test_a_profile_file_can_be_named_by_path(tmp_path):
     ("indx:\n  stride: 4\n", "'indx' is not a command"),
     ("index: 4\n", "one section per command"),
     ("index: [\n", "not valid YAML"),
+    ("mark:\n  keep: [the couple, speeches]\n", "keep takes one value, not a list"),
 ])
 def test_a_wrong_profile_fails_naming_the_fix(tmp_path, text, message):
     _own(tmp_path / "data", "bad", text)
