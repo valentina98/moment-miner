@@ -15,7 +15,7 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 ## Indexing
 
-**Only what changed is indexed.** A video is indexed again when its file changes, when it failed the last time, or when the segment length, the overlap or the model differ from its last run. `--reindex` does it regardless. A run that is stopped goes on where it was.
+**Only what changed is indexed.** A video is indexed again when its file changes, when it failed the last time, or when the segment length, the overlap or the model differ from its last run. `--reindex` does it regardless, for example to add speech recognition to videos indexed with `--no-asr`. A run that is stopped goes on where it was.
 
 **Only the folder you name is touched.** A video of that folder that is gone leaves the index. When every video of it is gone, nothing is removed, because an unplugged drive looks the same; `mm prune` removes them after asking.
 
