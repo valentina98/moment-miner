@@ -911,8 +911,9 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
     except (RuntimeError, OSError) as e:
         # No key, no leave to spend, a spent budget or a request that failed.
         raise click.ClickException(str(e)) from e
-    if r.spent_usd is not None:
-        click.echo(f"\nspent: ${r.spent_usd:.4f}")
+    finally:
+        if r.spent_usd:
+            click.echo(f"\nspent: ${r.spent_usd:.4f}")
 
 
 def _score_video(path: str, query_vec, backend, fps: float):
@@ -1072,6 +1073,12 @@ def _profile_section(command: str, keys: dict) -> dict:
     if unknown:
         raise ValueError(f"profile section {command!r} has no option {', '.join(unknown)}; "
                          f"its options are {', '.join(sorted(names))}")
+    lists = sorted(k for k, v in keys.items() if isinstance(v, (list, dict)) and not
+                   next(p for p in cmd.params if p.name == names[k]).multiple)
+    if lists:
+        # click would turn the list into its Python text.
+        raise ValueError(f"profile section {command!r}: {', '.join(lists)} takes one value, "
+                         "not a list")
     return {names[k]: v for k, v in keys.items()}
 
 

@@ -102,10 +102,34 @@ def test_a_local_ranker_asks_for_no_budget_and_reports_no_cost(tmp_path, jev):
     assert "a vault" in result.output and "spent" not in result.output
 
 
-def test_a_request_the_api_refuses_ends_in_one_line(tmp_path, jev, monkeypatch):
-    def refuse(req, timeout):
-        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+def test_a_request_that_fails_ends_in_one_line_with_the_amount_spent(tmp_path, jev, monkeypatch):
+    answer = urllib.request.urlopen
 
-    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    def refuse_the_third(req, timeout):
+        if len(jev) == 2:
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, None)
+        return answer(req, timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse_the_third)
     result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1")
-    assert result.exit_code == 1 and "Error: HTTP Error 401: Unauthorized" in result.output
+    assert result.exit_code == 1
+    assert result.output.endswith("spent: $0.0840\nError: HTTP Error 429: Too Many Requests\n")
+
+
+@pytest.mark.parametrize("usage", ["", ', "usage": null', ', "usage": {"input_tokens": null}'])
+def test_a_reply_without_a_token_count_still_counts(jev, monkeypatch, usage):
+    sent = []
+
+    def answer(req, timeout):
+        sent.append(len(req.data))
+        return io.BytesIO(('{"answers": {"q0": {"noul": 0.8}}' + usage + "}").encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", answer)
+    r = get_ranker("jev", allow_paid=True, paid_budget_usd=1)
+    assert r.score("a vault", ["vault over wall"]) == [0.8]
+    assert r.spent_usd == round(sent[0] * 0.042 / 1e6, 10) > 0
+
+
+def test_a_line_end_after_the_key_is_not_sent(monkeypatch):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "secret\n")
+    assert get_ranker("jev")._key == "secret"

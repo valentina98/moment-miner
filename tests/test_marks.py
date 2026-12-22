@@ -96,8 +96,10 @@ def test_marks_decide_which_segments_caption_only_marked_buys(tmp_path, syntheti
     assert marks.kept(store.segments()[0]["video_id"]) == [(8, 10)]
 
     # A video marked before is not asked again unless forced.
+    lines = []
     assert mark_indexed(manifest, store, backend, synthetic_video.parent,
-                        data_dir=tmp_path / "data", log=lambda *a: None)["reused"] == 1
+                        data_dir=tmp_path / "data", log=lines.append)["reused"] == 1
+    assert lines[0].endswith("already marked, --force asks again")
     mark_indexed(manifest, store, backend, synthetic_video.parent,
                  data_dir=tmp_path / "data", force=True, log=lambda *a: None)
     assert len(backend.asked) == 2

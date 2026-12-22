@@ -21,8 +21,8 @@ class Ranker(ABC):
     """Scores one query against many texts. Higher is a better match."""
 
     name: str
-    # What the requests cost so far; None for a ranker that sends none.
-    spent_usd: float | None = None
+    # What the requests cost so far.
+    spent_usd: float = 0.0
 
     def preflight(self) -> None:
         """Raises RuntimeError when the next request may not be sent."""
@@ -123,10 +123,9 @@ class JevRanker(Ranker):
 
     def __init__(self, api_key: str | None = None, allow_paid: bool = False,
                  paid_budget_usd: float | None = None):
-        self._key = api_key or os.environ.get("TYPESAFE_API_KEY")
+        self._key = (api_key or os.environ.get("TYPESAFE_API_KEY", "")).strip()
         self._allow_paid = allow_paid
         self._paid_budget_usd = paid_budget_usd
-        self.spent_usd = 0.0
 
     def preflight(self) -> None:
         if not self._key:
@@ -140,7 +139,8 @@ class JevRanker(Ranker):
         if self.spent_usd >= self._paid_budget_usd:
             raise RuntimeError(
                 f"--paid-budget-usd {self._paid_budget_usd:g} is reached: this run spent "
-                f"${self.spent_usd:.4f}. The hits printed so far are complete.")
+                f"${self.spent_usd:.4f}. The last prompt above has no hits, because not all "
+                "of its requests were sent; the ones before it are complete.")
 
     def score(self, query: str, texts: list[str]) -> list[float]:
         return self.score_many([query], texts)[query]
@@ -168,7 +168,10 @@ class JevRanker(Ranker):
                      "Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=60) as r:
             reply = json.load(r)
-        cost = reply["usage"]["input_tokens"] * self.PRICE / 1e6
+        tokens = (reply.get("usage") or {}).get("input_tokens")
+        if tokens is None:
+            tokens = len(body)  # the API may leave it out; a token is a byte or more
+        cost = tokens * self.PRICE / 1e6
         # Rounded as in ClaudeCaptionBackend: float sums fall short.
         self.spent_usd = round(self.spent_usd + cost, 10)
         return reply.get("answers", {})

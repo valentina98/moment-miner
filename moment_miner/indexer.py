@@ -441,7 +441,7 @@ def mark_indexed(
     counts = {"videos": 0, "reused": 0, "segments": 0, "important": 0, "errors": 0}
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
         if not force and all(marks.get(r) is not None for r in rows):
-            log(f"[{i}/{len(by_path)}] {on_host(path)}: already marked")
+            log(f"[{i}/{len(by_path)}] {on_host(path)}: already marked, --force asks again")
             counts["reused"] += 1
             continue
         dur = max(r["t1"] for r in rows)
