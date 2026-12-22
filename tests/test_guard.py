@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import os
 import re
@@ -70,6 +71,29 @@ def test_a_text_file_that_cannot_be_finished_leaves_the_old_one(tmp_path, small_
         guard.write_text(path, "x" * 1000)
     assert path.read_text() == "old"
     assert [p.name for p in tmp_path.iterdir()] == ["calibration.json"]
+
+
+def test_a_text_file_may_have_the_longest_name_a_folder_takes(tmp_path):
+    name = "a" * 251 + ".llc"
+    guard.write_text(tmp_path / name, "{}")
+    assert [p.name for p in tmp_path.iterdir()] == [name]
+    assert (tmp_path / name).stat().st_mode & 0o777 == 0o666 & ~_umask()
+
+
+def test_a_folder_that_refuses_every_change_ends_in_one_line(tmp_path, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+
+    monkeypatch.setattr(guard.Path, "open", refuse)
+    monkeypatch.setattr(guard.Path, "unlink", refuse)
+    with pytest.raises(guard.WriteRefused, match="Read-only file system"):
+        guard.write_text(tmp_path / "labels.csv", "query,video,start,end\n")
+
+
+def _umask():
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
 
 
 def test_an_export_that_cannot_be_finished_leaves_no_file(tmp_path, request):

@@ -9,7 +9,9 @@ import csv
 import errno
 import io
 import os
+import secrets
 import sqlite3
+from contextlib import suppress
 from pathlib import Path
 
 import click
@@ -80,14 +82,19 @@ def write_text(path, text: str) -> None:
     from .manifest import PARTIAL
 
     path = writable(path)
-    part = path.with_name(PARTIAL + path.name)
+    # A name of its own, so two runs never share one and a long name still fits;
+    # "x" refuses a link that is there already.
+    part = path.with_name(PARTIAL + secrets.token_hex(4))
     try:
-        part.write_text(text, newline="")
+        with part.open("x", newline="") as f:
+            f.write(text)
         os.replace(part, path)
     except OSError as e:
         raise WriteRefused(f"cannot write {on_host(path)}: {e.strerror}") from e
     finally:
-        part.unlink(missing_ok=True)
+        # Gone after a rename; in a folder that cannot be written this fails too.
+        with suppress(OSError):
+            part.unlink()
 
 
 def write_csv(path, columns: list[str], rows: list[dict]) -> None:
