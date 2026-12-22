@@ -7,6 +7,7 @@ runs unguarded.
 """
 import errno
 import os
+import sqlite3
 from pathlib import Path
 
 import click
@@ -68,3 +69,16 @@ def output_folder(folder) -> Path:
         raise WriteRefused(f"cannot write to {on_host(folder)}: {e.strerror}; "
                            "name a folder that can be written with -o") from e
     return folder
+
+
+def check_database(conn: sqlite3.Connection) -> None:
+    """Raises sqlite3.Error when a row could not be stored through `conn`.
+
+    Creating a table that exists writes nothing, so a read-only file opens
+    without complaint. This writes the file's header back unchanged: it has to
+    touch a page, because SQLite makes its journal only then, and that is what
+    a read-only folder refuses.
+    """
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    with conn:
+        conn.execute(f"PRAGMA user_version = {version}")

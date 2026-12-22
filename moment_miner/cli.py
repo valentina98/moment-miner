@@ -4,6 +4,7 @@ import json as jsonlib
 import math
 import re
 import signal
+import sqlite3
 import time
 from importlib.resources import files as pkg_files
 from pathlib import Path
@@ -581,7 +582,14 @@ def cut(data_dir, projects, output, smart, re_encode, size, codec, crf, fps, no_
         raise click.UsageError("--size, --codec, --crf, --fps and --no-audio need --re-encode")
     if output:
         guard.output(output)
-    manifest = Manifest(data_dir / "manifest.db")
+    try:
+        manifest = Manifest(data_dir / "manifest.db")
+        guard.check_database(manifest.conn)
+    except (OSError, sqlite3.Error) as e:
+        raise click.ClickException(
+            f"nothing was cut: the data folder {on_host(data_dir)} cannot be written ({e}). "
+            "Each clip is noted there, so that `mm index` does not take it for footage; "
+            "name another data folder with `mm --data-dir`") from e
     taken, failed = [], []
     for project in projects:
         out_dir = output or _cut_dir(data_dir, Path(project).stem)

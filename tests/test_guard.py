@@ -1,4 +1,5 @@
 import hashlib
+import os
 import re
 import sqlite3
 
@@ -8,6 +9,7 @@ from click.testing import CliRunner
 from moment_miner import guard
 from moment_miner.cli import main
 from moment_miner.export import clip_name
+from moment_miner.manifest import Manifest
 
 from .conftest import requires_ffmpeg
 
@@ -183,3 +185,29 @@ def test_an_index_never_picks_up_the_tools_own_clips(tmp_path, synthetic_video):
     assert len(list(src.rglob("*.mp4"))) == 2
     conn = sqlite3.connect(data / "manifest.db")
     assert [r[0] for r in conn.execute("SELECT path FROM videos")] == [str(synthetic_video)]
+
+
+@requires_ffmpeg
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+@pytest.mark.parametrize("has_manifest", [True, False])
+def test_nothing_is_cut_when_the_clips_cannot_be_noted(tmp_path, synthetic_video, has_manifest):
+    src, out, locked = synthetic_video.parent, tmp_path / "clips", tmp_path / "locked"
+    for args in (["index", str(src), "--backend", "mock", "--no-asr", "--no-estimate"],
+                 ["search", "test pattern", "--backend", "mock", "-k", "1",
+                  "-o", str(tmp_path / "projects")]):
+        assert _mm(tmp_path, *args).exit_code == 0
+    cut = ["cut", *map(str, (tmp_path / "projects").glob("*.llc")), "-o", str(out)]
+    locked.mkdir()
+    if has_manifest:
+        Manifest(locked / "manifest.db").conn.close()
+    locked.chmod(0o555)
+    try:
+        result = CliRunner().invoke(main, ["--data-dir", str(locked), *cut])
+    finally:
+        locked.chmod(0o755)
+    assert result.exit_code == 1
+    assert result.output.startswith(f"Error: nothing was cut: the data folder {locked} ")
+    assert "--data-dir" in result.output and not out.exists()
+
+    assert _mm(tmp_path, *cut).exit_code == 0
+    assert list(out.glob("01_*.mp4"))
