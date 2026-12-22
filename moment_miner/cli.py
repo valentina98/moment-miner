@@ -587,9 +587,8 @@ def cut(data_dir, projects, output, smart, re_encode, size, codec, crf, fps, no_
         guard.check_database(manifest.conn)
     except (OSError, sqlite3.Error) as e:
         raise click.ClickException(
-            f"nothing was cut: the data folder {on_host(data_dir)} cannot be written ({e}). "
-            "Each clip is noted there, so that `mm index` does not take it for footage; "
-            "name another data folder with `mm --data-dir`") from e
+            f"nothing was cut: the clips cannot be noted in {on_host(data_dir / 'manifest.db')} "
+            f"({e}), and a later `mm index` would take them for footage") from e
     taken, failed = [], []
     for project in projects:
         out_dir = output or _cut_dir(data_dir, Path(project).stem)
