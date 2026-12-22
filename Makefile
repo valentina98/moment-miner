@@ -62,7 +62,7 @@ GPUS     ?=
 # skip. ref and run start empty so the trap never kills a pid from the caller's
 # environment.
 CLAUDE_CREDS ?= $(HOME)/.claude/.credentials.json
-TOKEN_COPY = python3 -c 'import json, os, sys; p = sys.argv[1]; e = (json.load(open(p)) if os.path.exists(p) else {}).get("claudeAiOauth") or {}; t = e.get("accessToken"); json.dump({"claudeAiOauth": {"accessToken": t}} if isinstance(t, str) and t else {}, sys.stdout)' "$(CLAUDE_CREDS)"
+TOKEN_COPY = python3 -c 'import json, os, sys; p = sys.argv[1]; sys.excepthook = lambda t, v, tb: print(f"Error: cannot read the credentials file {p} ({v}). Run the command again in case Claude Code was rewriting it; if it stays so, sign in to Claude Code again", file=sys.stderr); e = (json.load(open(p)) if os.path.exists(p) else {}).get("claudeAiOauth") or {}; t = e.get("accessToken"); json.dump({"claudeAiOauth": {"accessToken": t}} if isinstance(t, str) and t else {}, sys.stdout)' "$(CLAUDE_CREDS)"
 TOKEN_FILE = ref= && run= && tok=$$(mktemp) && new=$$(mktemp) && trap 'kill $$ref $$run 2>/dev/null; [ -z "$$run" ] || wait $$run; rm -f "$$tok" "$$new"' EXIT && trap 'exit 129' HUP && trap 'exit 130' INT TERM && \
 	$(TOKEN_COPY) > "$$tok" && \
 	{ while sleep 5 && kill -0 $$$$ 2>/dev/null; do $(TOKEN_COPY) > "$$new" && { cmp -s "$$new" "$$tok" || cat "$$new" > "$$tok"; }; done </dev/null >/dev/null 2>&1 & ref=$$!; } &&

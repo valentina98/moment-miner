@@ -325,7 +325,14 @@ def resolve_credentials(env=None, config_dir=None, *, allow_paid: bool = False,
     base = Path(config_dir or env.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
     cred = base / ".credentials.json"
     if cred.exists():
-        token = _find_token(json.loads(cred.read_text()))
+        try:
+            token = _find_token(json.loads(cred.read_text()))
+        except (OSError, ValueError) as e:
+            what = "cannot be read" if isinstance(e, OSError) else "is not valid JSON"
+            raise MissingCaptionCredentials(
+                f"{cred} {what} ({e}). Run the command again in case "
+                "Claude Code was rewriting the file; if it stays so, sign in to "
+                "Claude Code again to have it written anew") from e
         if token:
             return {"auth_token": token}
     key = env.get("ANTHROPIC_API_KEY")
