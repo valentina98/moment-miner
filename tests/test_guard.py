@@ -39,6 +39,18 @@ def test_writes_go_to_the_data_folder_or_a_named_output(tmp_path, armed):
         guard.writable(tmp_path / "elsewhere" / "a.mp4")
 
 
+def test_a_link_does_not_lead_a_result_out_of_the_named_folder(tmp_path):
+    from moment_miner.captions import CaptionCache
+
+    CaptionCache(tmp_path / "data").put("v:0.0", 0.0, 8.0, {"action": "jumps"}, "mock")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "default.csv").symlink_to(tmp_path / "elsewhere.csv")
+    result = _mm(tmp_path, "caption-export", "default", "-o", str(out))
+    assert result.exit_code == 1 and "outside the data folder" in result.output
+    assert not (tmp_path / "elsewhere.csv").exists()
+
+
 @requires_ffmpeg
 def test_no_command_writes_inside_the_source_folder(tmp_path, synthetic_video):
     src = synthetic_video.parent

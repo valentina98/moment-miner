@@ -1109,7 +1109,9 @@ def test_an_abstention_never_wins_the_vote(tmp_path):
 
 
 @requires_ffmpeg
-def test_a_video_captioned_over_two_runs_is_voted_on_as_a_whole(tmp_path, synthetic_video):
+@pytest.mark.parametrize("fault", [MissingCaptionCredentials("the budget is reached"),
+                                   RuntimeError("the API is overloaded")])
+def test_a_video_captioned_over_two_runs_is_voted_on_as_a_whole(tmp_path, synthetic_video, fault):
     import subprocess
 
     from moment_miner.indexer import caption_indexed
@@ -1126,7 +1128,7 @@ def test_a_video_captioned_over_two_runs_is_voted_on_as_a_whole(tmp_path, synthe
 
         def caption(self, frames, span):
             if not self.lights:
-                raise MissingCaptionCredentials("the budget is reached")
+                raise fault
             return {**super().caption(frames, span), "light": self.lights.pop(0)}
 
     def run(*lights):
@@ -1134,7 +1136,7 @@ def test_a_video_captioned_over_two_runs_is_voted_on_as_a_whole(tmp_path, synthe
                         data_dir=tmp_path / "data", log=lambda *a: None)
         return [r["light"] for r in CaptionCache(tmp_path / "data").rows()]
 
-    with pytest.raises(MissingCaptionCredentials):
+    with contextlib.suppress(MissingCaptionCredentials):
         run("sunny", "overcast")
     assert [r["light"] for r in CaptionCache(tmp_path / "data").rows()] == ["sunny", "overcast"]
     assert run("overcast", "overcast") == ["overcast"] * 4
