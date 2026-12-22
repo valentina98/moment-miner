@@ -33,7 +33,7 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 ## What it may write
 
-Every file the tool writes passes one check, `moment_miner/guard.py`. It refuses to replace a video, and it refuses any path outside the data folder and the output folders you named. A clip, a project, a CSV file or a page is written as `.partial-<name>` and renamed when it is complete. A `.partial-` file left by a crash is never indexed and can be deleted.
+Every file the tool writes passes one check, `moment_miner/guard.py`. It refuses to replace a video, and it refuses any path outside the data folder and the output folders you named. A clip, a project, a CSV file or a page is written under a name that starts with `.partial-` and renamed when it is complete. A `.partial-` file left by a crash is never indexed and can be deleted.
 
 ## Models
 
