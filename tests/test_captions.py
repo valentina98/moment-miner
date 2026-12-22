@@ -168,16 +168,27 @@ def test_a_caption_is_kept_the_moment_it_is_bought(tmp_path):
     import sqlite3
     other = sqlite3.connect(str(tmp_path / "data" / "captions.db"))
     assert other.execute("SELECT action FROM captions").fetchall() == [("cached",)]
-    assert CaptionCache(tmp_path / "data").get("a:0.0")["action"] == "cached"
-    assert CaptionCache(tmp_path / "data").get("a:4.0") is None
+    assert CaptionCache(tmp_path / "data").get({"id": "a:0.0", "t1": 8.0})["action"] == "cached"
+    assert CaptionCache(tmp_path / "data").get({"id": "a:4.0", "t1": 12.0}) is None
+
+
+def test_a_caption_belongs_to_its_time_span(tmp_path):
+    cache = CaptionCache(tmp_path)
+    cache.put("a:0.0", 0.0, 8.0, parse_axes("long", GENERAL), "m")
+    short = {"id": "a:0.0", "t1": 4.0}
+    assert cache.get(short) is None and cache.holds_other_window(short)
+    # The same window, on a video whose length is read a little differently.
+    same = {"id": "a:0.0", "t1": 8.02}
+    assert cache.get(same)["action"] == "long" and not cache.holds_other_window(same)
+    assert not cache.holds_other_window({"id": "a:4.0", "t1": 8.0})
 
 
 def test_caption_sets_are_kept_apart(tmp_path):
     CaptionCache(tmp_path / "data").put("a:0.0", 0.0, 8.0, parse_axes("one", GENERAL), "m")
     trial = CaptionCache(tmp_path / "data", "trial")
-    assert trial.get("a:0.0") is None
+    assert trial.get({"id": "a:0.0", "t1": 8.0}) is None
     trial.put("a:0.0", 0.0, 8.0, parse_axes("two", GENERAL), "m")
-    assert CaptionCache(tmp_path / "data").get("a:0.0")["action"] == "one"
+    assert CaptionCache(tmp_path / "data").get({"id": "a:0.0", "t1": 8.0})["action"] == "one"
     assert trial.sets() == [("default", 1), ("trial", 1)]
 
 
@@ -436,7 +447,7 @@ def test_caption_pass_over_an_existing_index(tmp_path, synthetic_video):
     assert {h["id"] for h in _fts(store, "kong")} == set(before)
     vid = next(iter(before)).split(":")[0]
     cache = CaptionCache(tmp_path / "data")
-    assert all(cache.get(i)["action"] == "kong vault over a rail" for i in before)
+    assert all(cache.get(r)["action"] == "kong vault over a rail" for r in rows)
 
 
 @requires_ffmpeg
@@ -1000,7 +1011,7 @@ def test_a_caption_cut_off_at_the_limit_fails_its_video_and_stores_nothing(
     assert any("cut off at 8392 tokens" in s for s in said)
     assert len(client.messages.calls) == 1
     cache = CaptionCache(tmp_path / "data")
-    assert not any(cache.get(r["id"]) for r in store.segments())
+    assert not any(cache.get(r) for r in store.segments())
 
 
 def test_a_second_miss_is_stored_and_counted():
@@ -1022,7 +1033,7 @@ def test_things_is_searchable_and_kept_in_the_cache(tmp_path):
     assert joined(axes).endswith("overcast, stone tower, ladder")
     sc = CaptionCache(tmp_path)
     sc.put("v:0.0", 0.0, 8.0, axes, "m")
-    assert sc.get("v:0.0")["things"] == "stone tower, ladder"
+    assert sc.get({"id": "v:0.0", "t1": 8.0})["things"] == "stone tower, ladder"
 
 
 def test_shipped_prompts_ask_the_general_core_word_for_word_then_their_own_axes():
@@ -1093,9 +1104,9 @@ def test_clip_level_axes_are_voted_over_the_clip(tmp_path):
                {"action": f"move {i}", "who": "one person",
                 "scene": scene, "light": light, "things": "bench"}, "mock")
     sc.vote("vid")
-    assert [sc.get(f"vid:{i}.0")["light"] for i in range(3)] == ["sunny"] * 3
+    assert [sc.get({"id": f"vid:{i}.0", "t1": i + 8.0})["light"] for i in range(3)] == ["sunny"] * 3
     # The window-level axes are untouched.
-    assert [sc.get(f"vid:{i}.0")["action"] for i in range(3)] == [
+    assert [sc.get({"id": f"vid:{i}.0", "t1": i + 8.0})["action"] for i in range(3)] == [
         "move 0", "move 1", "move 2"]
 
 
@@ -1106,7 +1117,7 @@ def test_an_abstention_never_wins_the_vote(tmp_path):
                {"action": "x", "who": "nobody", "scene": "s", "light": light,
                 "things": "t"}, "mock")
     sc.vote("v")
-    assert sc.get("v:0.0")["light"] == "night"
+    assert sc.get({"id": "v:0.0", "t1": 8.0})["light"] == "night"
 
 
 @requires_ffmpeg

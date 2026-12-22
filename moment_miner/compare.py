@@ -21,6 +21,8 @@ from importlib.resources import files as pkg_files
 from itertools import combinations, permutations
 from pathlib import Path
 
+from .captions import SAME_END_S
+
 # Words that carry no retrieval signal, so their presence or absence says
 # nothing about whether two captions agree.
 STOPWORDS = frozenset("""
@@ -113,7 +115,8 @@ def build(
     from `frames_dir`. Returns (html, order_map)."""
     names = list(sets)
     by_id = [{r["id"]: r for r in rows} for rows in sets.values()]
-    ids = [i for i in by_id[0] if all(i in s for s in by_id)]
+    ids = [i for i, r in by_id[0].items()
+           if all(i in s and abs(s[i]["t1"] - r["t1"]) < SAME_END_S for s in by_id)]
     if not ids:
         raise ValueError(f"no segment is captioned in every set ({', '.join(names)})")
 

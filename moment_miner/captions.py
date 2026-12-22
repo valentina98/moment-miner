@@ -520,6 +520,10 @@ CREATE TABLE IF NOT EXISTS captions (
 );
 CREATE INDEX IF NOT EXISTS idx_captions_video ON captions(caption_set, video_id);
 """
+# How far a segment's end may move and its caption still be its own: another
+# version of ffprobe can read a video's length a little differently, and the last
+# segment ends with the video.
+SAME_END_S = 0.25
 
 
 class CaptionCache:
@@ -555,11 +559,20 @@ class CaptionCache:
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
 
-    def get(self, seg_id: str) -> dict[str, str] | None:
+    def get(self, segment: dict) -> dict[str, str] | None:
+        """The caption made for this segment's time span, by its `id` and `t1`."""
         row = self.conn.execute(
-            f"SELECT {_AXIS_LIST} FROM captions WHERE caption_set = ? AND id = ?",
-            (self.caption_set, seg_id)).fetchone()
+            f"SELECT {_AXIS_LIST} FROM captions WHERE caption_set = ? AND id = ? "
+            "AND abs(t1 - ?) < ?",
+            (self.caption_set, segment["id"], segment["t1"], SAME_END_S)).fetchone()
         return dict(row) if row else None
+
+    def holds_other_window(self, segment: dict) -> bool:
+        """Whether this segment's place holds a caption of another time span,
+        which `put` would replace."""
+        return self.get(segment) is None and self.conn.execute(
+            "SELECT 1 FROM captions WHERE caption_set = ? AND id = ?",
+            (self.caption_set, segment["id"])).fetchone() is not None
 
     def put(self, seg_id: str, t0: float, t1: float, axes: dict[str, str],
             model: str) -> None:
