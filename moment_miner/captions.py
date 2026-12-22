@@ -223,7 +223,7 @@ def load_prompt(name_or_path: str = DEFAULT_PROMPT) -> str:
     except KeyError as e:
         bad = f"the placeholder {{{' '.join(str(e.args[0]).split())}}}"
     except (IndexError, AttributeError, TypeError, ValueError) as e:
-        bad = f"braces that are not a placeholder ({e})"
+        bad = f"braces that are not a placeholder ({' '.join(str(e).split())})"
     else:
         return text
     raise ValueError(f"caption prompt {name_or_path!r} holds {bad}; only {{n}} and {{span}} "

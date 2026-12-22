@@ -783,6 +783,7 @@ def test_prompt_comments_are_not_sent_to_the_model():
     ("A lone } here.", "braces that are not a placeholder"),
     ("Answer as {n[0]}.", "braces that are not a placeholder"),
     ('Answer as {\n  "action": "..."\n}.', '{"action"}'),
+    ("Answer as {n.a\nb}.", "braces that are not a placeholder"),
 ])
 def test_a_prompt_with_a_placeholder_it_cannot_fill_is_refused_when_loaded(tmp_path, line, named):
     prompt = tmp_path / "brace.txt"
