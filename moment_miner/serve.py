@@ -15,6 +15,7 @@ def make_server(
     store: SegmentStore,
     host: str = "127.0.0.1",
     port: int = 7700,
+    axes: tuple[str, ...] = (),
 ) -> ThreadingHTTPServer:
     lock = threading.Lock()
 
@@ -44,7 +45,7 @@ def make_server(
                     return
                 k = int(params.get("k", ["10"])[0])
                 with lock:
-                    hits = run_search(query, backend, store, k=k)
+                    hits = run_search(query, backend, store, k=k, axes=axes)
                 self._json(200, {
                     "query": query,
                     "results": [{f: h.get(f) for f in RESULT_FIELDS} for h in hits],
