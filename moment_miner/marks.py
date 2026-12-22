@@ -39,9 +39,9 @@ THINKING_ROOM = 8192
 TAIL_MIN_S = 0.25
 
 PROMPT = (
-    "{intro} from one {dur:.0f}-second parkour video, one still every second, numbered "
+    "{intro} from one {dur:.0f}-second {footage}video, one still every second, numbered "
     "across all images; still k shows the moment k - 0.5 seconds into the video. An "
-    "editor wants to cut this video down to the sections worth keeping: moves, tricks, "
+    "editor wants to cut this video down to the sections worth keeping: {keep}"
     "anything a viewer would want to see. Sections where nothing happens are not "
     "important, though a striking shot can still be worth keeping. List the numbers "
     "of the stills worth keeping. Answer with the numbers only, comma-separated."
@@ -171,7 +171,10 @@ def grids(stills: np.ndarray) -> list[np.ndarray]:
     return pages
 
 
-def ask(backend: CaptionBackend, stills: np.ndarray, dur: float) -> str:
+def ask(backend: CaptionBackend, stills: np.ndarray, dur: float,
+        footage: str = "", keep: str = "") -> str:
+    """`footage` names the kind of video ("parkour"), `keep` what to look for
+    in it ("moves, tricks"); without them the question fits any video."""
     pages = grids(stills)
     n = len(stills)
     intro = (f"These {len(pages)} images are grids of {n} stills, numbered in reading order "
@@ -182,5 +185,6 @@ def ask(backend: CaptionBackend, stills: np.ndarray, dur: float) -> str:
     # Room for every number and its comma, for a reply that keeps every
     # still, plus THINKING_ROOM; a reply cut off at the limit is refused by
     # the backend.
-    return backend.ask(pages, PROMPT.format(intro=intro, dur=dur),
-                       max_tokens=256 + 4 * n + THINKING_ROOM)
+    text = PROMPT.format(intro=intro, dur=dur, footage=f"{footage} " if footage else "",
+                         keep=f"{keep}, " if keep else "")
+    return backend.ask(pages, text, max_tokens=256 + 4 * n + THINKING_ROOM)
