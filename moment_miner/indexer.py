@@ -226,6 +226,7 @@ def index_pending(
             manifest.forget_settings(path, backend.name)
             store.delete_path(path)
             store.add(rows)
+            store.delete_copies(vid, path)
             manifest.mark_done(path, duration, settings, broken_at)
             counts["indexed"] += 1
             counts["segments"] += len(rows)

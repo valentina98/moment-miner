@@ -450,9 +450,10 @@ def _drop_videos(manifest, data_dir, paths):
 
 
 def _report_stale_elsewhere(manifest, settings, folder):
-    inside = {r["path"] for r in manifest.pending(settings, folder)}
+    # By id: a copy of a video in this run shares the segments it gets.
+    inside = {r["id"] for r in manifest.pending(settings, folder)}
     reasons = Counter(manifest.why_pending(r, settings)
-                      for r in manifest.pending(settings) if r["path"] not in inside)
+                      for r in manifest.pending(settings) if r["id"] not in inside)
     for reason, n in reasons.items():
         click.echo(f"left as is: {n} video(s) outside {on_host(folder)} need re-indexing "
                    f"({reason}); `mm index` on their folder updates them")
