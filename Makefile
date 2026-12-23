@@ -81,7 +81,7 @@ RUN = $(RUN_NO_KEYS) \
 	-e ANTHROPIC_API_KEY \
 	-e TYPESAFE_API_KEY
 
-.PHONY: image dev-image test calibrate index caption mark search cut annotate eval status prune probe serve shell
+.PHONY: image dev-image test calibrate index caption mark search cut annotate eval status models prune probe serve shell
 
 image:
 	docker build --target runtime -t $(IMAGE) .
@@ -132,6 +132,10 @@ eval: image
 
 status: image
 	$(RUN_NO_KEYS) $(IMAGE) status $(PROFILE_OPT) $(ARGS)
+
+# Gets the keys, to say whether each one is set.
+models: image
+	$(RUN) $(IMAGE) models $(ARGS)
 
 # Asks before removing (-i for the answer); ARGS=--yes removes without asking. VIDEOS
 # must be the folder the index was built from, or every video looks missing.

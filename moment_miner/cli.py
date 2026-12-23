@@ -991,6 +991,30 @@ def status(data_dir, show_errors):
 
 
 @main.command()
+def models():
+    """Show the model behind each step, what it needs, and whether it runs here.
+
+    Loads no model, downloads nothing and spends nothing.
+    """
+    from .calibrate import machine_key
+    from .models import MODELS, downloaded, memory_gb, missing
+
+    click.echo(f"this machine: {machine_key()}, {memory_gb():.1f} GB of memory")
+    for m in MODELS:
+        if m.key:
+            needs = f"hosted and paid: needs {m.key}"
+        else:
+            size = f"{m.download[2]:g} GB download"
+            needs = (f"local: needs {m.ram_gb} GB of memory and a {size}"
+                     + (", which is here" if downloaded(m) else ", made at the first use"))
+        lacks = missing(m)
+        click.echo(f"\n{m.step}: {m.purpose}\n"
+                   f"  {m.option}\n"
+                   f"  {needs}\n"
+                   f"  runs here: {'no, ' + '; '.join(lacks) if lacks else 'yes'}")
+
+
+@main.command()
 @click.argument("folder", required=False, type=UserPath(file_okay=False))
 @click.option("--yes", is_flag=True, help="Remove them without asking.")
 @click.pass_obj
