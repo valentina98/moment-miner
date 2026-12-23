@@ -1380,7 +1380,7 @@ def _profile_section(command: str, keys: dict) -> dict:
     for k, v in keys.items():
         for x in v if isinstance(v, list) else [v]:
             # YAML reads 2024_05 as the number 202405, so the text is lost here.
-            if names[k] in many and not isinstance(x, str):
+            if names[k] in many and v is not None and not isinstance(x, str):
                 raise ValueError(f"profile section {command!r}: {k} holds {x!r}, which is no "
                                  "text; put the value in quotes")
     # One value for a repeatable option: click would take a string's letters.

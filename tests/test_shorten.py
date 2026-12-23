@@ -330,6 +330,14 @@ def test_a_folder_in_a_profile_that_yaml_reads_as_a_number_is_refused(world):
 
 
 @requires_ffmpeg
+def test_a_repeatable_key_left_empty_in_a_profile_sets_nothing(world):
+    world.mark()
+    (world.data / "profiles").mkdir()
+    (world.data / "profiles" / "mine.yaml").write_text("shorten:\n  protect:\n  #  - archive/\n")
+    assert "1 listed" in world.shorten("--profile", "mine")
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("state, reason", [
     ("never marked", "`mm mark` it first"),
     ("judged in part", "cannot be read to its end"),
