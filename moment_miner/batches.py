@@ -222,7 +222,8 @@ class Batches:
                 self.again.append(self.once_more[r["id"]])
             elif text is not None and (filled or self.last_round):
                 self.backend.unfilled += not filled
-                self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes), r["model"])
+                self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes, self.cache.axes),
+                               r["model"])
                 self.bought.add(r["id"])
                 stored += 1
             else:

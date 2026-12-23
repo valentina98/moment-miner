@@ -1,0 +1,17 @@
+# Comma-separated, not JSON, and measured: with identical rules and examples,
+# asking for a JSON value made the model write a descriptive phrase — 9 of 131
+# actions began with "person"/"a"/"the" — while asking for a label gave 0 of 131.
+# The fields are parsed back out in captions.py; nothing downstream sees this line.
+# Lines starting with # are stripped before the prompt is sent.
+# {count} and {axes} are filled in from axes.yaml, {n} and {span} with the number
+# of stills and the segment's length; any other brace must be doubled ({{ or }})
+# or the prompt is refused.
+These {n} images are one {span:.0f}-second video segment, sampled across it in time order.
+
+Label it for a search index: what someone would type to find this clip again, not a description of the picture.
+
+Reply with one line and nothing else: the {count} parts below, comma-separated, in this order. Every part is filled.
+
+{axes}
+
+Plain words a person would type: "bike", not "two-wheeled pedal vehicle". No sentences, no framing ("a video showing", "the image shows"), no comment on the shot itself. Name only what you see, and write "unclear" for a key the stills cannot answer.

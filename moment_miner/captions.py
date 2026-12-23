@@ -20,16 +20,15 @@ import re
 import sqlite3
 import time
 from abc import ABC, abstractmethod
-from collections import Counter
 from datetime import date
-from importlib.resources import files as pkg_files
 from pathlib import Path
 
 import click
 import numpy as np
 
+from .axes import DEFAULT_PROMPT, UNKNOWN, Axes
 from .guard import check_database, writable, write_csv
-from .hostpaths import in_container, on_host
+from .hostpaths import on_host
 
 # Stills sit at the centres of equal slices of a segment, in time order, so the
 # model can say what changes rather than describe one instant. A slice's centre
@@ -41,25 +40,6 @@ from .hostpaths import in_container, on_host
 DEFAULT_STILLS_PER_SECOND = 1.0
 # The longer side of a still as sent; a larger frame is shrunk to it.
 MAX_STILL_SIDE = 640
-
-# Every axis a prompt may ask, in the order a caption is read. Every prompt asks
-# the same core (action, who, scene, light) so those mean the same on all
-# footage; a profile's prompt adds its own axes. A prompt names what it asks in
-# its `- axis:` lines, and the last one takes the rest of a comma-separated
-# reply, so a list axis goes last.
-AXES = ("action", "who", "scene", "light", "things", "move")
-# Those whose value is a comma-separated list, stored as one row per item.
-LIST_AXES = ("things",)
-UNKNOWN = "unclear"
-# What a profile's prompt has the model answer when its axis does not apply to
-# the segment (no named move in it). Search stores that as an empty value: the
-# word would be shown in every such hit and matched by a query that holds it.
-ABSENT = "none"
-# Closed set: light is a filter, and a filter with synonyms in it misses rows.
-LIGHTS = ("sunny", "overcast", "golden hour", "dusk/dawn", "night", "floodlit",
-          "indoors")
-
-DEFAULT_PROMPT = "general"
 
 # Seconds one caption request may take before it fails, the same limit as the
 # ranker's call (rankers.py). A caption takes ~3 s; the SDK's own default is
@@ -132,17 +112,6 @@ def model_price(model: str, input_tokens: int = 0) -> tuple[float, float] | None
     return PRICES.get(name)
 
 
-def prompt_axes(prompt: str) -> tuple[str, ...]:
-    """The axes a prompt asks, in its order, from its `- axis:` lines."""
-    asked = tuple(re.findall(r"^- ([^\s:]+):", prompt, re.M))
-    wrong = [a for a in asked if a not in AXES] + [
-        f"{a} twice" for a in dict.fromkeys(asked) if asked.count(a) > 1]
-    if wrong or not asked:
-        raise ValueError(f"the caption prompt asks {', '.join(wrong) or 'no axis'}; "
-                         f"each `- axis:` line must name one of {', '.join(AXES)}, once")
-    return asked
-
-
 def _fields(reply: str, asked: tuple[str, ...]) -> dict:
     """A model's reply -> the values it holds, by axis; a short reply holds fewer."""
     text = reply.strip()
@@ -184,110 +153,7 @@ def parse_axes(reply: str, asked: tuple[str, ...]) -> dict[str, str]:
     got = _fields(reply, asked)
     # A volunteered JSON reply gives a list axis as an array.
     got = {a: ", ".join(map(str, v)) if isinstance(v, list) else v for a, v in got.items()}
-    axes = {a: str(got.get(a) or UNKNOWN).strip() or UNKNOWN for a in asked}
-    if "light" in asked:
-        axes["light"] = _light(axes["light"])
-    return axes
-
-
-def _light(value: str) -> str:
-    """Hold `light` to its enum. Models drop half of `dusk/dawn` and invent
-    neighbours like `daylight`; a filter cannot afford either."""
-    v = value.strip().lower()
-    if v in LIGHTS:
-        return v
-    return next((L for L in LIGHTS if v and (v in L or L.startswith(v))), UNKNOWN)
-
-
-# Axes that are a property of the clip, not of the window: a take does not
-# change its lighting, and it rarely changes location. Asking per window means
-# re-guessing a constant, and the guesses disagreed on 3 of 15 clips.
-CLIP_AXES = ("scene", "light")
-
-
-def vote_clip_axes(rows: list[dict]) -> dict[str, str]:
-    """The value each clip-level axis should carry, by plurality of its windows.
-
-    `unclear` never wins: it is an abstention, so it is only the answer when a
-    clip has nothing else to offer.
-    """
-    out = {}
-    for axis in CLIP_AXES:
-        counts = Counter(r[axis] for r in rows if r.get(axis) and r[axis] != UNKNOWN)
-        asked = any(r.get(axis) for r in rows)
-        out[axis] = counts.most_common(1)[0][0] if counts else (UNKNOWN if asked else "")
-    return out
-
-
-def joined(axes: dict[str, str]) -> str:
-    """The one-line form a person reads."""
-    return ", ".join(axes[a] for a in AXES if axes.get(a))
-
-
-def profile_axes(prompt: str | None = None) -> tuple[str, ...]:
-    """The axes a prompt asks beyond the default prompt's; with no prompt,
-    every axis the default prompt does not ask.
-
-    The default prompt's axes are what every video has, whatever it was
-    captioned with, so a search over them alone returns the same results
-    with or without a profile. An axis only a profile's prompt asks is
-    searched when that profile is named.
-    """
-    core = prompt_axes(load_prompt(DEFAULT_PROMPT))
-    asked = AXES if prompt is None else prompt_axes(load_prompt(prompt))
-    return tuple(a for a in asked if a not in core)
-
-
-def search_fields(axes: dict[str, str]) -> tuple[str, dict[str, str]]:
-    """A caption as search stores it: the default prompt's axes joined into
-    one text, and each profile axis under its own name."""
-    own = profile_axes()
-    return (", ".join(axes[a] for a in AXES if a not in own and axes.get(a)),
-            {a: "" if axes.get(a, "").strip().lower() == ABSENT else axes.get(a, "") for a in own})
-
-
-def prompt_names() -> list[str]:
-    tdir = pkg_files("moment_miner") / "templates"
-    return sorted(f.name[len("caption_"):-len(".txt")]
-                  for f in tdir.iterdir() if f.name.startswith("caption_"))
-
-
-def _strip_comments(text: str) -> str:
-    """`#` lines carry why a prompt is worded as it is; the model never sees them."""
-    return "".join(l for l in text.splitlines(True) if not l.startswith("#")).lstrip()
-
-
-def load_prompt(name_or_path: str = DEFAULT_PROMPT) -> str:
-    """A shipped prompt by name, or any file by path.
-
-    The prompt is a template, not a constant: what a caption names decides
-    what can be searched, and that differs per corpus. `general` is the one
-    to copy when writing your own.
-    """
-    # A shipped name wins over a file of that name in the working folder, so
-    # the default prompt, which fixes the index's columns, cannot change with
-    # where the command runs; `./general` names such a file.
-    if name_or_path in prompt_names():
-        path = pkg_files("moment_miner") / "templates" / f"caption_{name_or_path}.txt"
-    else:
-        path = Path(in_container(name_or_path))
-        if not path.is_file():
-            raise ValueError(f"unknown caption prompt: {name_or_path!r} "
-                             f"(shipped: {', '.join(prompt_names())}, or give a file path)")
-    text = _strip_comments(path.read_text(encoding="utf-8"))
-    # Filled in once here, so a brace the prompt did not mean as a placeholder
-    # is refused before any still is made or any caption paid for.
-    try:
-        text.format(n=0, span=0.0)
-    except KeyError as e:
-        bad = f"the placeholder {{{' '.join(str(e.args[0]).split())}}}"
-    except (IndexError, AttributeError, TypeError, ValueError) as e:
-        bad = f"braces that are not a placeholder ({' '.join(str(e).split())})"
-    else:
-        return text
-    raise ValueError(f"caption prompt {name_or_path!r} holds {bad}; only {{n}} and {{span}} "
-                     "are filled in, so write a literal brace as {{ or }}")
-
+    return {a: str(got.get(a) or UNKNOWN).strip() or UNKNOWN for a in asked}
 
 
 class MissingCaptionCredentials(RuntimeError):
@@ -330,11 +196,12 @@ class MockCaptionBackend(CaptionBackend):
     """Deterministic, no network. The backend tests and `make test` use this."""
 
     name = "mock"
+    axes: tuple[str, ...] = ("action", "who", "scene", "light", "things")
 
     def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
-        return {"action": f"mock caption of {len(frames)} frames",
-                "who": "one person", "scene": f"over {span:.1f}s", "light": "daylight",
-                "things": "mock things"}
+        known = {"action": f"mock caption of {len(frames)} frames",
+                 "who": "one person", "scene": f"over {span:.1f}s", "light": "daylight"}
+        return {a: known.get(a, f"mock {a}") for a in self.axes}
 
     def ask(self, images: list[np.ndarray], text: str, max_tokens: int) -> str:
         # Keeps every odd-numbered still the question counts, so tests can
@@ -371,11 +238,11 @@ def reply_text(response) -> str:
     return " ".join(b.text.strip() for b in response.content if b.type == "text").strip()
 
 
-def caption_values(text: str, axes: tuple[str, ...]) -> dict[str, str]:
+def caption_values(text: str, asked: tuple[str, ...], axes: Axes) -> dict[str, str]:
     # A label is not a sentence, so each value's first character is
     # lowercased here rather than asked for in the prompt: normalising in
     # code is the same for every backend and cannot drift between runs.
-    return {a: v[:1].lower() + v[1:] for a, v in parse_axes(text, axes).items()}
+    return {a: axes.held(a, v[:1].lower() + v[1:]) for a, v in parse_axes(text, asked).items()}
 
 
 def spending_allowed(allow_paid: bool, paid_budget_usd: float | None) -> bool:
@@ -412,11 +279,12 @@ class ClaudeCaptionBackend(CaptionBackend):
     def __init__(self, model: str, max_tokens: int = 200 + THINKING_ROOM, client=None, env=None,
                  allow_paid: bool = False, paid_budget_usd: float | None = None,
                  prompt: str = DEFAULT_PROMPT, timeout: float = REQUEST_TIMEOUT_S,
-                 retries: int = 2):
+                 retries: int = 2, data_dir: str | Path | None = None):
         self.name = model
         self.model = model
-        self.prompt = load_prompt(prompt)
-        self.axes = prompt_axes(self.prompt)
+        self._defined = Axes(data_dir)
+        self.prompt = self._defined.prompt(prompt)
+        self.axes = self._defined.asked(self.prompt)
         self.max_tokens = max_tokens
         self._client = client
         self._env = env
@@ -516,7 +384,7 @@ class ClaudeCaptionBackend(CaptionBackend):
             text = self._ask(content)
             if not fills_axes(text, self.axes):
                 self.unfilled += 1
-        return caption_values(text, self.axes)
+        return caption_values(text, self.axes, self._defined)
 
     def left_usd(self) -> float:
         return self._paid_budget_usd - self.spent_usd
@@ -609,10 +477,9 @@ class ClaudeCaptionBackend(CaptionBackend):
 
 def get_caption_backend(name: str, **kwargs) -> CaptionBackend:
     if name == "mock":
-        # The mock captions without a prompt; checking it still refuses one
-        # that a real model would refuse, so a mistake fails in tests too.
-        prompt_axes(load_prompt(kwargs.get("prompt", DEFAULT_PROMPT)))
-        return MockCaptionBackend()
+        defined, mock = Axes(kwargs.get("data_dir")), MockCaptionBackend()
+        mock.axes = defined.asked(defined.prompt(kwargs.get("prompt", DEFAULT_PROMPT)))
+        return mock
     if name.startswith("claude-"):
         return ClaudeCaptionBackend(name, **kwargs)
     raise ValueError(
@@ -623,7 +490,6 @@ def get_caption_backend(name: str, **kwargs) -> CaptionBackend:
 
 CAPTIONS_DB = "captions.db"
 DEFAULT_SET = "default"
-EXPORT_COLUMNS = ["id", "video_id", "t0", "t1", *AXES, "caption", "model", "written"]
 
 # One row per axis a caption has a value for, and per item of a list axis, so
 # the axes can differ between captions and change without changing the table.
@@ -647,12 +513,6 @@ CREATE INDEX IF NOT EXISTS idx_captions_video ON captions(caption_set, video_id)
 # version of ffprobe can read a video's length a little differently, and the last
 # segment ends with the video.
 SAME_END_S = 0.25
-
-
-def _items(axis: str, value: str) -> list[str]:
-    """The rows a value is stored in; none for an empty one."""
-    items = value.split(",") if axis in LIST_AXES else [value]
-    return [i.strip() for i in items if i.strip()]
 
 
 def _by_axis(rows) -> dict[str, str]:
@@ -680,6 +540,7 @@ class CaptionCache:
     def __init__(self, data_dir: str | Path, caption_set: str = DEFAULT_SET):
         self.path = Path(data_dir) / CAPTIONS_DB
         self.caption_set = caption_set
+        self.axes = Axes(data_dir)
         try:
             writable(self.path).parent.mkdir(parents=True, exist_ok=True)
             self.conn = sqlite3.connect(str(self.path))
@@ -740,7 +601,8 @@ class CaptionCache:
                 "INSERT INTO captions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [(self.caption_set, seg_id, seg_id.split(":")[0], t0, t1, axis, i, item, model,
                   date.today().isoformat())
-                 for axis, value in axes.items() for i, item in enumerate(_items(axis, value))])
+                 for axis, value in axes.items()
+                 for i, item in enumerate(self.axes.split(axis, value))])
 
     def rows(self, video_ids: list[str] | None = None) -> list[dict]:
         """This set's captions, every one or those of these videos, in time order."""
@@ -753,13 +615,13 @@ class CaptionCache:
         for r in self.conn.execute(query + " ORDER BY video_id, t0, item", args):
             captions.setdefault(r["id"], []).append(r)
         return [{**{k: rows[0][k] for k in ("id", "video_id", "t0", "t1", "model", "written")},
-                 **(axes := _by_axis(rows)), "caption": joined(axes)}
+                 **(axes := _by_axis(rows)), "caption": self.axes.joined(axes)}
                 for rows in captions.values()]
 
     def vote(self, video_id: str) -> None:
         """Collapse the clip-level axes of one video's captions in this set."""
         rows = self.rows([video_id])
-        won = vote_clip_axes(rows)
+        won = self.axes.vote(rows)
         try:
             with self.conn:
                 for axis, value in won.items():
@@ -786,7 +648,7 @@ class CaptionCache:
         `drop_axis`, but no search reads them."""
         return {r[0]: r[1] for r in self.conn.execute(
             "SELECT axis, count(DISTINCT caption_set || ' ' || id) FROM captions "
-            "GROUP BY axis ORDER BY axis") if r[0] not in AXES}
+            "GROUP BY axis ORDER BY axis") if r[0] not in self.axes.defined}
 
     def drop_axis(self, axis: str) -> None:
         """Delete an axis's values from every set."""
@@ -796,6 +658,7 @@ class CaptionCache:
     def export(self, path: str | Path) -> int:
         """This set as CSV, for use outside the tool. Returns the row count."""
         rows = self.rows()
-        unused = sorted({k for r in rows for k in r} - set(EXPORT_COLUMNS))
-        write_csv(path, [*EXPORT_COLUMNS, *unused], rows)
+        columns = ["id", "video_id", "t0", "t1", *self.axes.defined, "caption", "model", "written"]
+        unused = sorted({k for r in rows for k in r} - set(columns))
+        write_csv(path, [*columns, *unused], rows)
         return len(rows)

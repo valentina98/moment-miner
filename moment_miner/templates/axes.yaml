@@ -1,0 +1,52 @@
+# The parts of a caption, called axes, and the prompts that ask for them.
+#
+# To add a part for your own footage, write <data-dir>/axes.yaml with the same
+# two sections. It holds only what is new, or what replaces an entry here:
+#
+#   axes:
+#     moment:
+#       values: [vows, first dance, cake cutting, other]
+#   prompts:
+#     wedding: [action, who, scene, light, moment, things]
+#
+# `mm caption FOLDER --caption-prompt wedding` then asks for it, and a profile
+# whose `caption-prompt` is `wedding` searches it. A name is lowercase letters,
+# digits and `_`. Each axis says what the model is told, under the key that
+# tells what it answers:
+#
+#   text:    a few words
+#   values:  one of these and nothing else, so that it can be filtered on
+#   list:    several things, separated by commas; goes last in a prompt
+#
+# `per-clip: true` gives every segment of a video the value most of them got.
+
+axes:
+  action:
+    text: >-
+      what happens, named as a thing rather than as someone doing it: "cutting the cake", not "person cutting the cake". 2-6 words. If nothing happens, the scene's state: "empty car park".
+  who:
+    text: >-
+      nobody, a woman, a man, a girl, a boy, two people, a man and a woman, a group.
+  # A take does not change its lighting and rarely its place. Asked per segment
+  # they are guessed again each time, and the guesses disagreed on 3 of 15 clips.
+  scene:
+    text: >-
+      where it is, 2-8 words, concrete enough to search: "beach with a stone pier", not "outdoors".
+    per-clip: true
+  light:
+    values: [sunny, overcast, golden hour, dusk/dawn, night, floodlit, indoors]
+    per-clip: true
+  things:
+    list: >-
+      up to four things in view that someone might search for, most noticeable first, separated by commas: landmarks, buildings, vehicles, animals, water, a colour that stands out. "pink lake, stone tower, rowing boat".
+  move:
+    text: >-
+      the parkour or freerunning move's own name, only when the move is unmistakable: a kong vault, a swing gainer, a wall run. 1-4 words. Otherwise "none"; never guess a name.
+
+# Every search reads the axes of `general`. An axis that only another prompt
+# asks is searched with a profile that names that prompt. All start with the
+# same four, so that those mean the same on all footage.
+prompts:
+  general: [action, who, scene, light, things]
+  # Move names go in `move`, not in `action`.
+  parkour: [action, who, scene, light, move]
