@@ -250,6 +250,7 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
     class S:
         def __init__(self): self.rows = []
         def delete_path(self, p): pass
+        def delete_copies(self, *a): pass
         def add(self, rows): self.rows += rows
         def rebuild_fts(self): pass
 

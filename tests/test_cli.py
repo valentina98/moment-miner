@@ -899,6 +899,41 @@ def test_a_copy_that_leaves_takes_no_segments_from_the_other(tmp_path, synthetic
 
 
 @requires_ffmpeg
+def test_a_copy_indexed_with_another_length_does_not_replace_the_segments_unnoticed(
+        tmp_path, synthetic_video):
+    from moment_miner.store import SegmentStore
+
+    def index(folder, *options, answer=""):
+        result = CliRunner().invoke(main, ["--data-dir", str(data_dir), "index", str(folder), "--backend",
+                                           "mock", "--no-asr", "--no-estimate", *options], input=answer)
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    def segments():
+        return sorted((s["path"], s["t0"], s["t1"]) for s in SegmentStore(data_dir, "mock").segments())
+
+    data_dir = _indexed(tmp_path, synthetic_video)
+    first, folder, short = segments(), synthetic_video.parent, ("--window", "4", "--stride", "3")
+    copy = tmp_path / "other" / "copy.mp4"
+    copy.parent.mkdir()
+    shutil.copy(synthetic_video, copy)
+    replacing = index(copy.parent, *short)
+    assert "'indexed': 1" in replacing and "left as is" not in replacing
+    replaced = segments()
+    assert {(path, round(t1 - t0)) for path, t0, t1 in replaced} == {(str(copy), 4)}
+
+    no = index(folder, answer="n\n")
+    assert ("1 video(s) need indexing again (settings differ: win 4.0 -> 8.0, stride 3.0 -> 4.0), "
+            "which replaces the segments they have") in no
+    assert segments() == replaced
+    assert "'indexed': 1" in index(folder, answer="y\n")
+    assert segments() == first
+    assert "win 8.0 -> 4.0, stride 4.0 -> 3.0" in index(copy.parent, *short, answer="n\n")
+    # The segments it shares have the length asked for.
+    assert "'indexed': 0" in index(copy.parent)
+
+
+@requires_ffmpeg
 def test_eval_scores_the_labels_in_the_data_folder_and_names_the_file(tmp_path, synthetic_video):
     data_dir = tmp_path / "mm_data"
 

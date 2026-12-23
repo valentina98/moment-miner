@@ -393,7 +393,11 @@ class Manifest:
                   unreadable_from: float | None = None):
         """`unreadable_from` is the second at which the file breaks off, None
         for a whole one. Both are done: reading an unchanged file again would
-        find the same break."""
+        find the same break.
+
+        Identical files share one set of segments, so a copy this model has
+        indexed takes over the settings, and a run that asks for its earlier
+        ones finds that they differ."""
         now = time.time()
         with self.conn:
             self.conn.execute(
@@ -406,6 +410,12 @@ class Manifest:
                 f" (path, {', '.join(SETTINGS_COLUMNS)}, indexed_at)"
                 f" VALUES ({', '.join('?' * (len(SETTINGS_COLUMNS) + 2))})",
                 (path, *(settings[c] for c in SETTINGS_COLUMNS), now),
+            )
+            self.conn.execute(
+                f"UPDATE model_settings SET ({', '.join(SETTINGS_COLUMNS)})"
+                f" = ({', '.join('?' * len(SETTINGS_COLUMNS))}) WHERE backend = ? AND path IN"
+                " (SELECT path FROM videos WHERE id = (SELECT id FROM videos WHERE path = ?))",
+                (*(settings[c] for c in SETTINGS_COLUMNS), settings["backend"], path),
             )
 
     def mark_error(self, path: str, error: str):
