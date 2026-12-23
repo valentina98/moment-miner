@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import types
@@ -78,7 +79,8 @@ def test_a_long_take_gets_a_project_of_the_parts_worth_keeping(world):
     output = world.shorten()
     project = world.out / "test_video-short.llc"
     segments = json.loads(project.read_text())["cutSegments"]
-    assert [(s["start"], s["end"]) for s in segments] == [(1.0, 4.0), (6.0, 9.0)]
+    # LosslessCut opens no project with a segment that has no name.
+    assert segments == [{"start": 1.0, "end": 4.0, "name": ""}, {"start": 6.0, "end": 9.0, "name": ""}]
     assert "1 shortened, 0 with a project from an earlier run, 0 listed" in output
     assert "00:00:10 -> 00:00:06" in output and world.listed() == ""
     assert (world.video.read_bytes(), world.video.stat().st_mtime_ns) == before
@@ -160,7 +162,7 @@ def test_a_joined_search_result_is_no_shorter_version(world):
 
 @requires_ffmpeg
 @pytest.mark.parametrize("worked_on", ["label", "other label file", "project", "other project",
-                                       "cut", "cut elsewhere", "earlier project"])
+                                       "cut", "cut elsewhere", "joined elsewhere", "earlier project"])
 def test_a_video_the_user_worked_on_is_never_called_useless(world, worked_on):
     beside, options = world.video.parent, []
     if worked_on == "other label file":
@@ -169,6 +171,10 @@ def test_a_video_the_user_worked_on_is_never_called_useless(world, worked_on):
         options = ["--labels", labels]
     elif worked_on == "cut elsewhere":
         world.manifest.add_export(world.data / "cuts" / "x" / "02_test_video-00.00.01.000-00.00.02.000.mp4")
+    elif worked_on == "joined elsewhere":
+        (world.data / "work").mkdir()
+        _llc(world.data / "work" / "best of.llc", world.video, (1.0, 2.0))
+        world.mm("cut", "--join", world.data / "work" / "best of.llc", "-o", world.data / "work")
     elif worked_on == "label":
         (world.data / "labels.csv").write_text("query,video,start,end\nflip,test_video.mp4,,\n")
     elif worked_on == "project":
@@ -209,12 +215,19 @@ def test_a_protected_path_counts_from_the_folder_and_from_the_root(tmp_path):
         assert video not in Protected([pattern], videos), pattern
     assert video not in Protected(["family/", "!a.mp4"], videos)
 
+    link = tmp_path / "link"
+    link.symlink_to(videos)
+    assert video in Protected([str(link / "trips/family/")], link)
+    with pytest.raises(ValueError, match="write the whole path"):
+        Protected(["~/Videos/family/"], videos)
+
 
 @requires_ffmpeg
-def test_a_profile_can_protect_folders(world):
+@pytest.mark.parametrize("value", ["['archive/']", "archive/"])
+def test_a_profile_can_protect_folders(world, value):
     world.mark()
     (world.data / "profiles").mkdir()
-    (world.data / "profiles" / "mine.yaml").write_text("shorten:\n  protect: ['archive/']\n")
+    (world.data / "profiles" / "mine.yaml").write_text(f"shorten:\n  protect: {value}\n")
     assert "0 listed" in world.shorten("--profile", "mine")
     assert "0 listed" in world.shorten("--profile", "mine", "--protect", "travel/")
 
@@ -269,6 +282,53 @@ def test_one_video_can_be_shortened_and_a_taken_name_is_not_replaced(world):
     assert "the name was taken" in output and taken.read_text() == "mine"
 
 
+def test_a_cut_is_known_by_its_videos_name():
+    phone = Path("20260101_120000.mp4")
+    for cut in ("20260101_120000-00.00.01.000-00.00.02.000.mp4", "02_20260101_120000-x.mp4",
+                "20260101_120000-proj.llc"):
+        assert module._named_after(phone, cut), cut
+    assert not module._named_after(phone, "120000-00.00.01.000.mp4")
+    assert not module._named_after(phone, "20260101_120000.mp4")
+
+
+@requires_ffmpeg
+def test_a_project_exported_from_losslesscut_still_finds_its_video(world):
+    """LosslessCut writes the video's bare name, wherever the project is."""
+    twin = world.video.parent / "day2" / world.video.name
+    twin.parent.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(world.video), "-c", "copy", "-t", "9.9",
+                    str(twin)], check=True)
+    world.index()
+    world.mark((2, 3))
+    world.shorten()
+    project = world.out / "test_video-short.llc"
+    _llc(project, world.video.name, (1.0, 5.0))
+    output = world.mm("cut", "--join", project, "-o", world.out)
+    assert f"<- {world.video} 1 part(s), 00:00:04" in output
+    assert "1 listed" in world.shorten()
+
+    # Which of the two another project means is not known.
+    other = world.out / "test_video-flip.llc"
+    _llc(other, world.video.name, (1.0, 2.0))
+    assert "is not there" in world.mm("cut", other, "-o", world.out, code=1)
+    twin.unlink()
+    assert f"<- {world.video} 00:00:01" in world.mm("cut", other, "-o", world.out)
+
+
+@requires_ffmpeg
+def test_a_run_stopped_while_it_writes_a_project_can_be_repeated(world, monkeypatch):
+    def full(*args):
+        raise OSError("no space left on device")
+
+    world.mark((2, 3))
+    with monkeypatch.context() as m:
+        m.setattr(module, "write_project", full)
+        assert "no space left" in world.shorten(code=1)
+    assert "1 shortened" in world.shorten()
+    world.mm("cut", "--join", world.out / "test_video-short.llc", "-o", world.out)
+    assert "1 listed" in world.shorten()
+
+
 def test_what_is_worth_keeping_is_compared_to_a_twentieth_of_a_second():
     parts = [(1.0, 4.0), (6.0, 9.0)]
     assert not lacks(parts, [])
@@ -279,6 +339,9 @@ def test_what_is_worth_keeping_is_compared_to_a_twentieth_of_a_second():
 @requires_ffmpeg
 @pytest.mark.parametrize("change, reason", [
     ("LosslessCut saved more beside the video", "lacks parts that"),
+    ("LosslessCut saved more in its working folder", "lacks parts that"),
+    ("a labelled moment", "lacks a moment that you labelled"),
+    ("the original can no longer be read", "its original, which cannot be read"),
     ("the project holds more now", "lacks parts that"),
     ("a project that cannot be read", "cannot be compared with"),
     ("marked again", "before `mm mark` found more"),
@@ -287,9 +350,17 @@ def test_a_shorter_version_that_lacks_something_worth_keeping_lists_nothing(worl
     world.joined()
     if "beside" in change:
         _llc(world.video.with_name("test_video-proj.llc"), world.video, (1.0, 5.0), (6.0, 9.0))
+    elif "working folder" in change:
+        _llc(world.out / "test_video-proj.llc", "test_video.mp4", (1.0, 5.0), (6.0, 9.0))
+    elif "labelled" in change:
+        (world.data / "labels.csv").write_text("query,video,start,end\nflip,test_video.mp4,4.5,5.5\n")
+    elif "original" in change:
+        st = world.video.stat()
+        world.video.write_bytes(bytes(st.st_size))
+        os.utime(world.video, ns=(st.st_atime_ns, st.st_mtime_ns))
     elif "holds" in change:
         _llc(world.out / "test_video-short.llc", world.video, (1.0, 4.0), (6.0, None))
-    elif "read" in change:
+    elif change.startswith("a project"):
         world.video.with_name("test_video-proj.llc").write_text("{broken")
     else:
         world.mark((2, 3), (4, 5))

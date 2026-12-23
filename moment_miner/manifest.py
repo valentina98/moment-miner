@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS model_settings (
 CREATE TABLE IF NOT EXISTS exports (
     path TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS cut_videos (
+    video_id TEXT PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS shorter_versions (
     project TEXT PRIMARY KEY,
     video_id TEXT NOT NULL,
@@ -126,16 +129,39 @@ class Manifest:
                    parts: list[tuple[float, float]]) -> None:
         """Note the video joined from a project, if `mm shorten` wrote that
         project for the same video."""
-        # By host path: a container can see one folder under two mounts.
-        ids = {r["id"] for r in self.conn.execute("SELECT id, path FROM videos")
-               if on_host(r["path"]) == on_host(video)}
         with self.conn:
-            for video_id in ids:
+            for video_id in self._ids(video):
                 self.conn.execute(
                     "UPDATE shorter_versions SET file = ?, parts = ?, checked = NULL"
                     " WHERE project = ? AND video_id = ?",
                     (on_host(Path(file).resolve()), _text(parts),
                      on_host(Path(project).resolve()), video_id))
+
+    def _ids(self, video: str) -> set[str]:
+        # By host path: a container can see one folder under two mounts.
+        return {r["id"] for r in self.conn.execute("SELECT id, path FROM videos")
+                if on_host(r["path"]) == on_host(video)}
+
+    def add_cut(self, video: str) -> None:
+        """Remember that the user cut something out of a video."""
+        with self.conn:
+            self.conn.executemany("INSERT OR IGNORE INTO cut_videos VALUES (?)",
+                                  [(i,) for i in self._ids(video)])
+
+    def was_cut(self, video_id: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM cut_videos WHERE video_id = ?",
+                                 (video_id,)).fetchone() is not None
+
+    def find_video(self, project: str | Path, name: str) -> str | None:
+        """The indexed video called `name` that a project is about: the one
+        `mm shorten` wrote the project for, else the only one of that name."""
+        rows = [r for r in self.conn.execute("SELECT id, path FROM videos ORDER BY path")
+                if Path(r["path"]).name == name and Path(r["path"]).is_file()]
+        known = self.conn.execute("SELECT video_id FROM shorter_versions WHERE project = ?",
+                                  (on_host(Path(project).resolve()),)).fetchone()
+        if known:
+            rows = [r for r in rows if r["id"] == known["video_id"]]
+        return rows[0]["path"] if len({r["id"] for r in rows}) == 1 else None
 
     def shorter_versions(self, video_id: str) -> list[dict]:
         """`project`, `file` and `checked`, with `found` and `parts` as spans."""

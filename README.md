@@ -23,7 +23,7 @@ The search prints where the moments are and writes the projects:
 project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 ```
 
-`make search` cuts nothing. Open the project in [LosslessCut](https://github.com/mifi/lossless-cut) to check or move the cuts, then cut there or with `make cut`. Leave the project where it was written, because it names its video by a relative path.
+`make search` cuts nothing. Open the project in [LosslessCut](https://github.com/mifi/lossless-cut) to check or move the cuts, then cut there or, after [exporting the project over the same file](docs/cutting.md), with `make cut`. Leave the project where it was written, because it names its video by a relative path.
 
 ## Commands
 

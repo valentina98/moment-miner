@@ -791,14 +791,15 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
         out_dir = output or _cut_dir(data_dir, Path(project).stem)
         try:
             if join:
-                out, video, parts = join_project(project, out_dir)
+                out, video, parts = join_project(project, out_dir, manifest.find_video)
                 manifest.add_export(out)
+                manifest.add_cut(video)
                 manifest.add_joined(project, video, out, parts)
                 click.echo(f"{on_host(out)}  <- {on_host(video)} {len(parts)} part(s), "
                            f"{fmt_ts(sum(b - a for a, b in parts))}")
                 continue
-            written, project_taken, project_failed = cut_project(project, out_dir, smart=smart,
-                                                                 encode=encode)
+            written, project_taken, project_failed = cut_project(
+                project, out_dir, smart=smart, encode=encode, find=manifest.find_video)
         except guard.WriteRefused:
             raise
         except NameTaken as e:
@@ -809,6 +810,7 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             continue
         for out, video, a0, a1 in written:
             manifest.add_export(out)
+            manifest.add_cut(video)
             click.echo(f"{on_host(out)}  <- {on_host(video)} {fmt_ts(a0)} - {fmt_ts(a1)}")
         taken += project_taken
         failed += project_failed
@@ -824,8 +826,8 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
                    "name such as `family/`, a path in FOLDER or a whole path. Repeatable; a "
                    "profile's patterns count too.")
 @click.option("--labels", default=None, type=UserPath(dir_okay=False),
-              help="Labels CSV whose videos are never listed as useless "
-                   "[default: DATA_DIR/labels.csv].")
+              help="Labels CSV: a video in it is never listed as useless, nor when its shorter "
+                   "version lacks a labelled moment [default: DATA_DIR/labels.csv].")
 @click.pass_context
 def shorten(ctx, folder, output, protect, labels):
     """Turn what `mm mark` found worth keeping into shorter videos.
@@ -850,8 +852,11 @@ def shorten(ctx, folder, output, protect, labels):
         guard.output(output)
         guard.output_folder(output)
     try:
-        labelled = ({Path(row["video"]).name for row in load_labels(str(labels), timed=False)}
-                    if labels.is_file() else set())
+        labelled = {}
+        for row in load_labels(str(labels), timed=False) if labels.is_file() else ():
+            spans = labelled.setdefault(Path(row["video"]).name, [])
+            if row["t0"] is not None:
+                spans.append((row["t0"], row["t1"]))
         click.echo(f"labels: {on_host(labels)}, {len(labelled)} video(s)" if labels.is_file()
                    else f"labels: none at {on_host(labels)}")
         manifest = Manifest(data_dir / "manifest.db")
@@ -1371,7 +1376,10 @@ def _profile_section(command: str, keys: dict) -> dict:
         # click would turn the list into its Python text.
         raise ValueError(f"profile section {command!r}: {', '.join(lists)} takes one value, "
                          "not a list")
-    return {names[k]: v for k, v in keys.items()}
+    # One value for a repeatable option: click would take a string's letters.
+    many = {p.name for p in cmd.params if p.multiple}
+    return {names[k]: [v] if names[k] in many and isinstance(v, str) else v
+            for k, v in keys.items()}
 
 
 for _name, _cmd in main.commands.items():
