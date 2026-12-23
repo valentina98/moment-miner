@@ -16,5 +16,9 @@ caption:
   model: claude-haiku-5-5
   caption-prompt: parkour
   stills-per-second: 1.0
+mark:
+  # The wording the marks were measured with.
+  footage: parkour
+  keep: moves, tricks
 annotate:
   template: parkour

@@ -96,8 +96,10 @@ def test_marks_decide_which_segments_caption_only_marked_buys(tmp_path, syntheti
     assert marks.kept(store.segments()[0]["video_id"]) == [(8, 10)]
 
     # A video marked before is not asked again unless forced.
+    lines = []
     assert mark_indexed(manifest, store, backend, synthetic_video.parent,
-                        data_dir=tmp_path / "data", log=lambda *a: None)["reused"] == 1
+                        data_dir=tmp_path / "data", log=lines.append)["reused"] == 1
+    assert lines[0].endswith("already marked, --force asks again")
     mark_indexed(manifest, store, backend, synthetic_video.parent,
                  data_dir=tmp_path / "data", force=True, log=lambda *a: None)
     assert len(backend.asked) == 2
@@ -158,6 +160,54 @@ def test_mm_mark_with_the_mock_model(tmp_path, synthetic_video):
     assert result.exit_code == 0, result.output
     assert "2 of 2 segments important" in result.output
     assert "'videos': 1" in result.output
+
+
+def _question(tmp_path, synthetic_video, monkeypatch, *options):
+    from click.testing import CliRunner
+
+    from moment_miner.cli import main
+
+    asked = []
+    monkeypatch.setattr(MockCaptionBackend, "ask",
+                        lambda self, images, text, max_tokens: asked.append(text) or "1")
+    _indexed(tmp_path, synthetic_video)
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "mark",
+                                       str(synthetic_video.parent), "--model", "mock",
+                                       "--backend", "mock", *options])
+    assert result.exit_code == 0, result.output
+    [text] = asked
+    return text
+
+
+@requires_ffmpeg
+def test_the_parkour_profile_asks_in_the_words_that_were_measured(tmp_path, synthetic_video,
+                                                                  monkeypatch):
+    assert _question(tmp_path, synthetic_video, monkeypatch, "--profile", "parkour") == (
+        "This image is a grid of 10 stills, numbered in reading order (left to right, top to "
+        "bottom), from one 10-second parkour video, one still every second, numbered across all "
+        "images; still k shows the moment k - 0.5 seconds into the video. An editor wants to cut "
+        "this video down to the sections worth keeping: moves, tricks, anything a viewer would "
+        "want to see. Sections where nothing happens are not important, though a striking shot "
+        "can still be worth keeping. List the numbers of the stills worth keeping. Answer with "
+        "the numbers only, comma-separated.")
+
+
+@requires_ffmpeg
+def test_without_a_profile_the_mark_question_fits_any_footage(tmp_path, synthetic_video,
+                                                              monkeypatch):
+    text = _question(tmp_path, synthetic_video, monkeypatch)
+    assert "from one 10-second video, one still" in text
+    assert "worth keeping: anything a viewer would want to see." in text
+    assert "parkour" not in text and "tricks" not in text
+
+
+@requires_ffmpeg
+def test_the_mark_question_names_the_footage_and_what_to_keep(tmp_path, synthetic_video,
+                                                              monkeypatch):
+    text = _question(tmp_path, synthetic_video, monkeypatch, "--footage", "wedding",
+                     "--keep", "the couple, {speeches}")
+    assert "10-second wedding video" in text
+    assert "worth keeping: the couple, {speeches}, anything a viewer" in text
 
 
 def test_claude_backend_asks_with_the_images_the_text_and_the_token_limit():

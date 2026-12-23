@@ -379,8 +379,14 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
               help="Which index to mark. The embedding model is not loaded.")
 @click.option("--force", is_flag=True,
               help="Ask again for a video that was marked before.")
+@click.option("--footage", default="", metavar="TEXT",
+              help="What kind of video it is, for the question the model gets, "
+                   "e.g. parkour.")
+@click.option("--keep", default="", metavar="TEXT",
+              help="What to look for in it, e.g. 'moves, tricks'. Without it: "
+                   "anything a viewer would want to see.")
 @click.pass_obj
-def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force):
+def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, footage, keep):
     """Mark which indexed segments under FOLDER, or of one video, are worth
     captioning, so `mm caption --only-marked` can leave the rest out.
 
@@ -402,7 +408,8 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force):
     try:
         result = mark_indexed(
             Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend),
-            mark_backend, folder, data_dir=data_dir, force=force, log=click.echo)
+            mark_backend, folder, data_dir=data_dir, force=force, footage=footage,
+            keep=keep, log=click.echo)
     except RuntimeError as e:
         raise click.ClickException(str(e)) from e
     click.echo(f"done: {result}")
@@ -1047,6 +1054,12 @@ def _profile_section(command: str, keys: dict) -> dict:
     if unknown:
         raise ValueError(f"profile section {command!r} has no option {', '.join(unknown)}; "
                          f"its options are {', '.join(sorted(names))}")
+    lists = sorted(k for k, v in keys.items() if isinstance(v, (list, dict)) and not
+                   next(p for p in cmd.params if p.name == names[k]).multiple)
+    if lists:
+        # click would turn the list into its Python text.
+        raise ValueError(f"profile section {command!r}: {', '.join(lists)} takes one value, "
+                         "not a list")
     return {names[k]: v for k, v in keys.items()}
 
 

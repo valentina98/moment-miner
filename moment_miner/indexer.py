@@ -407,6 +407,8 @@ def mark_indexed(
     folder,
     data_dir=None,
     force: bool = False,
+    footage: str = "",
+    keep: str = "",
     log=print,
 ) -> dict:
     """Mark which segments are worth captioning, one request per video: the
@@ -422,7 +424,7 @@ def mark_indexed(
     counts = {"videos": 0, "reused": 0, "segments": 0, "important": 0, "errors": 0}
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
         if not force and all(marks.get(r) is not None for r in rows):
-            log(f"[{i}/{len(by_path)}] {on_host(path)}: already marked")
+            log(f"[{i}/{len(by_path)}] {on_host(path)}: already marked, --force asks again")
             counts["reused"] += 1
             continue
         dur = max(r["t1"] for r in rows)
@@ -443,7 +445,7 @@ def mark_indexed(
                 raise RuntimeError(f"{len(stills)} of {n} stills decoded")
             # A refusal or a cut-off reply is no judgment that nothing is worth
             # keeping, so it raises and the video keeps the marks it had.
-            kept = sections(kept_numbers(ask(backend, stills, dur), n))
+            kept = sections(kept_numbers(ask(backend, stills, dur, footage, keep), n))
             marks.put(rows[0]["video_id"], dur, kept, backend.name)
             important = sum(marks.get(r) for r in rows)
             log(f"    {important} of {len(rows)} segments important")
