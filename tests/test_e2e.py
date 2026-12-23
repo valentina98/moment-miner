@@ -400,18 +400,16 @@ def test_a_video_whose_segments_could_not_be_stored_is_indexed_again(indexable, 
     assert [r["path"] for r in manifest.pending(index_settings(be.name))] == [video]
 
 
-def test_a_skipped_video_takes_the_speech_and_the_axes_another_run_stored(indexable, tmp_path):
+def test_a_skipped_video_takes_the_speech_and_the_captions_another_run_stored(indexable, tmp_path):
     from moment_miner.captions import CaptionCache
     from moment_miner.indexer import refresh_segments
-    from moment_miner.store import AxisStore
 
     manifest, store, be, video = indexable
-    axis_store = AxisStore(tmp_path / "data")
     index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
     manifest.add_transcript(manifest.video(video)["id"], [(0.0, 9.0, "watch this")])
 
     def refresh(cache):
-        return refresh_segments(manifest, store, cache, axis_store, Path(video).parent)
+        return refresh_segments(manifest, store, cache, Path(video).parent)
 
     assert refresh(None) == 2 and refresh(None) == 0
     assert [s["text"] for s in store.segments()] == ["watch this"] * 2
@@ -421,15 +419,7 @@ def test_a_skipped_video_takes_the_speech_and_the_axes_another_run_stored(indexa
         captions.put(s["id"], s["t0"], s["t1"], {"action": "kong vault"}, "mock")
     assert refresh(captions) == 2
     assert [s["text"] for s in store.segments()] == ["watch this kong vault"] * 2
-    # Another model with another window leaves only its own segments' axes; at
-    # the same stride they have the same ids.
-    spans = {(s["id"], s["t1"]) for s in store.segments()}
-    for others in ([{**axis_store.all()[0], "id": "v:6.0"}],
-                   [{**a, "t1": a["t1"] - 2} for a in axis_store.all()]):
-        axis_store.delete_path(video)
-        axis_store.add(others)
-        refresh(captions)
-        assert {(a["id"], a["t1"]) for a in axis_store.all()} == spans
+    assert refresh(captions) == 0
     # Speech transcribed again, as with a larger --asr-model.
     manifest.add_transcript(manifest.video(video)["id"], [(0.0, 1.5, "watch that")])
     assert refresh(captions) == 2
@@ -441,21 +431,18 @@ def test_a_skipped_video_takes_the_speech_and_the_axes_another_run_stored(indexa
     with manifest.conn:
         manifest.conn.execute("UPDATE videos SET id = 'new'")
     manifest.add_transcript("new", [(0.0, 9.0, "new words")])
-    axis_store.delete_path(video)
-    assert refresh(captions) == 0 and axis_store.all() == []
+    assert refresh(captions) == 0
 
 
 def test_speech_transcribed_again_replaces_the_old_in_a_segment_without_caption(indexable, tmp_path):
     from moment_miner.indexer import refresh_segments
-    from moment_miner.store import AxisStore
 
     manifest, store, be, video = indexable
     vid = manifest.pending()[0]["id"]
     manifest.add_transcript(vid, [(0.0, 9.0, "wash this")])
     index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
     manifest.add_transcript(vid, [(0.0, 9.0, "watch this")])
-    assert refresh_segments(manifest, store, None, AxisStore(tmp_path / "data"),
-                            Path(video).parent) == 2
+    assert refresh_segments(manifest, store, None, Path(video).parent) == 2
     assert [s["text"] for s in store.segments()] == ["watch this"] * 2
 
 

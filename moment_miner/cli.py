@@ -18,7 +18,7 @@ from .locate import LOCATORS
 from .hostpaths import UserPath, on_host
 from .manifest import Manifest
 from .motion import STATIC_MAX
-from .store import AxisStore, SegmentStore
+from .store import SegmentStore
 from .timefmt import fmt_ts, parse_ts
 
 
@@ -157,7 +157,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     settings = index_settings(be.name, window, stride)
     _report_stale_elsewhere(manifest, settings, folder)
     pending = manifest.pending(settings, folder)
-    store, axis_store = SegmentStore(data_dir, be.name), AxisStore(data_dir)
+    store = SegmentStore(data_dir, be.name)
     # The status is one for all models: a video that failed with another one
     # can still hold segments of this one.
     again = [] if yes else [r for r in pending
@@ -189,14 +189,14 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
               dynamic_ncols=True) as bar:
         result = index_pending(
             manifest, store, be, use_asr=asr, asr_model=asr_model,
-            captions=captions, axis_store=axis_store,
+            captions=captions,
             win=window, stride=stride, log=log, progress=bar.update,
             folder=folder,
             failed=failed,
             max_duration=max_duration,
             kept=kept,
         )
-    refreshed = refresh_segments(manifest, store, captions, axis_store, folder)
+    refreshed = refresh_segments(manifest, store, captions, folder)
     if refreshed:
         click.echo(f"refreshed: {refreshed} segment(s) indexed earlier took the captions and "
                    "speech stored since")
@@ -390,17 +390,14 @@ def _forget(manifest, paths, data_dir, why):
 
 
 def _drop_videos(manifest, data_dir, paths):
-    """Remove these videos' rows for every model, their axes and their manifest
-    entries. The caption cache keeps their captions, so a video that comes back
-    is not captioned twice."""
+    """Remove these videos' rows for every model and their manifest entries. The
+    caption cache keeps their captions, so a video that comes back is not
+    captioned twice."""
     stores = [SegmentStore(data_dir, b) for b in SegmentStore.backends(data_dir)]
-    axes = AxisStore(data_dir)
     for path in paths:
         for store in stores:
             store.delete_path(path)
-        axes.delete_path(path)
         manifest.forget(path)
-    axes.compact()
     for store in stores:
         if store.count():
             store.rebuild_fts()
@@ -508,7 +505,6 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
         result = caption_indexed(
             Manifest(data_dir / "manifest.db"), store, caption_backend,
             folder,
-            axis_store=AxisStore(data_dir),
             data_dir=data_dir, caption_set=caption_set,
             stills_per_second=stills_per_second,
             force=force, only_marked=only_marked, batch=batch, drop_batch=drop_batch,
@@ -1162,7 +1158,7 @@ def prune(data_dir, folder, yes):
 @click.argument("prompts", type=UserPath(exists=True, dir_okay=False))
 @click.option("--captions", "caption_set", default=None,
               help="A caption set from the cache (`mm status` lists them). "
-                   "Defaults to the axes already in the index.")
+                   "Defaults to the captions of the segments in the index.")
 @click.option("--axis", default="caption", show_default=True,
               type=click.Choice(["caption", *AXES]),
               help="Which axis each prompt is scored against.")
@@ -1176,7 +1172,7 @@ def prune(data_dir, folder, yes):
                    "USD; the last one can pass it. Required by --allow-paid.")
 @click.option("-k", default=5, show_default=True, help="Hits shown per prompt.")
 @click.option("--backend", default="siglip", show_default=True,
-              help="Which index to read video names from.")
+              help="Which index to read segments and video names from.")
 @_yes_option
 @click.pass_obj
 def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_usd, k, backend, yes):
@@ -1192,21 +1188,24 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
     from .captions import CaptionCache, joined
     from .rankers import get_ranker
 
+    try:
+        segments = SegmentStore(data_dir, backend).segments()
+    except Exception:
+        segments = []
     if caption_set:
         rows = CaptionCache(data_dir, caption_set).rows()
     else:
-        rows = [{**r, "caption": joined(r)} for r in AxisStore(data_dir).all()]
+        cache = CaptionCache(data_dir)
+        rows = [{"id": s["id"], "t0": s["t0"], "t1": s["t1"], **axes, "caption": joined(axes)}
+                for s in segments if (axes := cache.get(s))]
     if not rows:
         raise click.ClickException(
             f"no captions in set {caption_set!r}; `mm status` lists the sets" if caption_set
-            else "no axes in the index — run `mm caption` first, or pass --captions")
+            else "no captions for the segments in the index — run `mm caption` first, "
+                 "or pass --captions")
     # A segment id is a hash, which answers nothing on its own. The index
     # knows which file it came from, so a hit names a video you can open.
-    try:
-        names = {s["id"]: Path(s["path"]).name
-                 for s in SegmentStore(data_dir, backend).segments()}
-    except Exception:
-        names = {}
+    names = {s["id"]: Path(s["path"]).name for s in segments}
     try:
         r = get_ranker(ranker, allow_paid=allow_paid, paid_budget_usd=paid_budget_usd)
     except ValueError as e:

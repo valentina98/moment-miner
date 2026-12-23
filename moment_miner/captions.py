@@ -41,16 +41,14 @@ DEFAULT_STILLS_PER_SECOND = 1.0
 # The longer side of a still as sent; a larger frame is shrunk to it.
 MAX_STILL_SIDE = 640
 
-# Every axis a prompt may ask, in storage order: the captions table, the axis
-# table and `mm probe --axis` have a column for each. Every prompt asks the same
-# core (action, who, scene, light) so those mean the same on all footage; a
-# profile's prompt adds its own axes, and an axis a prompt does not ask is
-# stored empty. A prompt names what it asks in its `- axis:` lines, and the last
-# one takes the rest of a comma-separated reply, so a list axis such as
-# `things` goes last.
-# shortcut: one column per known axis; a profile axis not listed here is
-# refused until the row-per-axis storage (caption-axes plan 4a) is built.
+# Every axis a prompt may ask, in the order a caption is read. Every prompt asks
+# the same core (action, who, scene, light) so those mean the same on all
+# footage; a profile's prompt adds its own axes. A prompt names what it asks in
+# its `- axis:` lines, and the last one takes the rest of a comma-separated
+# reply, so a list axis goes last.
 AXES = ("action", "who", "scene", "light", "things", "move")
+# Those whose value is a comma-separated list, stored as one row per item.
+LIST_AXES = ("things",)
 UNKNOWN = "unclear"
 # What a profile's prompt has the model answer when its axis does not apply to
 # the segment (no named move in it). Search stores that as an empty value: the
@@ -176,8 +174,7 @@ def fills_axes(reply: str, asked: tuple[str, ...]) -> bool:
 
 
 def parse_axes(reply: str, asked: tuple[str, ...]) -> dict[str, str]:
-    """A model's reply -> a value for every axis: never empty for an asked
-    axis, empty for one the prompt did not ask.
+    """A model's reply -> a value for every asked axis, never empty.
 
     The shipped prompts ask for one comma-separated line, read positionally:
     a comma inside a value shifts everything after it, except in the last
@@ -186,8 +183,7 @@ def parse_axes(reply: str, asked: tuple[str, ...]) -> dict[str, str]:
     got = _fields(reply, asked)
     # A volunteered JSON reply gives a list axis as an array.
     got = {a: ", ".join(map(str, v)) if isinstance(v, list) else v for a, v in got.items()}
-    axes = {a: "" for a in AXES}
-    axes.update({a: str(got.get(a) or UNKNOWN).strip() or UNKNOWN for a in asked})
+    axes = {a: str(got.get(a) or UNKNOWN).strip() or UNKNOWN for a in asked}
     if "light" in asked:
         axes["light"] = _light(axes["light"])
     return axes
@@ -628,19 +624,21 @@ CAPTIONS_DB = "captions.db"
 DEFAULT_SET = "default"
 EXPORT_COLUMNS = ["id", "video_id", "t0", "t1", *AXES, "caption", "model", "written"]
 
-_AXIS_LIST = ", ".join(AXES)
-_AXIS_COLUMNS = "".join(f"    {a} TEXT NOT NULL,\n" for a in AXES)
-_SCHEMA = f"""
+# One row per axis a caption has a value for, and per item of a list axis, so
+# the axes can differ between captions and change without changing the table.
+_SCHEMA = """
 CREATE TABLE IF NOT EXISTS captions (
     caption_set TEXT NOT NULL,
     id TEXT NOT NULL,
     video_id TEXT NOT NULL,
     t0 REAL NOT NULL,
     t1 REAL NOT NULL,
-{_AXIS_COLUMNS}    caption TEXT NOT NULL,
+    axis TEXT NOT NULL,
+    item INTEGER NOT NULL,
+    value TEXT NOT NULL,
     model TEXT NOT NULL,
     written TEXT NOT NULL,
-    PRIMARY KEY (caption_set, id)
+    PRIMARY KEY (caption_set, id, axis, item)
 );
 CREATE INDEX IF NOT EXISTS idx_captions_video ON captions(caption_set, video_id);
 """
@@ -648,6 +646,20 @@ CREATE INDEX IF NOT EXISTS idx_captions_video ON captions(caption_set, video_id)
 # version of ffprobe can read a video's length a little differently, and the last
 # segment ends with the video.
 SAME_END_S = 0.25
+
+
+def _items(axis: str, value: str) -> list[str]:
+    """The rows a value is stored in; none for an empty one."""
+    items = value.split(",") if axis in LIST_AXES else [value]
+    return [i.strip() for i in items if i.strip()]
+
+
+def _by_axis(rows) -> dict[str, str]:
+    """One caption's rows, the items of a list axis in order -> a value per axis."""
+    axes = {}
+    for r in rows:
+        axes.setdefault(r["axis"], []).append(r["value"])
+    return {a: ", ".join(items) for a, items in axes.items()}
 
 
 class CaptionCache:
@@ -658,7 +670,7 @@ class CaptionCache:
     is kept apart from the index: re-indexing, a model change, prune or a
     deleted index never touches it. Each caption is committed the moment it is
     bought, so a pass that stops midway, however it stops, keeps all it paid
-    for. Rows are keyed by segment id, whose video part is a content
+    for. Captions are keyed by segment id, whose video part is a content
     fingerprint, so the same file reached through another mount or after a
     rename finds its captions. A caption set is a name: `default`, or another
     one holding a prompt or model to compare against it.
@@ -671,6 +683,9 @@ class CaptionCache:
             writable(self.path).parent.mkdir(parents=True, exist_ok=True)
             self.conn = sqlite3.connect(str(self.path))
             self.conn.executescript(_SCHEMA)
+            # Refuses a table of another layout here, before a pass can buy a
+            # caption that it cannot store.
+            self.conn.execute("SELECT axis FROM captions LIMIT 0")
         except (OSError, sqlite3.Error) as e:
             raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
         self.conn.row_factory = sqlite3.Row
@@ -684,12 +699,12 @@ class CaptionCache:
             raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
 
     def get(self, segment: dict) -> dict[str, str] | None:
-        """The caption made for this segment's time span, by its `id` and `t1`."""
-        row = self.conn.execute(
-            f"SELECT {_AXIS_LIST} FROM captions WHERE caption_set = ? AND id = ? "
-            "AND abs(t1 - ?) < ?",
-            (self.caption_set, segment["id"], segment["t1"], SAME_END_S)).fetchone()
-        return dict(row) if row else None
+        """The caption made for this segment's time span, by its `id` and `t1`:
+        a value for each axis it has, those no longer in use included."""
+        return _by_axis(self.conn.execute(
+            "SELECT axis, value FROM captions WHERE caption_set = ? AND id = ? "
+            "AND abs(t1 - ?) < ? ORDER BY item",
+            (self.caption_set, segment["id"], segment["t1"], SAME_END_S))) or None
 
     def holds_other_window(self, segment: dict, video_end: float) -> bool:
         """Whether this segment's place holds a caption of another --window,
@@ -715,12 +730,13 @@ class CaptionCache:
     def put(self, seg_id: str, t0: float, t1: float, axes: dict[str, str],
             model: str) -> None:
         with self.conn:
-            self.conn.execute(
-                f"INSERT OR REPLACE INTO captions (caption_set, id, video_id, t0, t1, "
-                f"{_AXIS_LIST}, caption, model, written) "
-                f"VALUES ({', '.join('?' * (len(AXES) + 8))})",
-                (self.caption_set, seg_id, seg_id.split(":")[0], t0, t1,
-                 *(axes.get(a, "") for a in AXES), joined(axes), model, date.today().isoformat()))
+            self.conn.execute("DELETE FROM captions WHERE caption_set = ? AND id = ?",
+                              (self.caption_set, seg_id))
+            self.conn.executemany(
+                "INSERT INTO captions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(self.caption_set, seg_id, seg_id.split(":")[0], t0, t1, axis, i, item, model,
+                  date.today().isoformat())
+                 for axis, value in axes.items() for i, item in enumerate(_items(axis, value))])
 
     def rows(self, video_ids: list[str] | None = None) -> list[dict]:
         """This set's captions, every one or those of these videos, in time order."""
@@ -729,8 +745,12 @@ class CaptionCache:
         if video_ids is not None:
             query += f" AND video_id IN ({', '.join('?' * len(video_ids))})"
             args += video_ids
-        rows = self.conn.execute(query + " ORDER BY video_id, t0", args).fetchall()
-        return [{k: r[k] for k in EXPORT_COLUMNS} for r in rows]
+        captions = {}
+        for r in self.conn.execute(query + " ORDER BY video_id, t0, item", args):
+            captions.setdefault(r["id"], []).append(r)
+        return [{**{k: rows[0][k] for k in ("id", "video_id", "t0", "t1", "model", "written")},
+                 **(axes := _by_axis(rows)), "caption": joined(axes)}
+                for rows in captions.values()]
 
     def vote(self, video_id: str) -> None:
         """Collapse the clip-level axes of one video's captions in this set."""
@@ -738,23 +758,27 @@ class CaptionCache:
         won = vote_clip_axes(rows)
         try:
             with self.conn:
-                for row in rows:
-                    if any(row[a] != won[a] for a in CLIP_AXES):
-                        row.update(won)
+                for axis, value in won.items():
+                    # Written only when it changes something: a pass that buys
+                    # nothing votes too, and may have a cache it cannot write.
+                    if value and any(r.get(axis) != value for r in rows):
                         self.conn.execute(
-                            "UPDATE captions SET scene = ?, light = ?, caption = ? "
-                            "WHERE caption_set = ? AND id = ?",
-                            (row["scene"], row["light"], joined(row), self.caption_set, row["id"]))
+                            "INSERT OR REPLACE INTO captions SELECT DISTINCT caption_set, id, "
+                            "video_id, t0, t1, ?, 0, ?, model, written FROM captions "
+                            "WHERE caption_set = ? AND video_id = ?",
+                            (axis, value, self.caption_set, video_id))
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
 
     def sets(self) -> list[tuple[str, int]]:
         """Every caption set in the cache, with its number of captions."""
         return [(r[0], r[1]) for r in self.conn.execute(
-            "SELECT caption_set, count(*) FROM captions GROUP BY caption_set ORDER BY caption_set")]
+            "SELECT caption_set, count(DISTINCT id) FROM captions GROUP BY caption_set "
+            "ORDER BY caption_set")]
 
     def export(self, path: str | Path) -> int:
         """This set as CSV, for use outside the tool. Returns the row count."""
         rows = self.rows()
-        write_csv(path, EXPORT_COLUMNS, rows)
+        unused = sorted({k for r in rows for k in r} - set(EXPORT_COLUMNS))
+        write_csv(path, [*EXPORT_COLUMNS, *unused], rows)
         return len(rows)

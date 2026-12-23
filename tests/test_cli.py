@@ -245,19 +245,17 @@ def _captioned(tmp_path, synthetic_video):
 
 
 def _search_state(data_dir):
-    """What the caption half of a search reads: each segment's text, and the
-    path its axes are stored under."""
-    from moment_miner.store import AxisStore, SegmentStore
+    """What the caption half of a search reads: each segment's text."""
+    from moment_miner.store import SegmentStore
 
-    return ({(s["path"], s["t0"]): s["text"] for s in SegmentStore(data_dir, "mock").segments()},
-            {(a["path"], a["t0"]) for a in AxisStore(data_dir).all()})
+    return {(s["path"], s["t0"]): s["text"] for s in SegmentStore(data_dir, "mock").segments()}
 
 
 @requires_ffmpeg
 def test_a_reindex_keeps_the_stored_captions(tmp_path, synthetic_video):
     data_dir = _captioned(tmp_path, synthetic_video)
     before = _search_state(data_dir)
-    assert all("mock caption" in text for text in before[0].values())
+    assert all("mock caption" in text for text in before.values())
 
     result = _mm(data_dir, "index", str(synthetic_video.parent), "--backend", "mock",
                  "--no-asr", "--no-estimate", "--reindex")
@@ -284,9 +282,7 @@ def test_a_renamed_video_keeps_its_captions_in_search(tmp_path, synthetic_video)
     assert result.exit_code == 0, result.output
     assert f"removed: {synthetic_video}" in result.output
     path = {str(synthetic_video): str(renamed)}
-    texts, axes = before
-    assert _search_state(data_dir) == ({(path.get(p, p), t0): text for (p, t0), text in texts.items()},
-                                       {(path.get(p, p), t0) for p, t0 in axes})
+    assert _search_state(data_dir) == {(path.get(p, p), t0): text for (p, t0), text in before.items()}
 
 
 @requires_ffmpeg
@@ -448,7 +444,7 @@ def test_an_answer_from_a_pipe_reaches_the_question_past_ffmpeg(tmp_path, synthe
 
 @requires_ffmpeg
 def test_another_window_neither_shows_nor_replaces_the_captions_of_the_first(tmp_path, synthetic_video):
-    from moment_miner.store import AxisStore, SegmentStore
+    from moment_miner.store import SegmentStore
 
     folder = str(synthetic_video.parent)
     index = ("index", folder, "--backend", "mock", "--no-asr", "--no-estimate")
@@ -462,8 +458,10 @@ def test_another_window_neither_shows_nor_replaces_the_captions_of_the_first(tmp
     first = texts()
     assert _mm(data_dir, *index, "--window", "4", "--stride", "2", "--yes").exit_code == 0
     assert set(texts()) & set(first) and set(texts().values()) == {""}
-    # What `mm probe` reads: another model may still show these segments.
-    assert {a["id"] for a in AxisStore(data_dir).all()} == set(first)
+    prompts = tmp_path / "prompts.txt"
+    prompts.write_text("mock caption\n")
+    probed = _mm(data_dir, "probe", str(prompts), "--backend", "mock")
+    assert probed.exit_code == 1 and "no captions for the segments in the index" in probed.output
 
     refused = _mm(data_dir, *caption)
     assert refused.exit_code == 1

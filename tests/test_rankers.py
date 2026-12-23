@@ -163,19 +163,26 @@ def test_a_reply_without_a_score_is_an_error_not_a_miss(jev, monkeypatch, answer
         r.score("a vault", ["vault over wall"])
 
 
-def test_the_default_axis_reads_the_whole_caption_from_the_index(tmp_path):
+def test_a_probe_reads_the_whole_captions_of_the_segments_in_the_index(tmp_path):
     from click.testing import CliRunner
 
+    from moment_miner.captions import CaptionCache
     from moment_miner.cli import main
-    from moment_miner.store import AxisStore
+    from moment_miner.store import SegmentStore
 
-    AxisStore(tmp_path).add([{"id": "v:0.0", "path": "/v/a.mp4", "t0": 0.0, "t1": 8.0,
-                              "action": "kong vault", "who": "one person", "scene": "park",
-                              "light": "sunny", "things": "rail", "move": ""}])
+    SegmentStore(tmp_path, "siglip").add([{
+        "id": "v:0.0", "video_id": "v", "path": "/v/a.mp4", "t0": 0.0, "t1": 8.0, "text": "",
+        "vector": [1.0], "motion": 1.0}])
+    # The video `gone` was captioned and has left the index since.
+    for video in ("v", "gone"):
+        CaptionCache(tmp_path).put(f"{video}:0.0", 0.0, 8.0, {
+            "action": "kong vault", "who": "one person", "scene": "park", "light": "sunny",
+            "things": "rail"}, "mock")
     prompts = tmp_path / "prompts.txt"
     prompts.write_text("vault park\n")
     result = CliRunner().invoke(main, ["--data-dir", str(tmp_path), "probe", str(prompts)])
-    assert "1.000" in result.output and "kong vault, one person, park, sunny, rail" in result.output
+    assert "1.000  a.mp4" in result.output, result.output
+    assert result.output.count("kong vault, one person, park, sunny, rail") == 1
 
 
 def test_a_line_end_after_the_key_is_not_sent(monkeypatch):
