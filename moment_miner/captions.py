@@ -633,6 +633,10 @@ class CaptionCache:
                             "video_id, t0, t1, ?, 0, ?, model, written FROM captions "
                             "WHERE caption_set = ? AND video_id = ?",
                             (axis, value, self.caption_set, video_id))
+                        # The other items of an axis that was a list when bought.
+                        self.conn.execute(
+                            "DELETE FROM captions WHERE caption_set = ? AND video_id = ? "
+                            "AND axis = ? AND item > 0", (self.caption_set, video_id, axis))
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
 

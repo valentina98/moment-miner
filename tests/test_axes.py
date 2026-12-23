@@ -51,6 +51,28 @@ def test_a_prompt_is_built_from_the_data_folders_own_axes(tmp_path):
     assert Axes().prompts == {n: p for n, p in axes.prompts.items() if n != "wedding"}
 
 
+def test_an_answer_that_an_axis_does_not_apply_is_not_searched_text(tmp_path):
+    _define(tmp_path, WEDDING.replace("wedding:", "general:"))
+    values = {"action": "toast", "moment": "None", "guests": "bride", "move": "none"}
+    assert Axes(tmp_path).search_fields(values) == ("toast, bride", {"things": "", "move": ""})
+
+
+@pytest.mark.parametrize("reply", ["vows.", "Vows, guests"])
+def test_a_closed_axis_in_the_last_place_takes_its_answer_from_a_longer_reply(tmp_path, reply):
+    _define(tmp_path, "axes:\n  moment:\n    values: [the vows, first dance]\n")
+    assert caption_values(f"toast, {reply}", ("action", "moment"), Axes(tmp_path)) == {
+        "action": "toast", "moment": "the vows"}
+
+
+def test_a_list_axis_made_per_clip_keeps_only_the_voted_value(tmp_path):
+    for t0, things in ((0.0, "boat, tower"), (4.0, "boat, tower"), (8.0, "boat")):
+        CaptionCache(tmp_path).put(f"v:{t0}", t0, t0 + 8, {"things": things}, "m")
+    _define(tmp_path, "axes:\n  things:\n    text: the main thing\n    per-clip: true\n")
+    cache = CaptionCache(tmp_path)
+    cache.vote("v")
+    assert [r["things"] for r in cache.rows()] == ["boat, tower"] * 3
+
+
 @requires_ffmpeg
 def test_an_axis_added_in_the_data_folder_reaches_the_captions_and_the_search(tmp_path, synthetic_video):
     """On an index made before, whose table has no column for it."""

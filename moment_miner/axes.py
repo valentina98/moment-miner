@@ -20,9 +20,9 @@ from .hostpaths import in_container, on_host
 AXES_FILE = "axes.yaml"
 DEFAULT_PROMPT = "general"
 UNKNOWN = "unclear"
-# What a profile's prompt has the model answer when its axis does not apply to
-# the segment (no named move in it). Search stores that as an empty value: the
-# word would be shown in every such hit and matched by a query that holds it.
+# What a prompt has the model answer when an axis does not apply to the segment
+# (no named move in it). Search stores that as an empty value: the word would be
+# shown in every such hit and matched by a query that holds it.
 ABSENT = "none"
 # The other fields of a caption and of a segment, which an axis stands beside.
 TAKEN = {"id", "video_id", "path", "t0", "t1", "text", "vector", "motion", "caption", "model",
@@ -116,9 +116,9 @@ class Axes:
         """A caption as search stores it: the default prompt's axes joined into
         one text, and each profile axis under its own name."""
         own = self.profile_axes()
+        values = {a: v for a, v in values.items() if v.strip().lower() != ABSENT}
         return (self.joined({a: v for a, v in values.items() if a not in own}),
-                {a: "" if values.get(a, "").strip().lower() == ABSENT else values.get(a, "")
-                 for a in own})
+                {a: values.get(a, "") for a in own})
 
     def joined(self, values: dict[str, str]) -> str:
         """The one-line form a person reads."""
@@ -137,7 +137,8 @@ class Axes:
         values = self.defined.get(axis, {}).get("values")
         if not values:
             return value
-        v = value.strip().lower()
+        # In the last place of a prompt the value is the rest of the reply.
+        v = value.split(",")[0].strip(" .").lower()
         same = [x for x in values if x.lower() == v]
         return next(iter(same + [x for x in values if v and v in x.lower()]), UNKNOWN)
 
