@@ -368,8 +368,9 @@ RANK = re.compile(r"#(\d+)\s*$")
 def read_project(project: str | Path) -> tuple[str, list[tuple[float, float | None, str]]]:
     """A LosslessCut project's video and its segments as (start, end, name).
 
-    LosslessCut saves JSON5 and drops an end that runs to the video's end;
-    segments it would not export (`selected: false`) are left out here too.
+    LosslessCut saves JSON5. What it would not export is left out here too:
+    segments with `selected: false`, and markers, which have no end. In a
+    version 1 project, older than markers, no end means the video's end.
     The video is resolved the way LosslessCut does, from the project's folder
     on the host, then mapped back into the container.
     """
@@ -381,7 +382,8 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float | No
             os.path.join(os.path.dirname(on_host(project)), data["mediaFileName"])))
         segments = [(float(s.get("start", 0.0)),
                      None if s.get("end") is None else float(s["end"]), str(s.get("name") or ""))
-                    for s in data.get("cutSegments", []) if s.get("selected", True)]
+                    for s in data.get("cutSegments", []) if s.get("selected", True)
+                    and (s.get("end") is not None or data.get("version") == 1)]
     except (ValueError, TypeError, AttributeError, RecursionError) as e:
         # Not JSON5, or JSON5 of another shape or nested without end.
         raise click.ClickException(
@@ -427,7 +429,7 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
         prefix = f"{int(rank.group(1)):02d}_" if rank else ""
         try:
             if end <= start:
-                raise ValueError(f"segment ends at {end:.3f} s, before its start")
+                raise ValueError(f"nothing to cut from {start:.3f} to {end:.3f} s")
             out, a0, a1 = export_clip(video, start, end, str(target), smart=smart,
                                       prefix=prefix, encode=encode)
             written.append((out, video, a0, a1))
@@ -451,7 +453,7 @@ def join_project(project: str | Path, out_dir: str | Path,
     for start, end, _ in segments:
         if end <= start:
             raise click.ClickException(
-                f"{on_host(project)}: segment ends at {end:.3f} s, before its start")
+                f"{on_host(project)}: nothing to cut from {start:.3f} to {end:.3f} s")
     parts = merge_spans((start, end) for start, end, _ in segments)
     if not parts:
         raise click.ClickException(f"{on_host(project)}: has no segment to join")

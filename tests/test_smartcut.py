@@ -202,9 +202,9 @@ def dated_video(tmp_path):
     return out
 
 
-def _project(video, *segments):
+def _project(video, *segments, version=2):
     out = video.with_name(f"{video.stem}-short.llc")
-    out.write_text(json.dumps({"version": 2, "mediaFileName": video.name, "cutSegments": [
+    out.write_text(json.dumps({"version": version, "mediaFileName": video.name, "cutSegments": [
         {"start": a, "end": b} if b else {"start": a} for a, b in segments]}))
     return out
 
@@ -212,7 +212,8 @@ def _project(video, *segments):
 @requires_ffmpeg
 def test_join_writes_the_parts_as_one_video_frame_by_frame(tmp_path, dated_video):
     # Out of order, two that overlap, one inside a single keyframe interval, one open end.
-    project = _project(dated_video, (15.5, None), (6.0, 7.0), (1.3, 3.72), (6.5, 7.5), (9.14, 9.38))
+    project = _project(dated_video, (15.5, None), (6.0, 7.0), (1.3, 3.72), (6.5, 7.5), (9.14, 9.38),
+                       version=1)
     out, video, parts = join_project(project, tmp_path / "out")
     assert parts == [(1.3, 3.72), (6.0, 7.5), (9.14, 9.38), (15.5, 20.0)]
     assert (out, video) == (str(tmp_path / "out" / "MVI_1-short.mp4"), str(dated_video))
@@ -272,7 +273,9 @@ def test_join_goes_with_no_other_way_to_cut(tmp_path, option):
 
 
 @pytest.mark.parametrize("segments, message", [
-    ([], "no segment to join"), ([(1.0, 2.0), (4.0, 4.0)], "before its start")])
+    ([], "no segment to join"), ([(4.0, None)], "no segment to join"),
+    ([(1.0, 2.0), (4.0, 4.0)], "nothing to cut from 4.000 to 4.000 s"),
+    ([(1.0, 2.0), (25.0, 30.0)], "nothing to cut from 25.000 to 10.000 s")])
 def test_a_project_that_cannot_be_joined_whole_is_not_joined(tmp_path, monkeypatch, segments, message):
     monkeypatch.setattr("moment_miner.export.probe", lambda _: {"duration": 10.0})
     (tmp_path / "a.mp4").write_bytes(b"x")

@@ -1,6 +1,6 @@
 # Cutting clips
 
-`mm search` writes a LosslessCut project per video, with each hit widened by one second on both sides (`--pad`). `mm cut` cuts exactly what the project says and adds nothing. It takes projects saved in LosslessCut too.
+`mm search` writes a LosslessCut project per video, with each hit widened by one second on both sides (`--pad`). `mm cut` cuts exactly what the project says and adds nothing. It takes projects saved in LosslessCut too, and leaves out what LosslessCut would not export: segments you switched off, and markers.
 
 **After changing a project in LosslessCut, export it over the same file:** *File > Export project (LLC)*. LosslessCut also saves by itself, but as `<video>-proj.llc` beside the video or in its working directory, and `mm cut` cuts the file you name. An exported project holds only the video's name, not its folder; `mm cut` then takes the indexed video of that name, when there is just one.
 

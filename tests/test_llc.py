@@ -77,7 +77,7 @@ def test_write_llc_never_replaces_an_existing_project(tmp_path):
 
 
 # The way LosslessCut saves a project: JSON5 with single quotes and trailing
-# commas, an end left out when the segment runs to the end of the video.
+# commas. The last segment is a marker, which has no end.
 LOSSLESSCUT_PROJECT = """{
   version: 2,
   mediaFileName: 'a.mp4',
@@ -95,20 +95,25 @@ LOSSLESSCUT_PROJECT = """{
     },
     {
       start: 7.25,
+      end: 9,
       name: '',
+    },
+    {
+      start: 8,
+      name: 'look here again',
     },
   ],
 }
 """
 
 
-def test_a_losslesscut_project_reads_as_its_video_and_selected_segments(tmp_path):
+def test_a_losslesscut_project_reads_as_its_video_and_the_segments_it_would_export(tmp_path):
     (tmp_path / "a.mp4").write_bytes(b"x")
     project = tmp_path / "a-proj.llc"
     project.write_text(LOSSLESSCUT_PROJECT)
     video, segments = read_project(project)
     assert video == str(tmp_path / "a.mp4")
-    assert segments == [(1.5, 2.5, "kong vault? #2"), (7.25, None, "")]
+    assert segments == [(1.5, 2.5, "kong vault? #2"), (7.25, 9.0, "")]
 
 
 def test_a_project_naming_no_video_is_refused(tmp_path):
@@ -121,7 +126,7 @@ def test_a_project_naming_no_video_is_refused(tmp_path):
 @pytest.mark.parametrize("text", [
     "", "{version: 2, mediaFileName: 'a.mp4', cutSegm", "[1, 2]", "{mediaFileName: 3}",
     "{mediaFileName: 'a.mp4', cutSegments: 5}",
-    "{mediaFileName: 'a.mp4', cutSegments: [{start: 'soon'}]}",
+    "{mediaFileName: 'a.mp4', cutSegments: [{start: 'soon', end: 2}]}",
     "{mediaFileName: 'a.mp4', cutSegments: [{start: 1, end: 'late'}]}",
     "[" * 100_000,
 ])
@@ -155,14 +160,18 @@ def _fake_cuts(monkeypatch, fail_at=()):
     return calls
 
 
-def test_cut_puts_the_rank_in_front_and_runs_an_open_end_to_the_video_end(tmp_path, monkeypatch):
+@pytest.mark.parametrize("version, last", [
+    (2, []),
+    (1, [(8.0, 10.0, "")]),  # older than markers: no end means the video's end
+])
+def test_cut_puts_the_rank_in_front_and_leaves_out_markers(tmp_path, monkeypatch, version, last):
     calls = _fake_cuts(monkeypatch)
     (tmp_path / "a.mp4").write_bytes(b"x")
     project = tmp_path / "a-proj.llc"
-    project.write_text(LOSSLESSCUT_PROJECT)
+    project.write_text(LOSSLESSCUT_PROJECT.replace("version: 2", f"version: {version}"))
     written, taken, failed = cut_project(project, tmp_path / "out")
-    assert calls == [(1.5, 2.5, "02_"), (7.25, 10.0, "")]
-    assert (len(written), taken, failed) == (2, [], [])
+    assert calls == [(1.5, 2.5, "02_"), (7.25, 9.0, ""), *last]
+    assert (len(written), taken, failed) == (len(calls), [], [])
 
 
 def test_cut_continues_past_a_failed_segment(tmp_path, monkeypatch):
