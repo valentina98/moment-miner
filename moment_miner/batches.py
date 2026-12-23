@@ -137,6 +137,10 @@ class Batches:
                     flush()
                 while usd > self._left():
                     if not self._waiting():
+                        if not (self.backend.spent_usd or self.sent_now):
+                            raise MissingCaptionCredentials(
+                                f"--paid-budget-usd {self._left():g} cannot pay for one caption, "
+                                f"which may cost up to ${usd:.4f}. Nothing was bought.")
                         raise MissingCaptionCredentials(
                             f"--paid-budget-usd is used up: this run spent "
                             f"${self.backend.spent_usd:.4f}, and the rest might not pay for one "
@@ -182,9 +186,10 @@ class Batches:
             self._fetch_next()
 
     def _fetch_next(self) -> None:
-        """Wait until one batch has ended, and store its captions."""
-        while True:
-            for batch in self._waiting():
+        """Wait until one batch has ended, and store its captions. Another run
+        may fetch them all in the meantime."""
+        while waiting := self._waiting():
+            for batch in waiting:
                 try:
                     ended = self.backend.batch_ended(batch)
                 except BatchNotFound as e:

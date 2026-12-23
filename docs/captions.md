@@ -63,7 +63,7 @@ Three things are left out on purpose. **Outcome** — clean landing, bail, slip 
 
 - **The command waits** and writes the captions into the index once all have come. Stop it whenever you like: the captions on the way are still made and paid for, and `mm caption FOLDER --batch` fetches them. Until then `--force`, or a run without `--batch`, buys nothing.
 - **The budget cannot be passed.** No more is sent at a time than the rest of the budget would pay for if every reply were as long as it may be, about $0.0024 for a default caption on Haiku 5.5. It is a tenth of that in practice, so a budget near the real cost means several batches one after the other. Give a large folder ten times its estimate, and one round is enough.
-- **A failed caption, or one that misses an axis, is asked for once more**, in a second batch. One you canceled in the Console is not.
+- **A failed caption, or one that misses an axis, is asked for once more**, in a second batch. One you canceled in the Console, or one that an earlier run sent, is reported and left to the next run.
 - **Anthropic keeps a batch, stills included, for 29 days.** `mm` deletes it once its captions are stored.
 - **Fetch with the key that sent it.** Another workspace's key cannot see a batch. When a batch is really gone, `--drop-batch ID` gives it up and buys its captions again.
 
