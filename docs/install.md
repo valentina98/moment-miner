@@ -4,17 +4,17 @@
 
 ```bash
 docker build --target runtime -t moment-miner .
-docker run --rm --gpus all -v /path/to/archive:/videos:ro -v mm_data:/data -v mm_cache:/root/.cache moment-miner index /videos
-docker run --rm --gpus all -v /path/to/archive:/videos:ro -v mm_data:/data -v mm_cache:/root/.cache moment-miner search "kong vault"
+docker run --rm -v /path/to/archive:/videos:ro -v mm_data:/data -v mm_cache:/root/.cache moment-miner index /videos
+docker run --rm -v /path/to/archive:/videos:ro -v mm_data:/data -v mm_cache:/root/.cache moment-miner search "kong vault"
 ```
 
-Leave out `--gpus all` on a machine without a GPU. `mm_cache` keeps the models between runs.
+With an NVIDIA graphics card, add `--build-arg BASE=cuda` to `docker build` and `--gpus all` to `docker run`. The image then takes 13.6 GB instead of 3.5 GB. `mm_cache` keeps the models between runs.
 
 `make` does the same and keeps the index in `~/.mm_data` and the model weights in `~/.cache/moment-miner`, as files that you own. `DATA` and `CACHE` name other absolute paths, for example on the drive that holds the footage.
 
 ## A rented GPU (Vast.ai)
 
-Push the image to a registry and use it as the instance image. Or start from a `pytorch/pytorch` template with this on-start script:
+Build the image with `--build-arg BASE=cuda`, push it to a registry and use it as the instance image. Or start from a `pytorch/pytorch` template with this on-start script:
 
 ```bash
 export PIP_BREAK_SYSTEM_PACKAGES=1   # newer templates keep Python packages in the system Python
@@ -46,13 +46,13 @@ pytest
 
 ## Updating the image's versions
 
-The image installs exact versions: the base image is named by its digest in the `Dockerfile`, every Python package by its version in `constraints.txt`. `ffmpeg` comes from the base image's Ubuntu release.
+The image installs exact versions: the two base images are named by their digest in the `Dockerfile`, PyTorch by its version there, every other Python package in `constraints.txt`. `ffmpeg` comes from the base image's Ubuntu release.
 
-To update one package, write its new version into `constraints.txt` and build. To change the base image, change it in the `Dockerfile`, empty `constraints.txt`, build, and write the new list:
+To update one package, write its new version into `constraints.txt` and build. To change PyTorch or the base images, change both bases to the same PyTorch and Ubuntu versions, empty `constraints.txt`, build, and write the new list:
 
 ```bash
 make dev-image
-docker run --rm moment-miner:dev pip list --format=freeze --exclude moment-miner | sort -f > constraints.txt
+docker run --rm moment-miner:dev pip list --format=freeze --exclude moment-miner --exclude torch --exclude torchvision | sort -f > constraints.txt
 ```
 
 `pip` keeps every version the base image already has, so a newer one, as for Pillow, is written in by hand and the image built again.

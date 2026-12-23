@@ -55,7 +55,7 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 | `SUB` | one folder in it; for `caption`, `mark` and `shorten` also one video |
 | `K` | the number of hits, for `search` |
 | `ARGS` | any other option, such as `ARGS="--no-asr"` to index without speech recognition |
-| `GPUS=--gpus=all` | use the GPU |
+| `GPUS=--gpus=all` | use an NVIDIA graphics card; the image then takes 13.6 GB instead of 3.5 GB |
 
 For the others, and to see every option, open a shell in the container with `make shell`. There the footage is in `/videos` and the command is `mm --data-dir /data`, for example `mm --data-dir /data search --help`.
 

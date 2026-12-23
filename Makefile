@@ -83,11 +83,14 @@ RUN = $(RUN_NO_KEYS) \
 
 .PHONY: image dev-image test calibrate index caption mark shorten search cut annotate eval status models prune probe serve shell
 
+# The NVIDIA libraries are three quarters of the image, so they come only with GPUS.
+BASE_OPT = $(if $(GPUS),--build-arg BASE=cuda,)
+
 image:
-	docker build --target runtime -t $(IMAGE) .
+	docker build $(BASE_OPT) --target runtime -t $(IMAGE) .
 
 dev-image:
-	docker build -t $(IMAGE):dev .
+	docker build $(BASE_OPT) -t $(IMAGE):dev .
 
 test: dev-image
 	exec docker run --rm --init $(IMAGE):dev
