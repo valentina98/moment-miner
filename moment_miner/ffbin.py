@@ -10,6 +10,9 @@ from pathlib import Path
 # a probe, a seek, one window -- so a call this slow is a dead drive or a file
 # the decoder loops on, not a slow machine.
 TIMEOUT_S = 300.0
+# ffmpeg reads its input for commands, and that input holds the answers to our
+# own questions, or the list a shell loop goes through.
+NO_INPUT = subprocess.DEVNULL
 
 
 @functools.lru_cache(maxsize=1)
@@ -39,7 +42,7 @@ class FFmpegTimeout(RuntimeError):
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     """subprocess.run with TIMEOUT_S; the hung process is killed, not left behind."""
     try:
-        return subprocess.run(cmd, timeout=TIMEOUT_S, **kwargs)
+        return subprocess.run(cmd, timeout=TIMEOUT_S, stdin=NO_INPUT, **kwargs)
     except subprocess.TimeoutExpired:
         raise FFmpegTimeout(
             f"{Path(cmd[0]).name} gave no result in {TIMEOUT_S:.0f} s") from None
@@ -49,7 +52,8 @@ def run_while_growing(cmd: list[str], out: str | Path, **kwargs) -> subprocess.C
     """Like `run`, for a call whose length grows with its input -- a stream copy
     of a 15 GB file outlasts any fixed limit. It is killed only once `out` stops
     growing for TIMEOUT_S."""
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+    proc = subprocess.Popen(cmd, stdin=NO_INPUT, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, **kwargs)
     size, since = None, time.monotonic()
     while True:
         try:

@@ -308,11 +308,12 @@ def _index_again(manifest, data_dir, be, again, settings, asr, estimate) -> bool
             takes = (f", ~{segments * rate['s_per_segment'] / 60:.1f} min"
                      + (" plus speech recognition" if asr else ""))
         except Exception as e:
-            takes = f", time unknown ({e})"
+            click.echo(f"estimate: unavailable ({e})")
     try:
         return click.confirm(f"Index these {len(again)} video(s) again{takes}? "
                              "No leaves them as they are and goes on with the others")
     except click.Abort:
+        click.echo()  # the question has not ended its line
         raise click.ClickException("no answer, so nothing was indexed; --yes indexes them "
                                    "again without asking") from None
 
@@ -1254,6 +1255,8 @@ def _profile_section(command: str, keys: dict) -> dict:
         raise ValueError(f"profile section {command!r} is not a command; sections are "
                          + ", ".join(n for n in sorted(main.commands) if n != "help"))
     names = _option_names(cmd)
+    # YAML reads a bare `yes` as true.
+    keys = {"yes" if k is True else str(k): v for k, v in keys.items()}
     unknown = sorted(set(keys) - set(names))
     if unknown:
         raise ValueError(f"profile section {command!r} has no option {', '.join(unknown)}; "

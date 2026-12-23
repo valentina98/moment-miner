@@ -3,7 +3,7 @@ import json
 import pytest
 from click.testing import CliRunner
 
-from moment_miner.cli import _option_names, main
+from moment_miner.cli import _option_names, _profile_section, main
 from moment_miner.embeddings.mock import MockBackend
 from moment_miner.profiles import load_profile, profile_names
 from moment_miner.store import SegmentStore
@@ -105,8 +105,16 @@ def test_a_profile_file_can_be_named_by_path(tmp_path):
     assert load_profile(str(p), tmp_path / "data") == {"search": {"pad": 2.5}}
 
 
+def test_a_profile_can_say_yes_without_quotes(tmp_path):
+    path = tmp_path / "again.yaml"
+    path.write_text("index:\n  yes: true\n")
+    section = load_profile(str(path), tmp_path)["index"]
+    assert _profile_section("index", section) == {"yes": True}
+
+
 @pytest.mark.parametrize("text, message", [
     ("index:\n  strid: 4\n", "has no option strid"),
+    ("index:\n  no: 4\n", "has no option False"),
     ("indx:\n  stride: 4\n", "'indx' is not a command"),
     ("index: 4\n", "one section per command"),
     ("index: [\n", "not valid YAML"),

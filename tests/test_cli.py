@@ -345,7 +345,7 @@ def test_index_asks_before_it_indexes_videos_again_for_another_model(tmp_path, s
     unanswered = index("")
     assert unanswered.exit_code == 1
     assert "1 video(s) need indexing again (not indexed with other yet)\n" in unanswered.output
-    assert "Error: no answer, so nothing was indexed; --yes" in unanswered.output
+    assert "\nError: no answer, so nothing was indexed; --yes" in unanswered.output
     assert re.search(r"Index these 1 video\(s\) again, ~\d+\.\d min\?", unanswered.output)
     assert SegmentStore(data_dir, "other").count() == 0
 
@@ -378,6 +378,22 @@ def test_index_asks_before_it_indexes_videos_again_for_another_model(tmp_path, s
     shutil.move(folder / "new.mp4", tmp_path / "new.mp4")
     changed = index("")
     assert "'indexed': 1" in changed.output and "Index these" not in changed.output
+
+
+@requires_ffmpeg
+def test_an_answer_from_a_pipe_reaches_the_question_past_ffmpeg(tmp_path, synthetic_video):
+    import subprocess
+    import sys
+
+    data_dir = _indexed(tmp_path, synthetic_video)
+    # Not measured on this machine yet, so ffmpeg runs before the question.
+    assert not (data_dir / "calibration.json").exists()
+    run = subprocess.run(
+        [sys.executable, "-m", "moment_miner.cli", "--data-dir", str(data_dir), "index",
+         str(synthetic_video.parent), "--backend", "mock", "--no-asr", "--window", "4"],
+        input="y\n", capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "'indexed': 1" in run.stdout
 
 
 @requires_ffmpeg
