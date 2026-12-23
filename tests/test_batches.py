@@ -263,8 +263,6 @@ def test_new_captions_on_the_way_are_fetched_before_force_buys_others(
     assert forced.exit_code == 1 and "--batch without --force fetches them" in forced.output
     plain = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
     assert plain.exit_code == 0 and "2 captions of set 'default' are on the way" in plain.output
-    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
-        db.execute("UPDATE captions SET t1 = t1 - 4")  # as if --force replaced another --window
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert result.exit_code == 0, result.output
     # The one that misses an axis too: with an older caption there, no run would buy it.

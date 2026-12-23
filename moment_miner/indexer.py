@@ -12,7 +12,7 @@ from .captions import (
     DEFAULT_STILLS_PER_SECOND,
     MAX_STILL_SIDE,
     MissingCaptionCredentials,
-    SAME_END_S,
+    another_window,
     still_times,
 )
 from .embeddings.base import EmbeddingBackend
@@ -393,21 +393,21 @@ def caption_indexed(
     marks = MarkStore(data_dir) if only_marked else None
     wanted = [r for rows in by_path.values() for r in rows
               if not (marks is not None and marks.get(r) is False)]
+    ends = {path: max(r["t1"] for r in rows) for path, rows in by_path.items()}
     batches = Batches(cache)
     for b in drop_batch:
         if not batches.rows(b):
             raise RuntimeError(f"no batch {b} is on the way for set {caption_set!r}")
     sent = batches.on_the_way(without=drop_batch)
-    if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in wanted):
+    if any(another_window(sent[r["id"]], r, ends[r["path"]]) for r in wanted if r["id"] in sent):
         raise RuntimeError(
             f"captions of set {caption_set!r} for segments of another length are on the way "
             "and would replace the new ones. Index the folder with that --window again and "
             "fetch them with --batch first.")
-    replaced = 0 if force else sum(
-        cache.holds_other_window(r) for r in wanted if r["id"] not in sent)
-    if replaced:
+    replaced = [r for r in wanted if cache.holds_other_window(r, ends[r["path"]])]
+    if replaced and not force:
         raise RuntimeError(
-            f"set {caption_set!r} holds captions of another --window for {replaced} of these "
+            f"set {caption_set!r} holds captions of another --window for {len(replaced)} of these "
             "segments, and the new ones would replace them. --force replaces them; "
             "--caption-set NAME keeps the new ones apart, in a set that search does not read.")
     to_buy = [r for r in wanted if force or cache.get(r) is None]
@@ -425,6 +425,9 @@ def caption_indexed(
         cache.check_writable()
         if confirm and to_buy:
             confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
+        # Not one by one as they are replaced: a run that stops then goes on
+        # without --force, which would buy everything again.
+        cache.forget(replaced)
     for b in drop_batch:
         batches.forget(b)
     if batch and (to_buy or sent):

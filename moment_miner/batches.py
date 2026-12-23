@@ -211,8 +211,7 @@ class Batches:
             filled = text is not None and fills_axes(text, axes)
             if not filled and why != CANCELED and r["id"] in self.once_more:
                 self.again.append(self.once_more[r["id"]])
-            elif text is not None and (filled or self.last_round or self.cache.get(r)
-                                       or self.cache.holds_other_window(r)):
+            elif text is not None and (filled or self.last_round or self.cache.get(r)):
                 self.backend.unfilled += not filled
                 self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes), r["model"])
                 self.bought.add(r["id"])
