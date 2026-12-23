@@ -128,7 +128,9 @@ class Manifest:
             vid = fingerprint(str(p))
             with self.conn:
                 if row:
-                    self._drop_content(row["id"], str(p))
+                    # A file can be written again with the same content.
+                    if row["id"] != vid:
+                        self._drop_content(row["id"], str(p))
                     # Every model's rows are of the file as it was.
                     self.conn.execute(
                         "DELETE FROM model_settings WHERE path = ?", (str(p),))
@@ -171,15 +173,16 @@ class Manifest:
         """Forget what is stored of the content `path` held: its speech, unless
         another file holds the same, as a moved one does. Identical files share
         one set of segments, under the path indexed last, so when that is
-        `path` the others have to be indexed again."""
+        `path` the others have to be indexed again; also when that is not
+        known, as after a stopped --reindex of `path`."""
         self.conn.execute(
             "DELETE FROM transcripts WHERE video_id = ? AND NOT EXISTS"
             " (SELECT 1 FROM videos WHERE id = ? AND path != ?)", (vid, vid, path))
         self.conn.execute(
             "DELETE FROM model_settings WHERE path IN"
             " (SELECT path FROM videos WHERE id = ? AND path != ?) AND indexed_at <"
-            " (SELECT last.indexed_at FROM model_settings last"
-            "  WHERE last.path = ? AND last.backend = model_settings.backend)",
+            " COALESCE((SELECT last.indexed_at FROM model_settings last"
+            "  WHERE last.path = ? AND last.backend = model_settings.backend), 9e999)",
             (vid, path, path))
         self.conn.execute(
             "UPDATE videos SET status = 'pending' WHERE id = ? AND path != ? AND status = 'done'"
