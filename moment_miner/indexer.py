@@ -291,6 +291,7 @@ def caption_indexed(
     if only_marked:
         counts["not_important"] = 0
     unfilled_before = caption_backend.unfilled
+    refused = None
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
         cached = {} if force else {r["id"]: cache.get(r["id"]) for r in rows}
         skip = {r["id"] for r in rows
@@ -322,9 +323,11 @@ def caption_indexed(
                     continue
                 _write_caption(manifest, store, r, axes)
             counts["videos"] += 1
-        except MissingCaptionCredentials:
-            # Every later request would be refused too, so the run stops here.
-            raise
+        except MissingCaptionCredentials as e:
+            # Every later request would be refused too, so the run stops here,
+            # once the index has taken in the captions already bought.
+            refused = e
+            break
         except Exception as e:
             counts["errors"] += 1
             log(f"    ERROR: {e}")
@@ -349,6 +352,8 @@ def caption_indexed(
         store.rebuild_fts()
         if axis_store is not None:
             axis_store.compact()
+    if refused:
+        raise refused
     return counts
 
 

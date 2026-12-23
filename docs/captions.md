@@ -55,7 +55,7 @@ Three things are left out on purpose. **Outcome** — clean landing, bail, slip 
 
 ## The API key
 
-`mm caption` and `mm mark` use `ANTHROPIC_API_KEY`, from the environment or, through `make`, from `.env`. It spends money, so it is used only with `--allow-paid` and `--paid-budget-usd` above zero: a key alone may be there for another tool and is not consent. Without a key, or without both options, the command stops with one error before any frame is sent. A key the API refuses stops the run at the first request, and the captions bought so far are kept.
+`mm caption` and `mm mark` use `ANTHROPIC_API_KEY`, from the environment or, through `make`, from `.env`. It spends money, so it is used only with `--allow-paid` and `--paid-budget-usd` above zero: a key alone may be there for another tool and is not consent. Without a key, or without both options, the command stops with one error before any frame is sent. A key the API refuses stops the run at the first request, and the captions bought so far are kept. So does running out of API credits or reaching a spend limit: the error line gives the API's reason, and the same command run again later buys only what is missing. With `--force` it buys everything again.
 
 The budget is a gate, not a meter: it is checked before the first request and nothing counts dollars as the pass runs.
 

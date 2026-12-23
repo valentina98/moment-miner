@@ -1,3 +1,4 @@
+import contextlib
 import csv
 import json
 import os
@@ -421,26 +422,25 @@ def test_a_caption_request_that_never_answers_fails_its_video_not_the_pass(
     assert held, "the request never reached the server"
 
 
-@requires_ffmpeg
-@pytest.mark.parametrize("status, kind", [(401, "authentication_error"), (403, "permission_error")])
-def test_a_refused_key_stops_the_caption_run_at_its_first_request(
-        tmp_path, synthetic_video, monkeypatch, status, kind):
+@contextlib.contextmanager
+def _api(monkeypatch, *replies):
+    """A local stand-in for the API: gives each (status, body) in turn, the last
+    one to every later request, and yields the keys it was sent."""
     import http.server
     import threading
 
-    from moment_miner.indexer import caption_indexed
-
     seen = []
 
-    class Refuse(http.server.BaseHTTPRequestHandler):
+    class Reply(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
+            status, body = replies[min(len(seen), len(replies) - 1)]
             seen.append(self.headers.get("x-api-key")
                         or self.headers.get("Authorization", "").removeprefix("Bearer "))
-            data = json.dumps({"type": "error", "error": {
-                "type": kind, "message": "refused"}}).encode()
+            data = json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            self.send_header("x-should-retry", "false")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -448,18 +448,128 @@ def test_a_refused_key_stops_the_caption_run_at_its_first_request(
         def log_message(self, *args):
             pass
 
-    manifest, store = _indexed(tmp_path, synthetic_video)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Refuse)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Reply)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}")
-    be = ClaudeCaptionBackend("claude-haiku-5-5", env=KEY, **PAID)
     try:
+        yield seen
+    finally:
+        server.shutdown()
+
+
+def _error(status, kind, message, code=None):
+    error = {"type": kind, "message": message}
+    if code:
+        error["details"] = {"error_code": code}
+    return status, {"type": "error", "error": error}
+
+
+SPEND_LIMIT = _error(400, "invalid_request_error", "You have reached your specified API usage "
+                     "limits. You will regain access on 2027-01-01 at 00:00 UTC.")
+NO_CREDITS = _error(400, "invalid_request_error", "Your credit balance is too low to access the "
+                    "Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.")
+BAD_IMAGE = _error(400, "invalid_request_error", "Could not process image")
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("status, kind", [(401, "authentication_error"), (403, "permission_error")])
+def test_a_refused_key_stops_the_caption_run_at_its_first_request(
+        tmp_path, synthetic_video, monkeypatch, status, kind):
+    from moment_miner.indexer import caption_indexed
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    be = ClaudeCaptionBackend("claude-haiku-5-5", env=KEY, **PAID)
+    with _api(monkeypatch, _error(status, kind, "refused")) as seen:
         with pytest.raises(MissingCaptionCredentials, match="refused ANTHROPIC_API_KEY"):
             caption_indexed(manifest, store, be, synthetic_video.parent,
                             data_dir=tmp_path / "data", log=lambda *a: None)
-    finally:
-        server.shutdown()
     assert seen == ["sk-test"]
+
+
+@pytest.mark.parametrize("reply, stops", [
+    (SPEND_LIMIT, True),
+    (_error(400, "invalid_request_error", "You have reached your specified workspace API usage "
+            "limits. You will regain access on 2027-01-01 at 00:00 UTC."), True),
+    (NO_CREDITS, True),
+    (_error(402, "billing_error", "There is an issue with your billing"), True),
+    (_error(429, "rate_limit_error", "You have reached your API usage limits",
+            "enforced_spend_limit_reached"), True),
+    (_error(429, "rate_limit_error", "Contract limit", "contract_spend_limit_reached"), True),
+    (BAD_IMAGE, False),
+    (_error(429, "rate_limit_error", "This request would exceed your rate limit"), False),
+])
+def test_only_an_error_every_request_would_get_stops_a_run(monkeypatch, reply, stops):
+    import anthropic
+
+    be = ClaudeCaptionBackend("claude-haiku-5-5", env=KEY, **PAID)
+    with _api(monkeypatch, reply):
+        with pytest.raises(MissingCaptionCredentials if stops else anthropic.APIStatusError) as e:
+            be.caption(frames(1), 1.0)
+    assert reply[1]["error"]["message"] in str(e.value)
+
+
+def _add_first_video(synthetic_video):
+    """A one-segment video that a pass reaches before the fixture's two-segment one."""
+    import subprocess
+
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(synthetic_video), "-c", "copy",
+                    "-t", "7", str(synthetic_video.with_name("first.mp4"))],
+                   check=True, capture_output=True)
+
+
+def _mm(monkeypatch, tmp_path, command, folder):
+    from click.testing import CliRunner
+
+    from moment_miner.cli import main
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    return CliRunner().invoke(main, [
+        "--data-dir", str(tmp_path / "data"), command, str(folder), "--backend", "mock",
+        "--allow-paid", "--paid-budget-usd", "1"])
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("command", ["caption", "mark"])
+def test_running_out_of_credits_ends_the_command_in_one_error_line(
+        tmp_path, synthetic_video, monkeypatch, command):
+    _add_first_video(synthetic_video)
+    _indexed(tmp_path, synthetic_video)
+    with _api(monkeypatch, NO_CREDITS) as seen:
+        result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent)
+    assert result.exit_code == 1 and len(seen) == 1, result.output
+    [line] = [l for l in result.output.splitlines() if "error:" in l.lower()]
+    assert line.startswith("Error: ") and "Your credit balance is too low" in line
+    assert "what was bought so far is kept" in line
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("command", ["caption", "mark"])
+def test_a_request_the_api_rejects_fails_its_video_and_the_command_goes_on(
+        tmp_path, synthetic_video, monkeypatch, command):
+    _add_first_video(synthetic_video)
+    _indexed(tmp_path, synthetic_video)
+    with _api(monkeypatch, BAD_IMAGE) as seen:
+        result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent)
+    assert result.exit_code == 0 and len(seen) == 2, result.output
+    assert result.output.count("    ERROR: ") == 2 and "'errors': 2" in result.output
+
+
+@requires_ffmpeg
+def test_captions_bought_before_the_credits_ran_out_are_kept_and_indexed(
+        tmp_path, synthetic_video, monkeypatch):
+    _add_first_video(synthetic_video)
+    _, store = _indexed(tmp_path, synthetic_video)
+    bought = (200, {"id": "msg_1", "type": "message", "role": "assistant",
+                    "model": "claude-haiku-5-5", "stop_reason": "end_turn", "stop_sequence": None,
+                    "usage": {"input_tokens": 1, "output_tokens": 1},
+                    "content": [{"type": "text",
+                                 "text": "kong vault, one person, plaza, sunny, rail"}]})
+    with _api(monkeypatch, bought, SPEND_LIMIT) as seen:
+        result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
+    assert result.exit_code == 1 and len(seen) == 2, result.output
+    assert [r["action"] for r in CaptionCache(tmp_path / "data").rows()] == ["kong vault"]
+    assert [Path(r["path"]).name for r in _fts(store, "kong")] == ["first.mp4"]
+    assert store.table.index_stats("text_idx").num_unindexed_rows == 0
 
 
 @requires_ffmpeg

@@ -74,6 +74,16 @@ REQUEST_TIMEOUT_S = 60.0
 # limit only caps what one reply may cost, so it is set well above that.
 # revisit: a caption request still cut off at this limit
 THINKING_ROOM = 8192
+# What an API error says when no request can succeed until someone pays or a
+# limit resets; a 402 always means that. A spend limit set in the Console and
+# used-up credits have no documented error code, so their wording is all that
+# tells them from a request the API rejected. The monthly caps are 429s whose
+# code tells them from a rate limit.
+# https://platform.claude.com/docs/en/api/rate-limits
+OUT_OF_FUNDS = ("You have reached your specified API usage limits",
+                "You have reached your specified workspace API usage limits",
+                "Your credit balance is too low",
+                "enforced_spend_limit_reached", "contract_spend_limit_reached")
 
 
 def prompt_axes(prompt: str) -> tuple[str, ...]:
@@ -237,7 +247,8 @@ def load_prompt(name_or_path: str = DEFAULT_PROMPT) -> str:
 
 
 class MissingCaptionCredentials(RuntimeError):
-    """No usable API key: none is set, spending was not allowed, or the API refused it."""
+    """No request can be paid for: no key is set, spending was not allowed, the
+    API refused the key, or its credits or a spend limit ran out."""
 
 
 class CaptionBackend(ABC):
@@ -361,7 +372,16 @@ class ClaudeCaptionBackend(CaptionBackend):
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
             raise MissingCaptionCredentials(
                 f"the API refused ANTHROPIC_API_KEY ({e}). Fix the key and run the "
-                "command again; what was bought so far is kept.") from e
+                "command again; what was bought so far is kept, and --force would buy it "
+                "again.") from e
+        except anthropic.APIStatusError as e:
+            # The body holds both the message and, on a monthly cap, the code.
+            if e.status_code != 402 and not any(s in str(e.body) for s in OUT_OF_FUNDS):
+                raise
+            raise MissingCaptionCredentials(
+                f"the API credits or a spend limit ran out ({e}). Run the command again "
+                "once the account can spend; what was bought so far is kept, and --force would "
+                "buy it again.") from e
 
     def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
         content = [
