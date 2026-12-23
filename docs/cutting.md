@@ -1,0 +1,51 @@
+# Cutting clips
+
+`mm search` writes a LosslessCut project per video, with each hit widened by one second on both sides (`--pad`). `mm cut` cuts exactly what the project says and adds nothing. It takes projects saved in LosslessCut too.
+
+A clip is named `<video>-<from>-<to>`, as LosslessCut names it, with the rank of the hit in front: `02_2M4A8050-00.01.12.345-00.01.20.678.MP4`. So a folder sorts best match first. A clip that fails or whose name is taken does not stop the rest.
+
+## Which cut to use
+
+| | Start and end | What is encoded again |
+|---|---|---|
+| default | on the exact frame | only the frames around the two cuts |
+| `--no-smart` | up to one keyframe distance early, a few frames late | nothing |
+| `--re-encode` | on the exact frame | the whole clip |
+
+A copied stream can only begin on a keyframe, which can be a second before the cut you asked for. It also cannot stop on an exact frame, because a video stores some frames after later ones that they depend on. The default cut therefore encodes the frames next to the two cuts again, at near-lossless quality, and copies everything between them unchanged. It uses [smartcut](https://github.com/skeskinen/smartcut).
+
+To check a cut, compare its frames with the source. A clip can be several frames out and still have the right length.
+
+`--no-smart` is the fastest and changes no byte of the picture. Use it when an extra second at the start does not matter.
+
+## Changing the clip: `--re-encode`
+
+Use it for a clip that has to be smaller or in another format. Every setting you leave out stays as in the source.
+
+| Option | What it sets |
+|---|---|
+| `--size 1920x1080` | the frame size |
+| `--codec h264`, `h265` or `prores` | `h264` for phones and the web, `h265` for smaller files, `prores` for editing (written as `.mov`) |
+| `--crf 18` | constant quality in place of the source's bitrate; lower is better and bigger, 18 looks lossless |
+| `--fps 25` | the frame rate |
+| `--no-audio` | no sound |
+
+A smaller frame alone does not make a smaller file, because the bitrate stays: add `--crf`. Timecode and creation time are kept. It is slow: 1.8 seconds of 4K took 40 seconds on a laptop CPU.
+
+## Finding the cut: `mm locate`
+
+Search says which 8 seconds are worth a look. `mm locate` says where inside a video the action starts and ends. It scores the video frame by frame against the query and needs no new index.
+
+```bash
+mm locate -q "kong vault over an obstacle" -v footage/src/2M4A2407.MP4 --fps 5
+mm locate --labels footage/labels.csv --videos footage/src -o curves
+```
+
+The second form runs every row of a labels file. `-o` writes `locate.html`, a page with the score curves, into that folder. `--fps` sets how many frames a second are scored.
+
+| `--locator` | What it picks |
+|---|---|
+| `maxsub` (default) | the stretch of frames that together score highest above the video's average; the length follows from the action |
+| `window` | the best stretch of exactly `--duration` seconds |
+
+`maxsub` compares with the average of the video, so it works best when the action is a small part of it. The scores themselves say little; only their shape over time counts.

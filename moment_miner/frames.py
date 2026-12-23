@@ -114,9 +114,8 @@ def extract_windows(
 
     One ffmpeg per span makes every second of footage decode twice at 50%
     overlap, and each call pays its own process start and seek: 2074 s of the
-    4846 s a 28-minute job spends, against 946 s for a single pass
-    (`research/boundary-selection.md`). This cuts that without changing a
-    single pixel.
+    4846 s a 28-minute job spends, against 946 s for a single pass. This cuts
+    that without changing a single pixel.
 
     A span is served from the sequential pass only when the pass samples the
     same instants the per-span seek would: the span must be exactly `win` long
