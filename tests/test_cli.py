@@ -947,7 +947,8 @@ def test_a_copy_does_not_change_the_length_of_the_segments_unasked(tmp_path, syn
     # Stopped before the other length is complete, neither folder counts as indexed.
     with monkeypatch.context() as m:
         m.setattr(SegmentStore, "delete_copies", lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
-        index(copy.parent, *short, "--yes")
+        index(copy.parent, "--window", "4", "--stride", "2", "--yes")
+    assert {path for path, *_ in segments()} == {str(copy)}
     assert "'indexed': 1" in index(folder) and segments() == first
 
 

@@ -169,9 +169,10 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
         and (max_duration is None or r["duration"] <= max_duration)]
     if again and store.count():
         # A model that holds segments of a video but no settings for them
-        # indexed the file as it was before: they are wrong, so no question.
-        held = {s["path"] for s in store.segments()}
-        again = [r for r in again if r["path"] not in held
+        # indexed the file as it was before, or was stopped while it replaced
+        # them, maybe under a copy's path: they are wrong, so no question.
+        held = {v for s in store.segments() for v in (s["path"], s["video_id"])}
+        again = [r for r in again if held.isdisjoint((r["path"], r["id"]))
                  or manifest.recorded_settings(r["path"], be.name)]
     kept = set()
     if again and not _index_again(manifest, data_dir, be, again, settings, asr, estimate):
