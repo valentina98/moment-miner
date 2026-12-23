@@ -124,16 +124,18 @@ class SegmentStore:
             .limit(max(self.count(), 1)).to_list()
         )
 
-    def set_text(self, seg_id: str, text: str, profile: dict[str, str] | None = None):
-        """A segment's searched text, and its profile axes under their names."""
-        self.table.update(where="id = '{}'".format(seg_id.replace("'", "''")),
-                          values={"text": text, **(profile or {})})
+    def set_texts(self, rows: list[dict]):
+        """The searched text and the profile axes of `rows`, in one write: a
+        write takes about as long for a whole video as for one segment."""
+        if rows:
+            self.table.merge_insert("id").when_matched_update_all().execute(
+                [{c: r[c] for c in ("id", "text", *profile_axes())} for r in rows])
 
     def rebuild_fts(self):
         """Ends a pass that wrote rows: merges what it wrote into few files,
         then rebuilds the full-text indexes over them.
 
-        Every `add`, `set_text` and `delete_path` leaves its own small file
+        Every `add`, `set_texts` and `delete_path` leaves its own small file
         and table version. LanceDB asks for `optimize` after more than 20
         writes; it also removes versions older than its default of 7 days,
         which keeps a search that is running while this pass ends readable."""

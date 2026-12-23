@@ -78,6 +78,31 @@ def test_a_tied_group_larger_than_k_is_cut_in_segment_order(tmp_path):
     assert ranked(store) == first
 
 
+def test_texts_are_set_in_one_write_and_change_nothing_else(tmp_path):
+    import numpy as np
+
+    from moment_miner.store import SegmentStore
+
+    store = SegmentStore(tmp_path, "mock")
+    vecs = np.eye(4, dtype=np.float32)
+    rows = [{"id": f"v:{i}.0", "video_id": "v", "path": "/v.mp4", "t0": float(i), "t1": i + 8.0,
+             "text": "said", "vector": vecs[i], "motion": 1.0} for i in range(4)]
+    store.add([dict(r) for r in rows])
+    before = store.table.version
+    captioned = [{**r, "text": f"said jump {r['id']}", "move": "kong"} for r in store.segments()[:3]]
+    store.set_texts([*captioned, {**captioned[0], "id": "gone:0.0"}])
+    assert store.table.version == before + 1
+
+    now = {r["id"]: r for r in store.table.search().limit(10).to_list()}
+    assert len(now) == 4
+    changed = {r["id"] for r in captioned}
+    for i, r in enumerate(rows):
+        got = now[r["id"]]
+        assert got["text"] == (f"said jump {r['id']}" if r["id"] in changed else "said")
+        assert got["move"] == ("kong" if r["id"] in changed else "")
+        assert np.array_equal(got["vector"], vecs[i]) and got["t1"] == r["t1"] and got["motion"] == 1.0
+
+
 def test_a_finished_pass_leaves_the_table_in_one_piece(tmp_path):
     """Each write is its own small file until the pass ends."""
     import numpy as np
@@ -87,9 +112,10 @@ def test_a_finished_pass_leaves_the_table_in_one_piece(tmp_path):
     vec = np.ones(4, dtype=np.float32) / 2
     store = SegmentStore(tmp_path, "mock")
     for i in range(30):
-        store.add([{"id": f"v{i}:0.0", "video_id": f"v{i}", "path": f"/v{i}.mp4", "t0": 0.0,
-                    "t1": 8.0, "text": "", "vector": vec, "motion": 1.0}])
-        store.set_text(f"v{i}:0.0", "kong vault over a rail")
+        row = {"id": f"v{i}:0.0", "video_id": f"v{i}", "path": f"/v{i}.mp4", "t0": 0.0,
+               "t1": 8.0, "text": "", "vector": vec, "motion": 1.0}
+        store.add([row])
+        store.set_texts([{**row, "text": "kong vault over a rail"}])
     assert store.table.stats()["fragment_stats"]["num_fragments"] > 1
     store.rebuild_fts()
     assert store.table.stats()["fragment_stats"]["num_fragments"] == 1
