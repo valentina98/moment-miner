@@ -16,7 +16,7 @@ import numpy as np
 
 from .captions import CAPTIONS_DB, CaptionBackend
 from .frames import extract_stills
-from .guard import writable
+from .guard import check_database, writable
 from .hostpaths import on_host
 
 # One still a second, 81 tiles of 286x160 on a 2576-px page: the setting that
@@ -78,15 +78,9 @@ class MarkStore:
 
     def check_writable(self) -> None:
         """Fail now if a mark could not be stored, before a request is paid
-        for. `mm caption --only-marked` only reads marks and does not ask.
-
-        Writes the file's header back unchanged. It has to touch a page:
-        SQLite makes its journal only then, and that is what a read-only
-        folder refuses."""
+        for. `mm caption --only-marked` only reads marks and does not ask."""
         try:
-            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-            with self.conn:
-                self.conn.execute(f"PRAGMA user_version = {version}")
+            check_database(self.conn)
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write marks to {self.path}: {e}") from e
 
