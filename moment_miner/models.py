@@ -15,10 +15,11 @@ class Model:
     step: str
     option: str  # what picks it
     purpose: str
-    # Local ones: the peak of `mm index` with it, measured and rounded up, and
-    # its download, as (Hugging Face repo, its weights, GB).
+    modules: tuple[str, ...]  # what it imports
+    # Local ones: the peak of `mm index` with it over a folder of 4K videos,
+    # measured and rounded up, and its download, as (Hugging Face repo, its
+    # weights, GB). A short video runs in half of that memory.
     ram_gb: int = 0
-    package: str = ""
     download: tuple[str, str, float] | None = None
     # Hosted ones: the environment variable that holds the key.
     key: str = ""
@@ -27,13 +28,14 @@ class Model:
 # Only what has been run and measured with this tool is listed.
 MODELS = (
     Model("embeddings", "mm index --backend siglip", "finds moments by what the picture shows",
-          ram_gb=3, package="transformers",
+          ("torch", "transformers", "PIL"), ram_gb=3,
           download=("google/siglip2-base-patch16-256", "model.safetensors", 1.5)),
     Model("speech", "mm index --asr-model small", "finds moments by what is said",
-          ram_gb=4, package="faster_whisper",
+          ("faster_whisper",), ram_gb=4,
           download=("Systran/faster-whisper-small", "model.bin", 0.5)),
     Model("captions", "mm caption --model claude-haiku-5-5",
-          "finds moments by a description of the picture", key="ANTHROPIC_API_KEY"),
+          "finds moments by a description of the picture", ("anthropic", "PIL"),
+          key="ANTHROPIC_API_KEY"),
 )
 
 
@@ -62,8 +64,8 @@ def missing(model: Model) -> list[str]:
     lacks = []
     if model.key and not os.environ.get(model.key, "").strip():
         lacks.append(f"{model.key} is not set")
-    if model.package and find_spec(model.package) is None:
-        lacks.append(f"the Python package {model.package.replace('_', '-')} is not installed")
+    lacks += [f"the Python module {m} is not installed" for m in model.modules
+              if find_spec(m) is None]
     if model.ram_gb > memory_gb():
-        lacks.append(f"it needs {model.ram_gb} GB of memory, and there are {memory_gb():.1f}")
+        lacks.append(f"less memory than recommended ({memory_gb():.1f} of {model.ram_gb} GB)")
     return lacks

@@ -1004,8 +1004,7 @@ def models():
         if m.key:
             needs = f"hosted and paid: needs {m.key}"
         else:
-            size = f"{m.download[2]:g} GB download"
-            needs = (f"local: needs {m.ram_gb} GB of memory and a {size}"
+            needs = (f"local: {m.ram_gb} GB of memory recommended, {m.download[2]:g} GB download"
                      + (", which is here" if downloaded(m) else ", made at the first use"))
         lacks = missing(m)
         click.echo(f"\n{m.step}: {m.purpose}\n"

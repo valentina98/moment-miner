@@ -18,7 +18,7 @@ def test_a_model_above_the_machines_memory_cannot_run_and_says_what_it_needs(mon
     small = _models(monkeypatch, 2.0)
     for m in models.MODELS:
         if m.ram_gb:
-            assert (f"runs here: no, it needs {m.ram_gb} GB of memory, and there are 2.0"
+            assert (f"runs here: no, less memory than recommended (2.0 of {m.ram_gb} GB)"
                     in small[m.step])
     assert all("runs here: yes" in _models(monkeypatch, 16.0)[m.step]
                for m in models.MODELS if m.ram_gb)
@@ -34,13 +34,15 @@ def test_a_containers_memory_limit_counts_not_the_machines(monkeypatch, tmp_path
     assert models.memory_gb() == 0.5
 
 
-def test_a_missing_key_or_package_is_named(monkeypatch):
+def test_a_missing_key_or_module_is_named(monkeypatch):
     monkeypatch.setattr(models, "find_spec", lambda name: None)
     monkeypatch.setenv("ANTHROPIC_API_KEY", " ")
     steps = _models(monkeypatch, 16.0)
-    assert "runs here: no, ANTHROPIC_API_KEY is not set" in steps["captions"]
-    assert "runs here: no, the Python package faster-whisper is not installed" in steps["speech"]
+    assert ("runs here: no, ANTHROPIC_API_KEY is not set; the Python module anthropic is not installed"
+            in steps["captions"])
+    assert "runs here: no, the Python module faster_whisper is not installed" in steps["speech"]
 
+    monkeypatch.setattr(models, "find_spec", lambda name: name)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret-value")
     output = _models(monkeypatch, 16.0)["captions"]
     assert "runs here: yes" in output and "secret-value" not in output
