@@ -85,23 +85,38 @@ def _merged(*segments):
 
 
 def test_a_lower_hit_loses_the_seconds_that_a_better_one_shows():
-    assert _merged((0, 8), (8, 16), (4, 12)) == [(0, 12, ["0-8", "4-12"]), (12, 16, ["8-16"])]
-    assert _merged((8, 16), (0, 8), (4, 12)) == [(4, 16, ["8-16", "4-12"]), (0, 4, ["0-8"])]
+    assert _merged((0, 8), (8, 16), (4, 12)) == [
+        (0, 12, ["0-8", "8-16", "4-12"]), (12, 16, ["8-16"])]
+    assert _merged((8, 16), (0, 8), (4, 12)) == [
+        (4, 16, ["8-16", "0-8", "4-12"]), (0, 4, ["0-8"])]
 
 
-def test_a_caption_goes_to_the_better_hit_with_the_seconds_it_describes():
-    assert _merged((0, 8), (8, 16), (4, 12), (10, 18)) == [
-        (0, 18, ["0-8", "4-12", "10-18", "8-16"])]
-    assert _merged((0, 8), (12, 20), (8, 14), (6, 16)) == [
-        (0, 16, ["0-8", "6-16", "8-14"]), (16, 20, ["12-20"])]
+def test_hits_apart_keep_their_seconds():
+    assert _merged((0, 8), (16, 24)) == [(0, 8, ["0-8"]), (16, 24, ["16-24"])]
+    assert _merged((16, 24), (0, 8)) == [(16, 24, ["16-24"]), (0, 8, ["0-8"])]
 
 
 def test_a_hit_that_two_better_ones_cover_together_is_gone():
     assert _merged((16, 24), (0, 8), (8, 16), (12, 20), (4, 12)) == [
-        (12, 24, ["16-24", "12-20"]), (0, 12, ["0-8", "4-12", "8-16"])]
+        (12, 24, ["16-24", "8-16", "12-20"]), (0, 12, ["0-8", "8-16", "4-12"])]
 
 
-def test_a_hit_that_loses_its_best_segment_ranks_as_the_best_one_left():
+def test_a_leftover_under_half_a_segment_goes_to_the_hit_beside_it():
+    # A 30 s video: its last segment, 22-30, starts between two of the others.
+    assert _merged((12, 20), (22, 30), (16, 24), (20, 28)) == [
+        (12, 30, ["12-20", "22-30", "16-24", "20-28"])]
+    assert _merged((10, 18), (0, 8), (6, 14), (2, 10)) == [
+        (0, 18, ["10-18", "0-8", "6-14", "2-10"])]
+    assert _merged((60, 68), (12, 20), (22, 30), (16, 24), (20, 28)) == [
+        (60, 68, ["60-68"]), (12, 30, ["12-20", "22-30", "16-24", "20-28"])]
+
+
+def test_a_hit_lists_no_caption_of_another_video():
+    hits = merge_overlapping([{"video_id": v, "t0": 0, "t1": 8, "text": v} for v in "ab"])
+    assert [[c["text"] for c in h["captions"]] for h in hits] == [["a"], ["b"]]
+
+
+def test_a_hit_ranks_as_the_best_segment_it_shows_half_of():
     segments = [(0, 8, 0.9), (8, 16, 0.8), (40, 48, 0.7), (14, 22, 0.6), (4, 12, 0.5), (10, 18, 0.4)]
     hits = merge_overlapping([{"video_id": "a", "t0": t0, "t1": t1, "score": s}
                               for t0, t1, s in segments])
