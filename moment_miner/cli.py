@@ -192,12 +192,14 @@ class _PaidRun:
     Kept are tokens, because a request's price follows from them: the stills
     make the input, and a reply is about as long however many there are.
     `price(input tokens)` gives the dollars per million input and output tokens
-    of a request that long."""
+    of a request that long, and `share` the part of it that is charged.
+    `takes` says how long the run takes when its own work does not decide it."""
 
-    def __init__(self, data_dir, name, budget, yes, price):
+    def __init__(self, data_dir, name, budget, yes, price, share=1, takes=None):
         self.data_dir, self.name, self.budget, self.yes = data_dir, name, budget, yes
-        self.price = price
+        self.price, self.share, self.takes = price, share, takes
         self.sent = []
+        self.started = time.time()
 
     def confirm(self, what: str, stills: list[int]):
         """`stills` holds the number of them in each request to be sent."""
@@ -210,11 +212,16 @@ class _PaidRun:
             usd = 0.0
             for n in stills:
                 per_input, per_output = self.price(n * per_still)
-                usd += (n * per_still * per_input + reply * per_output) / 1e6
-            minutes = sum(stills) * rate["seconds"] / rate["stills"] / 60
+                usd += self.share * (n * per_still * per_input + reply * per_output) / 1e6
             cost = f"about ${usd:.2f}" if usd >= 0.01 else "under $0.01"
-            click.echo(f"estimate: {what}: {cost} and {max(minutes, 1):.0f} min, "
-                       "by what earlier runs here used")
+            if self.takes:
+                takes = f", {self.takes}"
+            elif rate["timed_stills"]:
+                minutes = sum(stills) * rate["seconds"] / rate["timed_stills"] / 60
+                takes = f" and {max(minutes, 1):.0f} min"
+            else:
+                takes = ", time not known"
+            click.echo(f"estimate: {what}: {cost}{takes}, by what earlier runs here used")
             if usd > self.budget:
                 click.echo(f"that is over --paid-budget-usd {self.budget:g}: the run stops there, "
                            f"about {100 * self.budget / usd:.0f}% of the way")
@@ -229,10 +236,12 @@ class _PaidRun:
         from .calibrate import add_paid
 
         if backend.input_tokens or backend.output_tokens:
+            stills = sum(self.sent)
             try:
-                add_paid(self.data_dir, self.name, requests=len(self.sent), stills=sum(self.sent),
+                add_paid(self.data_dir, self.name, requests=len(self.sent), stills=stills,
                          input_tokens=backend.input_tokens, output_tokens=backend.output_tokens,
-                         seconds=time.time() - self.started)
+                         timed_stills=0 if self.takes else stills,
+                         seconds=0 if self.takes else time.time() - self.started)
             except guard.WriteRefused as e:
                 # What was bought is stored; only the next estimate lacks this run.
                 click.echo(f"warning: {e.message}", err=True)
@@ -383,10 +392,14 @@ def _frame_size(ctx, param, value):
 @click.option("--only-marked", is_flag=True,
               help="Leave out the segments `mm mark` marked not important; a "
                    "segment without a mark is still captioned.")
+@click.option("--batch", is_flag=True,
+              help="Buy the captions in Anthropic's message batches: half the "
+                   "price, mostly within an hour, 24 at the latest. A run that "
+                   "is stopped finds its batches when it is started again.")
 @_yes_option
 @click.pass_obj
 def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
-            caption_set, caption_prompt, stills_per_second, force, only_marked, yes):
+            caption_set, caption_prompt, stills_per_second, force, only_marked, batch, yes):
     """Caption the already-indexed segments under FOLDER, or of one video.
 
     FOLDER may name a single video, so that --force buys new captions for
@@ -399,9 +412,11 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
     --caption-set leaves it as it was. Captions are cached in the data
     folder, so a segment is never bought twice.
     """
-    from .captions import get_caption_backend, model_price
+    from .captions import BATCH_SHARE, get_caption_backend, model_price
     from .indexer import caption_indexed
 
+    if batch and model == "mock":
+        raise click.UsageError("--batch needs a Claude model")
     try:
         caption_backend = get_caption_backend(
             model, allow_paid=allow_paid, prompt=caption_prompt,
@@ -411,7 +426,8 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
         raise click.BadParameter(str(e), param_hint="--model / --caption-prompt") from e
     store = SegmentStore(data_dir, backend)
     paid = None if model == "mock" else _PaidRun(
-        data_dir, f"{model} captions", paid_budget_usd, yes, lambda n: model_price(model, n))
+        data_dir, f"{model} captions", paid_budget_usd, yes, lambda n: model_price(model, n),
+        share=BATCH_SHARE if batch else 1, takes="mostly within an hour" if batch else None)
     try:
         result = caption_indexed(
             Manifest(data_dir / "manifest.db"), store, caption_backend,
@@ -419,7 +435,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             axis_store=AxisStore(data_dir),
             data_dir=data_dir, caption_set=caption_set,
             stills_per_second=stills_per_second,
-            force=force, only_marked=only_marked, log=click.echo,
+            force=force, only_marked=only_marked, batch=batch, log=click.echo,
             confirm=paid and (lambda stills: paid.confirm(
                 f"{len(stills)} captions by {model} from {sum(stills)} stills", stills)),
             sending=paid and paid.sent.append,

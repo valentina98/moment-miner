@@ -633,11 +633,12 @@ def test_a_paid_run_asks_first_and_the_next_one_knows_what_it_costs(
     assert "Spend up to" not in known.output
 
 
-def _paid_run(tmp_path, budget=5.0):
+def _paid_run(tmp_path, budget=5.0, **kwargs):
     from moment_miner.captions import model_price
     from moment_miner.cli import _PaidRun
 
-    return _PaidRun(tmp_path, "m marks", budget, True, lambda n: model_price("claude-haiku-5-5", n))
+    return _PaidRun(tmp_path, "m marks", budget, True, lambda n: model_price("claude-haiku-5-5", n),
+                    **kwargs)
 
 
 def test_the_estimate_counts_the_stills_and_the_replies_at_the_price_of_their_length(
@@ -646,9 +647,9 @@ def test_the_estimate_counts_the_stills_and_the_replies_at_the_price_of_their_le
 
     # Two runs: 60 tokens a still, 1,000 a reply, half a second a still.
     add_paid(tmp_path, "m marks", requests=1, stills=100, input_tokens=6000,
-             output_tokens=1000, seconds=50)
+             output_tokens=1000, timed_stills=100, seconds=50)
     add_paid(tmp_path, "m marks", requests=3, stills=300, input_tokens=18000,
-             output_tokens=3000, seconds=150)
+             output_tokens=3000, timed_stills=300, seconds=150)
 
     def estimate(stills, **kwargs):
         _paid_run(tmp_path, **kwargs).confirm("X", stills)
@@ -661,6 +662,19 @@ def test_the_estimate_counts_the_stills_and_the_replies_at_the_price_of_their_le
         "estimate: X: about $0.62 and 167 min, by what earlier runs here used\n")
     assert estimate([2000] * 10, budget=0.25).endswith(
         "that is over --paid-budget-usd 0.25: the run stops there, about 40% of the way\n")
+    assert estimate([10] * 1000, share=0.5, takes="mostly within an hour") == (
+        "estimate: X: about $0.28, mostly within an hour, by what earlier runs here used\n")
+
+
+def test_a_batch_says_nothing_about_how_long_single_requests_take(tmp_path, capsys):
+    backend = MockCaptionBackend()
+    backend.input_tokens, backend.output_tokens = 600, 1000
+    paid = _paid_run(tmp_path, takes="mostly within an hour")
+    paid.sent.append(10)
+    paid.record(backend)
+    _paid_run(tmp_path).confirm("X", [10])
+    assert capsys.readouterr().out == (
+        "estimate: X: under $0.01, time not known, by what earlier runs here used\n")
 
 
 def test_a_run_whose_use_cannot_be_kept_still_ends_as_it_did(tmp_path, monkeypatch, capsys):

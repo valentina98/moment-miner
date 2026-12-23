@@ -11,6 +11,7 @@ from .captions import (
     DEFAULT_STILLS_PER_SECOND,
     MAX_STILL_SIDE,
     MissingCaptionCredentials,
+    SAME_END_S,
     still_times,
 )
 from .embeddings.base import EmbeddingBackend
@@ -347,6 +348,7 @@ def caption_indexed(
     stills_per_second: float = DEFAULT_STILLS_PER_SECOND,
     force: bool = False,
     only_marked: bool = False,
+    batch: bool = False,
     log=print,
     confirm=None,
     sending=None,
@@ -370,6 +372,9 @@ def caption_indexed(
     With `only_marked`, a segment `mm mark` marked not important is not
     bought; one without a mark is, so a video never marked loses nothing.
 
+    With `batch` the captions are bought in message batches (batches.py), which
+    needs a Claude backend, and are written into the index once all have come.
+
     `confirm(stills)` is called once, before the first request, with the number
     of stills of each caption to be bought, and raises to buy nothing.
     `sending(n)` is called before each request, with its number of stills.
@@ -388,35 +393,62 @@ def caption_indexed(
             "segments, and the new ones would replace them. --force replaces them; "
             "--caption-set NAME keeps the new ones apart, in a set that search does not read.")
     to_buy = [r for r in wanted if force or cache.get(r) is None]
+    bought, refused, failed = set(), None, 0
     if to_buy:
+        from .batches import Batches
+
         caption_backend.preflight()
         cache.check_writable()
-        if confirm:
+        batches = Batches(cache)
+        sent = batches.on_the_way()
+        if sent and not batch:
+            raise RuntimeError(
+                f"{len(sent)} captions of set {caption_set!r} are on the way and will be paid "
+                "for: --batch fetches them.")
+        if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in to_buy):
+            raise RuntimeError(
+                f"captions of set {caption_set!r} for segments of another length are on the way "
+                "and would replace the new ones. Index the folder with that --window again and "
+                "fetch them with --batch first.")
+        to_buy = [r for r in to_buy if r["id"] not in sent]
+        if confirm and to_buy:
             confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
+        if batch:
+            try:
+                bought, failed = batches.buy(
+                    caption_backend, to_buy, {r["id"]: r for r in wanted}, stills_per_second,
+                    force=force, log=log, sending=sending)
+            except MissingCaptionCredentials as e:
+                refused = e
+            force = False
     feeds_search = caption_set == DEFAULT_SET
-    counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
+    counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": failed}
     if only_marked:
         counts["not_important"] = 0
-    unfilled_before = caption_backend.unfilled
-    refused = None
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
         cached = {} if force else {r["id"]: cache.get(r) for r in rows}
         skip = {r["id"] for r in rows
                 if marks is not None and cached.get(r["id"]) is None and marks.get(r) is False}
         if only_marked:
             counts["not_important"] += len(skip)
-        to_send = sum(len(still_times(r["t0"], r["t1"], stills_per_second))
-                      for r in rows if cached.get(r["id"]) is None and r["id"] not in skip)
+        to_send = 0 if batch else sum(
+            len(still_times(r["t0"], r["t1"], stills_per_second))
+            for r in rows if cached.get(r["id"]) is None and r["id"] not in skip)
         log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, "
             f"{to_send} stills to send)")
         cut_short = True
+        missing = False
         try:
             for r in sorted(rows, key=lambda r: r["t0"]):
                 if r["id"] in skip:
                     continue
                 t0, t1 = r["t0"], r["t1"]
                 axes = cached.get(r["id"])
-                if axes is None:
+                if r["id"] in bought:
+                    counts["captioned"] += 1
+                elif axes is None and batch:
+                    missing = True
+                elif axes is None:
                     stills = extract_stills(
                         path, still_times(t0, t1, stills_per_second), MAX_STILL_SIDE)
                     if len(stills) == 0:
@@ -430,8 +462,8 @@ def caption_indexed(
                     counts["captioned"] += 1
                 else:
                     counts["reused"] += 1
-            cut_short = False
-            counts["videos"] += 1
+            cut_short = missing
+            counts["videos"] += not missing
         except MissingCaptionCredentials as e:
             # Every later request would be refused too, so the run stops here,
             # once the index has taken in the captions already bought.
@@ -449,7 +481,7 @@ def caption_indexed(
             # From the cache, because the vote changes what was bought.
             if feeds_search:
                 store.set_texts(_fill_captions(manifest, cache, axis_store, path, rows))
-    counts["unfilled"] = caption_backend.unfilled - unfilled_before
+    counts["unfilled"] = caption_backend.unfilled
     if feeds_search and (counts["captioned"] or counts["reused"]):
         store.rebuild_fts()
         if axis_store is not None:
