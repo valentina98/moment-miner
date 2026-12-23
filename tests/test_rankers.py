@@ -163,6 +163,22 @@ def test_a_reply_without_a_score_is_an_error_not_a_miss(jev, monkeypatch, answer
         r.score("a vault", ["vault over wall"])
 
 
+def test_a_probe_without_an_index_names_the_indexes_there_are(tmp_path):
+    from click.testing import CliRunner
+
+    from moment_miner.captions import CaptionCache
+    from moment_miner.cli import main
+
+    prompts = tmp_path / "prompts.txt"
+    prompts.write_text("a vault\n")
+    CaptionCache(tmp_path).put("a:0.0", 0.0, 8.0, {"action": "a vault"}, "m")
+    probe = ["--data-dir", str(tmp_path), "probe", str(prompts)]
+    result = CliRunner().invoke(main, probe)
+    assert result.exit_code == 1 and "no index for backend 'segments_siglip'" in result.output
+    # A named set is read whole, and only its video names come from the index.
+    assert "a vault" in CliRunner().invoke(main, [*probe, "--captions", "default"]).output
+
+
 def test_a_probe_reads_the_whole_captions_of_the_segments_in_the_index(tmp_path):
     from click.testing import CliRunner
 

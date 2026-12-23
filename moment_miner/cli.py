@@ -1213,6 +1213,8 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
     try:
         segments = SegmentStore(data_dir, backend).segments()
     except Exception:
+        if not caption_set:
+            raise
         segments = []
     if caption_set:
         rows = CaptionCache(data_dir, caption_set).rows()

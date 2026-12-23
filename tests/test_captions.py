@@ -227,11 +227,17 @@ def test_a_caption_is_a_row_per_axis_and_per_thing_and_a_new_one_replaces_them_a
         ("light", 0, "night"), ("move", 0, "a kong, clean")]
 
 
-def test_captions_of_another_layout_are_refused_before_one_is_bought(tmp_path):
+def test_captions_of_another_layout_are_refused_in_one_line(tmp_path):
+    from click.testing import CliRunner
+
+    from moment_miner.cli import main
+
     with contextlib.closing(sqlite3.connect(tmp_path / "captions.db")) as db, db:
         db.execute("CREATE TABLE captions (caption_set TEXT, id TEXT, video_id TEXT, action TEXT)")
-    with pytest.raises(RuntimeError, match="cannot write captions to .*: no such column: axis"):
-        CaptionCache(tmp_path)
+    for command in (["status"], ["index", str(tmp_path), "--backend", "mock"]):
+        result = CliRunner().invoke(main, ["--data-dir", str(tmp_path), *command])
+        assert result.exit_code == 1 and "captions.db: its table has no column `axis`" in result.output
+        assert "Error: " in result.output and isinstance(result.exception, SystemExit)
 
 
 def test_an_axis_no_longer_in_use_stays_out_of_search_until_it_is_deleted(tmp_path):

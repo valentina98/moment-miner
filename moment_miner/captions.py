@@ -25,10 +25,11 @@ from datetime import date
 from importlib.resources import files as pkg_files
 from pathlib import Path
 
+import click
 import numpy as np
 
 from .guard import check_database, writable, write_csv
-from .hostpaths import in_container
+from .hostpaths import in_container, on_host
 
 # Stills sit at the centres of equal slices of a segment, in time order, so the
 # model can say what changes rather than describe one instant. A slice's centre
@@ -683,11 +684,14 @@ class CaptionCache:
             writable(self.path).parent.mkdir(parents=True, exist_ok=True)
             self.conn = sqlite3.connect(str(self.path))
             self.conn.executescript(_SCHEMA)
-            # Refuses a table of another layout here, before a pass can buy a
-            # caption that it cannot store.
-            self.conn.execute("SELECT axis FROM captions LIMIT 0")
+            columns = {c[1] for c in self.conn.execute("PRAGMA table_info(captions)")}
         except (OSError, sqlite3.Error) as e:
             raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
+        # Here, before a pass can buy a caption that the table cannot store.
+        if "axis" not in columns:
+            raise click.ClickException(
+                f"{on_host(self.path)}: its table has no column `axis`, so this version cannot read "
+                "it. The captions in it are unchanged; the file has to be converted once.")
         self.conn.row_factory = sqlite3.Row
 
     def check_writable(self) -> None:
