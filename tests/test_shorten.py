@@ -59,8 +59,20 @@ def world(tmp_path, synthetic_video):
 
 
 def _llc(path, video, *segments):
-    path.write_text(json.dumps({"version": 2, "mediaFileName": str(video), "cutSegments": [
+    # Only in version 1 does a segment without an end run to the video's end.
+    version = 2 if all(b for _, b in segments) else 1
+    path.write_text(json.dumps({"version": version, "mediaFileName": str(video), "cutSegments": [
         {"start": a, "end": b} if b else {"start": a} for a, b in segments]}))
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("marker, listed", [(2.0, 1), (5.0, 0)])
+def test_a_marker_the_shorter_version_lacks_keeps_the_original(world, marker, listed):
+    world.joined()  # holds 1-4 and 6-9 s
+    world.video.with_name("test_video-proj.llc").write_text(json.dumps({
+        "version": 2, "mediaFileName": world.video.name,
+        "cutSegments": [{"start": marker, "name": "look here again"}]}))
+    assert f"{listed} listed" in world.shorten()
 
 
 def test_a_part_gets_a_second_of_room_and_near_parts_become_one():

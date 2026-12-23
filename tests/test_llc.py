@@ -113,7 +113,7 @@ def test_a_losslesscut_project_reads_as_its_video_and_selected_segments(tmp_path
     project.write_text(LOSSLESSCUT_PROJECT)
     video, segments = read_project(project)
     assert video == str(tmp_path / "a.mp4")
-    assert segments == [(1.5, 2.5, "kong vault? #2"), (7.25, 9.0, ""), (8.0, None, "look here again")]
+    assert segments == [(1.5, 2.5, "kong vault? #2"), (7.25, 9.0, ""), (8.0, 8.0, "look here again")]
 
 
 def test_a_project_naming_no_video_is_refused(tmp_path):
