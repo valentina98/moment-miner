@@ -139,6 +139,13 @@ def test_a_reply_that_cannot_be_read_ends_in_one_line_and_still_counts(tmp_path,
     assert result.output.splitlines()[-1].startswith("Error: Jev's reply cannot be read (")
 
 
+def test_a_row_without_the_axis_is_neither_ranked_nor_paid_for(jev):
+    r = get_ranker("jev", allow_paid=True, paid_budget_usd=1)
+    rows = [{"id": "a", "move": ""}, {"id": "b", "move": "kong vault"}, {"id": "c"}]
+    assert [h["id"] for h in r.top("a vault", rows, axis="move")] == ["b"]
+    assert len(jev) == 1
+
+
 @pytest.mark.parametrize("answers", [b"null", b"{}", b'{"q0": null}', b'{"q0": {"noul": null}}'])
 def test_a_reply_without_a_score_is_an_error_not_a_miss(jev, monkeypatch, answers):
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: io.BytesIO(
