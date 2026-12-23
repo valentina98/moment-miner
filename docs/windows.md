@@ -1,0 +1,171 @@
+# Moment Miner on Windows
+
+This page takes you from an empty Windows 10 or 11 computer to clips cut out of your own videos. You type a few commands; you do not need to know programming. Moment Miner only reads your videos. It never changes, moves or deletes them, and they do not leave your computer.
+
+## What it needs
+
+| | |
+|---|---|
+| Windows | 64-bit Windows 10 (version 22H2) or Windows 11 (version 23H2 or newer) |
+| Memory | 8 GB, which Docker Desktop asks for; indexing used 1.6 GB of it |
+| Free disk space | about 15 GB on drive C:, and room for the clips |
+| Internet | about 4 GB of downloads, once |
+| Time to install | about an hour with one restart, mostly waiting (estimate) |
+| Time to prepare your videos | two to four times their length on a laptop without a special graphics card, more when people speak in them; one hour of video needs two to five hours |
+
+## Install, once
+
+**1. Open PowerShell as administrator.** PowerShell is the Windows window for typing commands. Press the Windows key, type `powershell`, right-click *Windows PowerShell* and choose *Run as administrator*. In this and every later step, paste one line at a time (right-click pastes) and press Enter.
+
+**2. Install WSL**, the part of Windows that runs Linux programs. [Microsoft's instructions](https://learn.microsoft.com/windows/wsl/install) have more.
+
+```powershell
+wsl --install --no-distribution
+```
+
+Restart the computer when it is done. If WSL was already there, run `wsl --update` instead.
+
+**3. Install Docker Desktop**, the free program that Moment Miner runs in. Download it from [Docker's page for Windows](https://docs.docker.com/desktop/setup/install/windows-install/), open the downloaded file and keep *Use WSL 2 instead of Hyper-V* selected. Then start *Docker Desktop* from the Start menu and accept its terms. It is ready when its window says *Engine running*. It has to be running whenever you use Moment Miner.
+
+**4. Open a normal PowerShell window**: Windows key, type `powershell`, Enter. Close the administrator one.
+
+**5. Install LosslessCut**, the free program that shows the found moments in your video. Skip this step if you have it.
+
+```powershell
+cd ~
+curl.exe -L -o LosslessCut.7z https://github.com/mifi/lossless-cut/releases/latest/download/LosslessCut-win-x64.7z
+mkdir LosslessCut
+tar.exe -xf LosslessCut.7z -C LosslessCut
+```
+
+This downloads 150 MB and takes about a minute. The program is now `LosslessCut.exe` in the folder `LosslessCut` of your user folder. If `tar.exe` reports an error, unpack `LosslessCut.7z` with [7-Zip](https://www.7-zip.org/).
+
+**6. Download and build Moment Miner.**
+
+```powershell
+cd ~
+curl.exe -L -o moment-miner.zip https://github.com/valentina98/moment-miner/archive/refs/heads/main.zip
+tar.exe -xf moment-miner.zip
+cd moment-miner-main
+docker build --target runtime -t moment-miner .
+```
+
+The last line downloads about 0.8 GB and takes about 15 minutes (measured on a busy laptop). It worked when the last lines contain `naming to docker.io/library/moment-miner` and no `ERROR`.
+
+## Find a moment
+
+**7. Say where your videos are.** Put your own folder between the quotes. Spaces and letters such as `ö` are fine. Folders inside it are searched too.
+
+```powershell
+$env:VIDEOS = "C:\Users\Anna\My Videos"
+```
+
+Nothing is printed. To copy a folder's path, hold Shift, right-click the folder in Explorer and choose *Copy as path*; it comes with its own quotes. For a first try, make a folder with copies of a few short videos: five minutes of video are ready in 10 to 20 minutes.
+
+**8. Index the videos.** The program looks at every video once and remembers what is in it. `/videos` is its name for the folder from step 7; type it as it is.
+
+```powershell
+.\mm.cmd index /videos
+```
+
+The first run also downloads the models, the files that let it recognise pictures and speech: about 2 GB, 5 to 10 minutes. You can ignore the warnings about `HF_TOKEN` and `Model config`. Then it prints an estimate and one line for each video, and ends with a line that starts with `done:`.
+
+- **To stop, close the window.** Later, start again as under [The next time](#the-next-time) and repeat this step: it goes on, and starts again only the video it was working on.
+- **For new videos**, put them into the folder and run the command again. Only the new ones are indexed.
+- **If nobody speaks in your videos**, add `--no-asr` at the end. It then does not listen for words, which can take minutes for one short clip with wind or music.
+
+**9. Search**, in English, for what one would see or hear.
+
+```powershell
+.\mm.cmd search "children on the beach"
+```
+
+After 20 seconds, or up to one and a half minutes on a busy computer, it prints the best moments, the best first, and one `project:` line for each video:
+
+```
+C:/Users/Anna/My Videos/beach.mp4
+  00:01:12 - 00:01:22  (score 0.0312)
+project: C:/Users/Anna/Moments/children-on-the-beach_2026-07-01_10-15-00/beach-children-on-the-beach.llc
+```
+
+It always prints its best guesses, also when nothing fits. A project is a small file that lists the moments of one video. Projects are in a new folder, `Moments`, beside your video folder.
+
+**10. Look at the moments in LosslessCut.** Start `LosslessCut.exe`. The first time, click *Working dir unset* at the top and choose the `Moments` folder; otherwise LosslessCut puts its own files and clips beside your videos.
+
+Then drag the `.llc` file from the `Moments` folder into the window. The video opens with the moments as segments in the list on the right. Leave the `.llc` file and the video where they are, because the project finds its video by its place.
+
+**11. Cut the clips.** Copy the path from a `project:` line of step 9 and put it between the quotes. A path copied from Explorer works too.
+
+```powershell
+.\mm.cmd cut "C:/Users/Anna/Moments/children-on-the-beach_2026-07-01_10-15-00/beach-children-on-the-beach.llc"
+```
+
+A clip of ten seconds takes about half a minute. The name of each clip is printed; the clips are in a new folder inside `Moments`. To change a moment's start or end first, see [cutting clips](cutting.md).
+
+## The next time
+
+Start Docker Desktop, open PowerShell and type:
+
+```powershell
+cd ~\moment-miner-main
+$env:VIDEOS = "C:\Users\Anna\My Videos"
+.\mm.cmd search "birthday cake"
+```
+
+Use the same folder in `$env:VIDEOS` every time. The index remembers one folder, and indexing another one can remove the first from it. All other commands are in the [README](../README.md#commands); write `.\mm.cmd` where it says `mm`, and `/videos` for the folder.
+
+## When something goes wrong
+
+### `failed to connect to the docker API`
+
+Docker Desktop is not running. Start it and wait for *Engine running*.
+
+### `Name the folder with your videos first`
+
+This PowerShell window does not know your folder yet, or the folder does not exist. Do step 7 again.
+
+### `The term '.\mm.cmd' is not recognized`
+
+PowerShell is in another folder. Type `cd ~\moment-miner-main`.
+
+### Docker Desktop says that virtualization is not enabled
+
+It is switched off in the computer's own settings, the BIOS. [Docker explains how to turn it on](https://docs.docker.com/desktop/troubleshoot-and-support/troubleshoot/topics/#virtualization-must-be-turned-on).
+
+### LosslessCut does not find the video
+
+The project or the video was moved after the search. Search again.
+
+## Remove everything
+
+Delete the index, the models and the program:
+
+```powershell
+docker volume rm moment-miner-data moment-miner-models
+docker image rm moment-miner
+```
+
+Then delete the folders `moment-miner-main`, `LosslessCut` and `Moments` in Explorer, and the two downloaded files `moment-miner.zip` and `LosslessCut.7z`. Keep `Moments` if you want the clips.
+
+Docker keeps the disk space it once took. If you use Docker for nothing else, uninstall *Docker Desktop* in Windows' *Settings > Apps*: [that deletes all its data](https://docs.docker.com/desktop/uninstall/) and gives the space back. Your videos are not touched.
+
+## Optional: captions, for a small price
+
+Search works without this. Captions are a few words about each 8 seconds of video, written by an AI model of the company Anthropic, so that search also finds a moment by word. They cost about $0.45 for an hour of video. For this, and only for this, small still pictures from your videos are sent to Anthropic. More: [captions](captions.md).
+
+**1.** Make an account at the [Claude Console](https://platform.claude.com/), buy a small amount of credit and create an API key, a long password that starts with `sk-ant-`.
+
+**2.** Store the key in the file `.env`. Paste it directly after `ANTHROPIC_API_KEY=`, save and close.
+
+```powershell
+copy .env.example .env
+notepad .env
+```
+
+**3.** Buy the captions. `1` is the most this run may spend, in dollars. It says what it will buy and waits; type `y` and press Enter.
+
+```powershell
+.\mm.cmd caption /videos --allow-paid --paid-budget-usd 1
+```
+
+Never send the file `.env` to anyone: whoever has the key can spend your credit.
