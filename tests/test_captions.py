@@ -216,6 +216,7 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
         def pending(self, settings=None, folder=None): return [{"id": "a", "path": str(tmp_path / "a.mp4")}]
         def why_pending(self, row, settings): return "new or changed file"
         def transcript_between(self, *a): return "spoken words"
+        def forget_settings(self, *a): pass
         def mark_done(self, *a): pass
         def mark_error(self, *a): raise AssertionError("indexing failed")
 

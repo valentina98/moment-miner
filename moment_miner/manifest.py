@@ -39,15 +39,16 @@ CREATE TABLE IF NOT EXISTS transcripts (
     text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_transcripts_video ON transcripts(video_id);
-CREATE TABLE IF NOT EXISTS index_settings (
-    path TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS model_settings (
+    path TEXT NOT NULL,
+    backend TEXT NOT NULL,
     win REAL NOT NULL,
     stride REAL NOT NULL,
     frames_per_window INTEGER NOT NULL,
     frame_w INTEGER NOT NULL,
     frame_h INTEGER NOT NULL,
-    backend TEXT NOT NULL,
-    indexed_at REAL NOT NULL
+    indexed_at REAL NOT NULL,
+    PRIMARY KEY (path, backend)
 );
 CREATE TABLE IF NOT EXISTS exports (
     path TEXT PRIMARY KEY
@@ -61,9 +62,7 @@ SETTINGS_COLUMNS = ("win", "stride", "frames_per_window", "frame_w", "frame_h", 
 
 
 def _settings_match(row: sqlite3.Row | None, settings: dict) -> bool:
-    # No row at all means an index built before this table existed. Re-index
-    # rather than guess what produced it -- guessing is what let two geometry
-    # changes ship unnoticed in three days.
+    # No row: this model has not indexed the video as it is now.
     return row is not None and all(row[c] == settings[c] for c in SETTINGS_COLUMNS)
 
 
@@ -129,9 +128,10 @@ class Manifest:
             vid = fingerprint(str(p))
             with self.conn:
                 if row:
+                    self._drop_transcript(row["id"], str(p))
+                    # Every model's rows are of the file as it was.
                     self.conn.execute(
-                        "DELETE FROM transcripts WHERE video_id = ?", (row["id"],)
-                    )
+                        "DELETE FROM model_settings WHERE path = ?", (str(p),))
                     counts["changed"] += 1
                 else:
                     counts["new"] += 1
@@ -163,37 +163,51 @@ class Manifest:
                 "SELECT id FROM videos WHERE path = ?", (path,)).fetchone()
             if row is None:
                 return
-            self.conn.execute(
-                # A moved file keeps its fingerprint; its transcript stays.
-                "DELETE FROM transcripts WHERE video_id = ? AND NOT EXISTS"
-                " (SELECT 1 FROM videos WHERE id = ? AND path != ?)",
-                (row["id"], row["id"], path))
-            self.conn.execute("DELETE FROM index_settings WHERE path = ?", (path,))
+            self._drop_transcript(row["id"], path)
+            self.conn.execute("DELETE FROM model_settings WHERE path = ?", (path,))
             self.conn.execute("DELETE FROM videos WHERE path = ?", (path,))
 
-    def reset(self, folder: str | Path):
-        """Mark all videos under folder pending so they re-index."""
+    def _drop_transcript(self, vid: str, path: str):
+        """The speech of the content `path` held, unless another file holds the
+        same: a moved one keeps its fingerprint."""
+        self.conn.execute(
+            "DELETE FROM transcripts WHERE video_id = ? AND NOT EXISTS"
+            " (SELECT 1 FROM videos WHERE id = ? AND path != ?)", (vid, vid, path))
+
+    def reset(self, folder: str | Path, backend: str):
+        """Mark all videos under folder pending so `backend` indexes them
+        again, also when another model's run comes first."""
         prefix = _prefix(folder)
+        under = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with self.conn:
             self.conn.execute(
-                "UPDATE videos SET status='pending' WHERE path LIKE ? ESCAPE '\\'",
-                (prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",),
-            )
+                "UPDATE videos SET status='pending' WHERE path LIKE ? ESCAPE '\\'", (under,))
+            self.conn.execute(
+                "DELETE FROM model_settings WHERE path LIKE ? ESCAPE '\\' AND backend = ?",
+                (under, backend))
+
+    def forget_settings(self, path: str, backend: str):
+        """`backend`'s segments of `path` are not to be relied on until its
+        next `mark_done`."""
+        with self.conn:
+            self.conn.execute(
+                "DELETE FROM model_settings WHERE path = ? AND backend = ?", (path, backend))
 
     def pending(
         self, settings: dict | None = None, folder: str | Path | None = None
     ) -> list[sqlite3.Row]:
-        """Videos needing work: new, changed, failed last time, or indexed
-        under other settings.
+        """Videos needing work: new, changed, failed last time, or not yet
+        indexed by this model under these settings.
 
         `settings` is what the caller is about to index with; a done video
-        whose recorded row differs comes back too, so a geometry change
-        re-indexes without `--reindex`. Omit it and only new, changed and
-        failed videos come back, which is what a caller that is not about to
-        index wants. A failed video comes back on every run, so retrying it
-        never needs `--reindex`, which would redo the whole folder. `folder`
-        limits the answer to videos under it, so indexing one folder never
-        touches another.
+        whose recorded row for that model differs or is missing comes back
+        too, so a geometry change re-indexes without `--reindex`, and going
+        back to an earlier model embeds nothing again. Omit it and only new,
+        changed and failed videos come back, which is what a caller that is
+        not about to index wants. A failed video comes back on every run, so
+        retrying it never needs `--reindex`, which would redo the whole
+        folder. `folder` limits the answer to videos under it, so indexing
+        one folder never touches another.
         """
         prefix = None if folder is None else _prefix(folder)
         if settings is None:
@@ -205,7 +219,8 @@ class Manifest:
             ]
         recorded = {
             r["path"]: r
-            for r in self.conn.execute("SELECT * FROM index_settings")
+            for r in self.conn.execute("SELECT * FROM model_settings WHERE backend = ?",
+                                       (settings["backend"],))
         }
         return [
             row
@@ -223,17 +238,17 @@ class Manifest:
             return f"failed last time ({row['error']})"
         if row["status"] == "pending":
             return "new or changed file"
-        recorded = self.recorded_settings(row["path"])
+        recorded = self.recorded_settings(row["path"], settings["backend"])
         if recorded is None:
-            return "no recorded settings"
+            return f"not indexed with {settings['backend']} yet"
         return "settings differ: " + ", ".join(
             f"{c} {recorded[c]} -> {settings[c]}"
             for c in SETTINGS_COLUMNS if recorded[c] != settings[c])
 
-    def recorded_settings(self, path: str) -> sqlite3.Row | None:
-        """What the last index of `path` was built under, or None if unknown."""
+    def recorded_settings(self, path: str, backend: str) -> sqlite3.Row | None:
+        """What `backend` last indexed `path` under, or None if it has not."""
         return self.conn.execute(
-            "SELECT * FROM index_settings WHERE path=?", (path,)
+            "SELECT * FROM model_settings WHERE path=? AND backend=?", (path, backend)
         ).fetchone()
 
     def mark_done(self, path: str, duration: float, settings: dict,
@@ -249,7 +264,7 @@ class Manifest:
                 (duration, settings["backend"], now, unreadable_from, path),
             )
             self.conn.execute(
-                "INSERT OR REPLACE INTO index_settings"
+                "INSERT OR REPLACE INTO model_settings"
                 f" (path, {', '.join(SETTINGS_COLUMNS)}, indexed_at)"
                 f" VALUES ({', '.join('?' * (len(SETTINGS_COLUMNS) + 2))})",
                 (path, *(settings[c] for c in SETTINGS_COLUMNS), now),

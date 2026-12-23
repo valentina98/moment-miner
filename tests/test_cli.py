@@ -303,6 +303,29 @@ def test_an_index_made_again_takes_the_captions_already_bought(tmp_path, synthet
 
 
 @requires_ffmpeg
+def test_going_back_to_a_model_embeds_nothing_and_takes_the_new_captions(tmp_path, synthetic_video,
+                                                                          monkeypatch):
+    from moment_miner.embeddings.mock import MockBackend
+    from moment_miner.store import SegmentStore
+
+    index = ("index", str(synthetic_video.parent), "--backend", "mock", "--no-asr", "--no-estimate")
+    data_dir = _indexed(tmp_path, synthetic_video)
+    with monkeypatch.context() as other:
+        other.setattr(MockBackend, "name", "other")
+        assert "'indexed': 1" in _mm(data_dir, *index).output
+    result = _mm(data_dir, "caption", str(synthetic_video.parent), "--model", "mock",
+                 "--backend", "other")
+    assert result.exit_code == 0, result.output
+
+    result = _mm(data_dir, *index)
+    assert result.exit_code == 0, result.output
+    assert "'indexed': 0" in result.output
+    assert "refreshed: 2 segment(s) indexed earlier" in result.output
+    assert all("mock caption" in s["text"] for s in SegmentStore(data_dir, "mock").segments())
+    assert "refreshed:" not in _mm(data_dir, *index).output
+
+
+@requires_ffmpeg
 def test_an_index_run_makes_no_caption_file(tmp_path, synthetic_video):
     assert not (_indexed(tmp_path, synthetic_video) / "captions.db").exists()
 
