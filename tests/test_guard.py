@@ -1,6 +1,8 @@
+import errno
 import hashlib
 import os
 import re
+import resource
 import sqlite3
 
 import pytest
@@ -51,6 +53,58 @@ def test_a_link_does_not_lead_a_result_out_of_the_named_folder(tmp_path):
     result = _mm(tmp_path, "caption-export", "default", "-o", str(out))
     assert result.exit_code == 1 and "outside the data folder" in result.output
     assert not (tmp_path / "elsewhere.csv").exists()
+
+
+@pytest.fixture
+def small_files():
+    """A file here stops growing at 100 bytes, as on a disk that is full."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (100, hard))
+    yield
+    resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+
+def test_a_text_file_that_cannot_be_finished_leaves_the_old_one(tmp_path, small_files):
+    path = tmp_path / "calibration.json"
+    guard.write_text(path, "old")
+    with pytest.raises(guard.WriteRefused, match="cannot write .*calibration.json"):
+        guard.write_text(path, "x" * 1000)
+    assert path.read_text() == "old"
+    assert [p.name for p in tmp_path.iterdir()] == ["calibration.json"]
+
+
+def test_a_text_file_may_have_the_longest_name_a_folder_takes(tmp_path):
+    name = "a" * 251 + ".llc"
+    guard.write_text(tmp_path / name, "{}")
+    assert [p.name for p in tmp_path.iterdir()] == [name]
+    assert (tmp_path / name).stat().st_mode & 0o777 == 0o666 & ~_umask()
+
+
+def test_a_folder_that_refuses_every_change_ends_in_one_line(tmp_path, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+
+    monkeypatch.setattr(guard.Path, "open", refuse)
+    monkeypatch.setattr(guard.Path, "unlink", refuse)
+    with pytest.raises(guard.WriteRefused, match="Read-only file system"):
+        guard.write_text(tmp_path / "labels.csv", "query,video,start,end\n")
+
+
+def _umask():
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
+def test_an_export_that_cannot_be_finished_leaves_no_file(tmp_path, request):
+    from moment_miner.captions import CaptionCache
+
+    CaptionCache(tmp_path / "data").put("v:0.0", 0.0, 8.0, {"action": "jumps " * 50}, "mock")
+    request.getfixturevalue("small_files")
+    result = _mm(tmp_path, "caption-export", "default", "-o", str(tmp_path / "out"))
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert "Error: cannot write" in result.output
+    assert list((tmp_path / "out").iterdir()) == []
 
 
 @requires_ffmpeg
@@ -215,3 +269,10 @@ def test_nothing_is_cut_when_the_clips_cannot_be_noted(
 
     assert _mm(tmp_path, *cut).exit_code == 0
     assert list(out.glob("01_*.mp4"))
+
+
+def test_a_text_file_is_written_through_a_link(tmp_path):
+    (tmp_path / "labels.csv").symlink_to(tmp_path / "real.csv")
+    guard.write_text(tmp_path / "labels.csv", "query,video\n")
+    assert (tmp_path / "labels.csv").is_symlink()
+    assert (tmp_path / "real.csv").read_text() == "query,video\n"

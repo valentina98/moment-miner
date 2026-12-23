@@ -10,7 +10,7 @@ import json5
 
 from . import ffbin
 from .ffbin import ffmpeg_exe
-from .guard import WriteRefused, output_folder, writable
+from .guard import WriteRefused, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
 from .probe import keyframe_before, probe
@@ -302,7 +302,7 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path,
         if out.exists():
             taken.append(str(out))
             continue
-        out.write_text(json.dumps(project, indent=2))
+        write_text(out, json.dumps(project, indent=2))
         written.append(str(out))
     return written, taken
 

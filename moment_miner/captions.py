@@ -11,7 +11,6 @@ accuracy. See docs/captions.md.
 """
 
 import base64
-import csv
 import io
 import json
 import math
@@ -26,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .guard import check_database, writable
+from .guard import check_database, writable, write_csv
 from .hostpaths import in_container
 
 # Stills sit at the centres of equal slices of a segment, in time order, so the
@@ -602,8 +601,5 @@ class CaptionCache:
     def export(self, path: str | Path) -> int:
         """This set as CSV, for use outside the tool. Returns the row count."""
         rows = self.rows()
-        with Path(path).open("w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=EXPORT_COLUMNS, lineterminator="\n")
-            w.writeheader()
-            w.writerows(rows)
+        write_csv(path, EXPORT_COLUMNS, rows)
         return len(rows)

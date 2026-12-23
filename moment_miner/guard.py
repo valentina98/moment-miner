@@ -5,9 +5,13 @@ footage folders included, and never lets an existing video be replaced. The
 CLI arms it for each command; library code called directly, as the tests do,
 runs unguarded.
 """
+import csv
 import errno
+import io
 import os
+import secrets
 import sqlite3
+from contextlib import suppress
 from pathlib import Path
 
 import click
@@ -69,6 +73,37 @@ def output_folder(folder) -> Path:
         raise WriteRefused(f"cannot write to {on_host(folder)}: {e.strerror}; "
                            "name a folder that can be written with -o") from e
     return folder
+
+
+def write_text(path, text: str) -> None:
+    """Write a small file whole: under a hidden name, renamed once complete, so
+    a stopped run or a full disk never leaves half of it under its name."""
+    from .hostpaths import on_host
+    from .manifest import PARTIAL
+
+    # Through a link, so that the file it names is written and the link stays.
+    path = writable(path).resolve()
+    # A name of its own, so two runs never share one and a long name still fits;
+    # "x" refuses a link that is there already.
+    part = path.with_name(PARTIAL + secrets.token_hex(4))
+    try:
+        with part.open("x", newline="") as f:
+            f.write(text)
+        os.replace(part, path)
+    except OSError as e:
+        raise WriteRefused(f"cannot write {on_host(path)}: {e.strerror}") from e
+    finally:
+        # Gone after a rename; in a folder that cannot be written this fails too.
+        with suppress(OSError):
+            part.unlink()
+
+
+def write_csv(path, columns: list[str], rows: list[dict]) -> None:
+    text = io.StringIO()
+    w = csv.DictWriter(text, fieldnames=columns, lineterminator="\n")
+    w.writeheader()
+    w.writerows(rows)
+    write_text(path, text.getvalue())
 
 
 def check_database(conn: sqlite3.Connection) -> None:
