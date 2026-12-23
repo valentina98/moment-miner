@@ -234,6 +234,34 @@ def test_captions_of_another_layout_are_refused_before_one_is_bought(tmp_path):
         CaptionCache(tmp_path)
 
 
+def test_an_axis_no_longer_in_use_stays_out_of_search_until_it_is_deleted(tmp_path):
+    from click.testing import CliRunner
+
+    from moment_miner.captions import search_fields
+    from moment_miner.cli import main
+
+    cache, segment = CaptionCache(tmp_path), {"id": "a:0.0", "t1": 8.0}
+    axes = {**parse_axes("toast, a man, hall, indoors, table", GENERAL), "mood": "cheerful"}
+    for name in ("default", "trial"):
+        CaptionCache(tmp_path, name).put("a:0.0", 0.0, 8.0, axes, "m")
+    assert cache.get(segment) == axes
+    assert search_fields(axes) == ("toast, a man, hall, indoors, table", {"move": ""})
+    cache.export(tmp_path / "all.csv")
+    [row] = csv.DictReader((tmp_path / "all.csv").open())
+    assert row["mood"] == "cheerful" and "cheerful" not in row["caption"]
+
+    def drop(*args, answer=None):
+        return CliRunner().invoke(main, ["--data-dir", str(tmp_path), "caption-drop", *args],
+                                  input=answer)
+
+    in_use = drop("light", "--yes")
+    assert in_use.exit_code == 1 and "unused: mood" in in_use.output
+    assert drop("mood", answer="n\n").exit_code == 1 and "mood" in cache.get(segment)
+    assert "deleted: 'mood' from 2 caption(s)" in drop("mood", answer="y\n").output
+    del axes["mood"]
+    assert cache.get(segment) == CaptionCache(tmp_path, "trial").get(segment) == axes
+
+
 def test_an_exported_set_has_every_column_but_the_set(tmp_path):
     sc = CaptionCache(tmp_path / "data", "trial")
     for t0 in (4.0, 0.0):

@@ -659,6 +659,28 @@ def caption_export(data_dir, caption_set, output):
     click.echo(f"wrote {on_host(path)} ({cache.export(path)} captions)")
 
 
+@main.command("caption-drop")
+@click.argument("axis")
+@click.option("--yes", is_flag=True, help="Delete without asking.")
+@click.pass_obj
+def caption_drop(data_dir, axis, yes):
+    """Delete AXIS, a caption part no longer in use, from every caption set,
+    after asking.
+
+    No search reads it, but it was paid for, so nothing else deletes it."""
+    from .captions import CaptionCache
+
+    cache = CaptionCache(data_dir)
+    unused = cache.unused_axes()
+    if axis not in unused:
+        raise click.ClickException(f"{axis!r} is not an unused part of the captions; "
+                                   f"unused: {', '.join(unused) or 'none'}")
+    if not yes:
+        click.confirm(f"Delete {axis!r} from {unused[axis]} caption(s)?", abort=True)
+    cache.drop_axis(axis)
+    click.echo(f"deleted: {axis!r} from {unused[axis]} caption(s)")
+
+
 @main.command()
 @click.argument("query")
 @click.option("-k", default=10, show_default=True, help="Max results.")

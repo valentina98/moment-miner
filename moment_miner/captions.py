@@ -776,6 +776,19 @@ class CaptionCache:
             "SELECT caption_set, count(DISTINCT id) FROM captions GROUP BY caption_set "
             "ORDER BY caption_set")]
 
+    def unused_axes(self) -> dict[str, int]:
+        """The axes no longer in use that captions still hold, over every set,
+        with the number of captions: they were paid for, so they stay until
+        `drop_axis`, but no search reads them."""
+        return {r[0]: r[1] for r in self.conn.execute(
+            "SELECT axis, count(DISTINCT caption_set || ' ' || id) FROM captions "
+            "GROUP BY axis ORDER BY axis") if r[0] not in AXES}
+
+    def drop_axis(self, axis: str) -> None:
+        """Delete an axis's values from every set."""
+        with self.conn:
+            self.conn.execute("DELETE FROM captions WHERE axis = ?", (axis,))
+
     def export(self, path: str | Path) -> int:
         """This set as CSV, for use outside the tool. Returns the row count."""
         rows = self.rows()
