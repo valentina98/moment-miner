@@ -1,3 +1,4 @@
+import json
 import subprocess
 
 import numpy as np
@@ -6,7 +7,7 @@ from click.testing import CliRunner
 
 from moment_miner.cli import main
 from moment_miner.export import Encode, export_clip, shift_timecode
-from moment_miner.ffbin import ffmpeg_exe
+from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
 from moment_miner.probe import probe
 
 from .conftest import requires_ffmpeg
@@ -17,7 +18,8 @@ W, H = 320, 240
 def _frames(path) -> np.ndarray:
     raw = subprocess.run(
         [ffmpeg_exe(), "-v", "error", "-i", str(path), "-map", "0:v:0", "-vf", f"scale={W}:{H}",
-         "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+         "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+        capture_output=True, check=True).stdout
     return np.frombuffer(raw, np.uint8).reshape(-1, H, W).astype(np.int16)
 
 
@@ -46,6 +48,35 @@ def test_a_re_encoded_clip_starts_and_ends_on_the_exact_frames(tmp_path, fast_vi
     assert (a0, a1) == (2.2, 4.0)
     assert len(clip) == 90
     assert _closest(clip[0], source) == 110 and _closest(clip[-1], source) == 199
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("ext, start, end, first, last, audio", [
+    ("ts", 2.2, 4.0, 109, 198, True), ("ts", 5.31, 5.6, 265, 278, False),
+    ("mkv", 5.31, 5.6, 265, 278, True), ("mp4", 5.31, 5.6, 266, 279, True),
+    ("mp4", 0.013, 0.3, 1, 14, True)])
+def test_a_re_encoded_clip_is_exact_in_every_container(tmp_path, ext, start, end, first, last,
+                                                       audio):
+    """Keyframes 5 s apart, and starts between two frames. The picture of the TS
+    and the MKV begins about 0.02 s into the file, behind the sound."""
+    video = tmp_path / f"v.{ext}"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=6:size=320x240:rate=50",
+         "-f", "lavfi", "-i", "sine=duration=6:sample_rate=48000", "-c:v", "libx264",
+         "-preset", "ultrafast", "-bf", "2", "-g", "250", "-c:a", "aac", str(video)],
+        check=True, capture_output=True)
+    out, _, _ = export_clip(str(video), start, end, str(tmp_path), encode=Encode(audio=audio))
+    source, clip = _frames(video), _frames(out)
+    assert (len(clip), _closest(clip[0], source), _closest(clip[-1], source)) == (
+        last - first + 1, first, last)
+
+    streams = json.loads(subprocess.run(
+        [ffprobe_exe(), "-v", "error", "-show_entries", "stream=codec_type,start_time", "-of", "json",
+         out], capture_output=True, check=True).stdout)["streams"]
+    begins = {s["codec_type"]: float(s["start_time"]) for s in streams}
+    assert set(begins) == ({"video", "audio"} if audio else {"video"})
+    one_aac_frame = 1024 / 48000 + 0.002
+    assert abs(begins.get("audio", begins["video"]) - begins["video"]) <= one_aac_frame
 
 
 @requires_ffmpeg
