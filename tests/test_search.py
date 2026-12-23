@@ -89,6 +89,9 @@ def test_a_lower_hit_loses_the_seconds_that_a_better_one_shows():
         (0, 12, ["0-8", "8-16", "4-12"]), (12, 16, ["8-16"])]
     assert _merged((8, 16), (0, 8), (4, 12)) == [
         (4, 16, ["8-16", "0-8", "4-12"]), (0, 4, ["0-8"])]
+    # Segments of 6.6 s, whose halves are not exact numbers.
+    assert _merged((0, 6.6), (6.6, 13.2), (3.3, 9.9)) == [
+        (0, 9.9, ["0-6.6", "6.6-13.2", "3.3-9.9"]), (9.9, 13.2, ["6.6-13.2"])]
 
 
 def test_hits_apart_keep_their_seconds():

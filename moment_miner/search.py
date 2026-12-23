@@ -8,8 +8,9 @@ from .store import SegmentStore
 def _shows(hit: dict, segment: dict) -> bool:
     """At least half of `segment` is in `hit`."""
     shared = min(hit["t1"], segment["t1"]) - max(hit["t0"], segment["t0"])
+    # Exactly half is the normal case, and 9.9 - 3.3 is a little over 6.6.
     return (hit["video_id"] == segment["video_id"]
-            and shared >= (segment["t1"] - segment["t0"]) / 2)
+            and shared >= (segment["t1"] - segment["t0"]) / 2 - 1e-6)
 
 
 def merge_overlapping(hits: list[dict]) -> list[dict]:
