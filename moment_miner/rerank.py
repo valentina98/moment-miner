@@ -6,8 +6,9 @@ import re
 from .captions import THINKING_ROOM, CaptionBackend
 
 MODEL = "claude-haiku-5-5"
-# The search's own hits wait for the answer, which takes about 3 s.
-TIMEOUT_S = 15.0
+# The search's own hits wait for the answer, which takes about 3 s, and are
+# good enough without it: one try, not the three that a caption gets.
+CLIENT = {"timeout": 15.0, "retries": 0}
 FIRST = 20
 # The constant of the reciprocal-rank fusion in `store.py`, so a hit's score
 # stays on the same scale.
@@ -36,8 +37,11 @@ def rerank(query: str, hits: list[dict], backend: CaptionBackend) -> list[dict]:
     # Only a bare list counts: a sentence can hold other numbers, and an
     # explanation below the list can name clips it rejects.
     answer = reply.strip().partition("\n")[0]
-    numbers = re.findall(r"\d+", answer) if re.fullmatch(r"[\d\s,.*]+", answer) else []
+    numbers = re.findall(r"\d+", answer) if re.fullmatch(r"[\d\s,]+", answer) else []
     named = [n for n in dict.fromkeys(map(int, numbers)) if 0 < n <= len(first)]
+    if not named:
+        raise RuntimeError(f"the model named none of the first {len(first)} segments, "
+                           f"it answered {answer[:80]!r}")
     rank = {first[n - 1]["id"]: r for r, n in enumerate(named)}
     scored = [dict(h, score=1 / (K + i) + (1 / (K + rank[h["id"]]) if h["id"] in rank else 0))
               for i, h in enumerate(hits)]
