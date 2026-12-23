@@ -344,7 +344,8 @@ def test_index_asks_before_it_indexes_videos_again_for_another_model(tmp_path, s
 
     unanswered = index("")
     assert unanswered.exit_code == 1
-    assert "1 video(s) need indexing again (not indexed with other yet)" in unanswered.output
+    assert "1 video(s) need indexing again (not indexed with other yet)\n" in unanswered.output
+    assert "Error: no answer, so nothing was indexed; --yes" in unanswered.output
     assert re.search(r"Index these 1 video\(s\) again, ~\d+\.\d min\?", unanswered.output)
     assert SegmentStore(data_dir, "other").count() == 0
 
@@ -366,6 +367,17 @@ def test_index_asks_before_it_indexes_videos_again_for_another_model(tmp_path, s
     assert len(SegmentStore(data_dir, "other").segments()) == 2 * len(first)
     assert SegmentStore(data_dir, "mock").segments() == first
     assert "Index these" not in index("").output
+    assert ("(settings differ: win 8.0 -> 4.0), which replaces the segments they have"
+            in index("", "--window", "4").output)
+
+    # The first model's segments are of the file as it was before this change.
+    with open(synthetic_video, "ab") as f:
+        f.write(b"changed")
+    assert "'indexed': 1" in index("").output
+    monkeypatch.setattr(MockBackend, "name", "mock")
+    shutil.move(folder / "new.mp4", tmp_path / "new.mp4")
+    changed = index("")
+    assert "'indexed': 1" in changed.output and "Index these" not in changed.output
 
 
 @requires_ffmpeg

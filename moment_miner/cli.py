@@ -157,16 +157,22 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     settings = index_settings(be.name, window, stride)
     _report_stale_elsewhere(manifest, settings, folder)
     pending = manifest.pending(settings, folder)
-    again = [r for r in pending if r["status"] == "done"
-             and (max_duration is None or r["duration"] <= max_duration)]
+    store, axis_store = SegmentStore(data_dir, be.name), AxisStore(data_dir)
+    again = [] if yes else [r for r in pending if r["status"] == "done"
+                            and (max_duration is None or r["duration"] <= max_duration)]
+    if again and store.count():
+        # A model that holds segments of a video but no settings for them
+        # indexed the file as it was before: they are wrong, so no question.
+        held = {s["path"] for s in store.segments()}
+        again = [r for r in again if r["path"] not in held
+                 or manifest.recorded_settings(r["path"], be.name)]
     kept = set()
-    if again and not yes and not _index_again(manifest, data_dir, be, again, settings, estimate):
+    if again and not _index_again(manifest, data_dir, be, again, settings, asr, estimate):
         kept = {r["path"] for r in again}
         pending = [r for r in pending if r["path"] not in kept]
         click.echo(f"left as is: {len(kept)} video(s) indexed earlier")
     eta, segments, failed = (_estimate(data_dir, be, pending, window, stride, asr, max_duration)
                              if estimate and pending else (None, None, {}))
-    store, axis_store = SegmentStore(data_dir, be.name), AxisStore(data_dir)
     started = time.time()
     # tqdm, not click.progressbar: click draws nothing when stdout is not a
     # terminal, and `make index` runs docker without -t. Log lines still go
@@ -283,24 +289,32 @@ def _rate(data_dir, be, video):
     return rate
 
 
-def _index_again(manifest, data_dir, be, again, settings, estimate) -> bool:
+def _index_again(manifest, data_dir, be, again, settings, asr, estimate) -> bool:
     """Ask whether the videos in `again`, all indexed earlier, are to be
     indexed under `settings` too: on an archive that takes hours."""
     from .indexer import windows
 
-    for reason, n in Counter(manifest.why_pending(r, settings) for r in again).items():
-        click.echo(f"indexed earlier: {n} video(s) need indexing again ({reason})")
+    reasons = Counter((manifest.why_pending(r, settings),
+                       manifest.recorded_settings(r["path"], be.name) is not None) for r in again)
+    for (reason, replaces), n in reasons.items():
+        click.echo(f"indexed earlier: {n} video(s) need indexing again ({reason})"
+                   + (", which replaces the segments they have" if replaces else ""))
     takes = ""
     if estimate:
         try:
             rate = _rate(data_dir, be, again[0]["path"])
             segments = sum(len(list(windows(r["duration"], settings["win"], settings["stride"])))
                            for r in again)
-            takes = f", ~{segments * rate['s_per_segment'] / 60:.1f} min"
+            takes = (f", ~{segments * rate['s_per_segment'] / 60:.1f} min"
+                     + (" plus speech recognition" if asr else ""))
         except Exception as e:
             takes = f", time unknown ({e})"
-    return click.confirm(f"Index these {len(again)} video(s) again{takes}? "
-                         "No leaves them as they are and goes on with the others")
+    try:
+        return click.confirm(f"Index these {len(again)} video(s) again{takes}? "
+                             "No leaves them as they are and goes on with the others")
+    except click.Abort:
+        raise click.ClickException("no answer, so nothing was indexed; --yes indexes them "
+                                   "again without asking") from None
 
 
 def _estimate(data_dir, be, pending, window, stride, asr, max_duration=None):
