@@ -642,18 +642,6 @@ CREATE INDEX IF NOT EXISTS idx_captions_video ON captions(caption_set, video_id)
 SAME_END_S = 0.25
 
 
-def another_window(t1: float, segment: dict, video_end: float) -> bool:
-    """Whether a caption that ends at `t1` and starts with `segment` was made
-    for another --window."""
-    if abs(t1 - segment["t1"]) < SAME_END_S:
-        return False
-    shorter, longer = sorted((t1, segment["t1"]))
-    # A video's last segment is stretched to its end by up to half a stride
-    # (indexer.windows), so --stride alone moves that one's end as well.
-    return not (longer > video_end - SAME_END_S
-                and longer - segment["t0"] < 1.5 * (shorter - segment["t0"]))
-
-
 class CaptionCache:
     """Every caption bought, in `<data-dir>/captions.db`, read back so a
     segment is never bought twice.
@@ -701,7 +689,15 @@ class CaptionCache:
         row = self.conn.execute(
             "SELECT t1 FROM captions WHERE caption_set = ? AND id = ?",
             (self.caption_set, segment["id"])).fetchone()
-        return row is not None and another_window(row["t1"], segment, video_end)
+        if row is None or abs(row["t1"] - segment["t1"]) < SAME_END_S:
+            return False
+        shorter, longer = sorted((row["t1"], segment["t1"]))
+        # A video's last segment is stretched to its end by up to half a stride
+        # (indexer.windows), so --stride alone moves that one's end as well.
+        # shortcut: a clip under 1.5 times the new --window looks the same, and
+        # its one caption is replaced; store the window when that costs more.
+        return not (longer > video_end - SAME_END_S
+                    and longer - segment["t0"] < 1.5 * (shorter - segment["t0"]))
 
     def forget(self, segments: list[dict]) -> None:
         with self.conn:

@@ -66,18 +66,18 @@ class Batches:
         return self.conn.execute(query + " ORDER BY rowid", args).fetchall()
 
     def buy(self, backend: ClaudeCaptionBackend, segments: list[dict], stills_per_second: float,
-            log=print, answered=None) -> None:
+            replaced: list[dict] = (), log=print, answered=None) -> None:
         """Fetch what is on its way, buy captions for `segments`, and wait for
         them all.
 
         Of `segments`, a caption that failed or misses an axis is asked for once
         more, and what misses an axis then is stored. One that an earlier run
-        sent is left to the next run, which says first what it will buy, unless
-        an older caption would keep that run from buying it. No more is sent at
-        a time than the rest of the budget pays for if every reply were as long
-        as it may be, so a run cannot pass its budget."""
+        sent is left to the next run, which says first what it will buy. The
+        captions of `replaced` go once the first batch is accepted. No more is
+        sent at a time than the rest of the budget pays for if every reply were
+        as long as it may be, so a run cannot pass its budget."""
         self.backend, self.log, self.answered = backend, log, answered
-        self.rate = stills_per_second
+        self.rate, self.replaced = stills_per_second, replaced
         self.once_more = {r["id"]: r for r in segments}
         self.again: list[dict] = []
         self.last_round = False
@@ -165,6 +165,10 @@ class Batches:
                     [(batch, str(i), self.cache.caption_set, r["id"], r["t0"], r["t1"], stills,
                       self.backend.name, ",".join(self.backend.axes), usd)
                      for i, (r, stills, _, usd) in enumerate(chunk)])
+                # Committed with the batch, and all at once: a run that stops
+                # then goes on without --force.
+                self.cache.forget(self.replaced)
+                self.replaced = []
         except sqlite3.Error as e:
             raise RuntimeError(
                 f"{batch} is sent, but {CAPTIONS_DB} cannot take it in ({e}): cancel it at "
@@ -211,13 +215,14 @@ class Batches:
             filled = text is not None and fills_axes(text, axes)
             if not filled and why != CANCELED and r["id"] in self.once_more:
                 self.again.append(self.once_more[r["id"]])
-            elif text is not None and (filled or self.last_round or self.cache.get(r)):
+            elif text is not None and (filled or self.last_round):
                 self.backend.unfilled += not filled
                 self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes), r["model"])
                 self.bought.add(r["id"])
                 stored += 1
             else:
-                failed[why or "a part of it is missing"] += 1
+                older = ", and the older one stays" if self.cache.get(r) else ""
+                failed[(why or "a part of it is missing") + older] += 1
         self.forget(batch)
         for why, n in failed.items():
             self.errors += n
