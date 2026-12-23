@@ -10,7 +10,11 @@ def merge_overlapping(hits: list[dict]) -> list[dict]:
 
     A kept hit lists the caption of every segment it absorbed, best text match
     first: the moment a merged span covers can sit in a segment the fused
-    ranking put below the one it kept."""
+    ranking put below the one it kept.
+
+    Two kept hits can grow into each other. The lower one then loses the
+    seconds they share: joined, the hits of one long scene would become a
+    single one of minutes."""
     kept: list[dict] = []
     for h in hits:
         for k_ in kept:
@@ -23,6 +27,7 @@ def merge_overlapping(hits: list[dict]) -> list[dict]:
                 break
         else:
             kept.append(dict(h, merged=[h]))
+    kept = _without_shared_seconds(kept)
     for k_ in kept:
         best_first = sorted(k_.pop("merged"), key=lambda h: -h.get("text_score", 0.0))
         k_["captions"], seen = [], set()
@@ -31,6 +36,27 @@ def merge_overlapping(hits: list[dict]) -> list[dict]:
             if h.get("text") and h["text"] not in seen:
                 seen.add(h["text"])
                 k_["captions"].append({"t0": h["t0"], "t1": h["t1"], "text": h["text"]})
+    return kept
+
+
+def _without_shared_seconds(ranked: list[dict]) -> list[dict]:
+    kept = []
+    for h in ranked:
+        for better in kept:
+            if better["video_id"] != h["video_id"]:
+                continue
+            # Never inside this one: it began outside and grew in from one side.
+            if better["t0"] <= h["t0"]:
+                h["t0"] = max(h["t0"], better["t1"])
+            else:
+                h["t1"] = min(h["t1"], better["t0"])
+            better["merged"] += [m for m in h["merged"]
+                                 if m["t1"] <= h["t0"] or m["t0"] >= h["t1"]]
+            h["merged"] = [m for m in h["merged"] if m["t1"] > h["t0"] and m["t0"] < h["t1"]]
+            if not h["merged"]:
+                break
+        else:
+            kept.append(h)
     return kept
 
 

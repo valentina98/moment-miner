@@ -77,6 +77,25 @@ def test_merge_overlapping():
     assert merged[0]["captions"] == []
 
 
+def _merged(*segments):
+    """Hits for segments given as (start, end), best first."""
+    hits = merge_overlapping([{"video_id": "a", "t0": t0, "t1": t1, "text": f"{t0}-{t1}"}
+                              for t0, t1 in segments])
+    return [(h["t0"], h["t1"], [c["text"] for c in h["captions"]]) for h in hits]
+
+
+def test_a_lower_hit_loses_the_seconds_that_a_better_one_shows():
+    assert _merged((0, 8), (8, 16), (4, 12)) == [(0, 12, ["0-8", "4-12"]), (12, 16, ["8-16"])]
+    assert _merged((8, 16), (0, 8), (4, 12)) == [(4, 16, ["8-16", "4-12"]), (0, 4, ["0-8"])]
+
+
+def test_a_caption_goes_to_the_better_hit_with_the_seconds_it_describes():
+    assert _merged((0, 8), (8, 16), (4, 12), (10, 18)) == [
+        (0, 18, ["0-8", "4-12", "10-18", "8-16"])]
+    assert _merged((0, 8), (12, 20), (8, 14), (6, 16)) == [
+        (0, 16, ["0-8", "6-16", "8-14"]), (16, 20, ["12-20"])]
+
+
 def test_each_row_keeps_its_own_text_score(tmp_path):
     be = MockBackend()
     store = SegmentStore(tmp_path, be.name)
