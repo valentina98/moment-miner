@@ -311,7 +311,6 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path,
     to the video — open the files in place, do not move them. Inside a
     container it is computed between the host paths, see `on_host`.
     """
-    target_dir = output_folder(out_dir)
     # A hit is the search's guess, so its name says so: "kong vault? #2".
     by_video: dict[str, list[tuple[int, dict]]] = defaultdict(list)
     for rank, h in enumerate(hits, 1):
@@ -319,27 +318,44 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path,
     written: list[str] = []
     taken: list[str] = []
     for path, video_hits in by_video.items():
-        video = Path(path)
-        project = {
-            "version": 2,
-            "mediaFileName": os.path.relpath(on_host(path), on_host(target_dir)),
-            "cutSegments": [
-                {"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
-                for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])
-            ],
-        }
-        name = f"{video.stem}-{slug(query)}"
-        out = target_dir / f"{name}.llc"
-        n = 1
-        while str(out) in written:
-            n += 1
-            out = target_dir / f"{name}_{n}.llc"
-        if out.exists():
-            taken.append(str(out))
-            continue
-        write_text(out, json.dumps(project, indent=2))
-        written.append(str(out))
+        add_project(path, [{"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
+                           for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])],
+                    out_dir, f"{Path(path).stem}-{slug(query)}", written, taken)
     return written, taken
+
+
+def add_project(path: str, segments: list[dict], out_dir: str | Path, name: str,
+                written: list[str], taken: list[str]) -> str | None:
+    """Write `<name>.llc` with these segments of the video `path`, numbered when
+    this run wrote that name for another video. Adds it to `written` and returns
+    it, or adds a name that an existing file holds to `taken`."""
+    target_dir = output_folder(out_dir)
+    out = target_dir / f"{name}.llc"
+    n = 1
+    while str(out) in written:
+        n += 1
+        out = target_dir / f"{name}_{n}.llc"
+    if out.exists():
+        taken.append(str(out))
+        return None
+    write_text(out, json.dumps({
+        "version": 2,
+        "mediaFileName": os.path.relpath(on_host(path), on_host(target_dir)),
+        "cutSegments": segments,
+    }, indent=2))
+    written.append(str(out))
+    return str(out)
+
+
+def merge_spans(spans) -> list[tuple[float, float]]:
+    """Spans in time order, those that overlap or touch made one."""
+    out: list[tuple[float, float]] = []
+    for start, end in sorted(spans):
+        if out and start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out
 
 
 RANK = re.compile(r"#(\d+)\s*$")
@@ -422,15 +438,11 @@ def join_project(project: str | Path,
     once. One segment that cannot be cut ends it, so a joined video never
     lacks a part. Returns (file, video, the parts it holds)."""
     video, segments = _open_project(project)
-    parts: list[tuple[float, float]] = []
-    for start, end, _ in sorted(segments):
+    for start, end, _ in segments:
         if end <= start:
             raise click.ClickException(
                 f"{on_host(project)}: segment ends at {end:.3f} s, before its start")
-        if parts and start <= parts[-1][1]:
-            first, last = parts.pop()
-            start, end = first, max(last, end)
-        parts.append((start, end))
+    parts = merge_spans((start, end) for start, end, _ in segments)
     if not parts:
         raise click.ClickException(f"{on_host(project)}: has no segment to join")
     out = str(output_folder(out_dir) / (Path(project).stem + Path(video).suffix))

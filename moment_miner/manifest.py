@@ -53,6 +53,14 @@ CREATE TABLE IF NOT EXISTS model_settings (
 CREATE TABLE IF NOT EXISTS exports (
     path TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS shorter_versions (
+    project TEXT PRIMARY KEY,
+    video_id TEXT NOT NULL,
+    file TEXT,
+    length REAL,
+    parts INTEGER,
+    checked TEXT
+);
 """
 
 # Every one of these feeds the segment geometry, and segment ids are
@@ -94,6 +102,37 @@ class Manifest:
         with self.conn:
             self.conn.execute("INSERT OR IGNORE INTO exports (path) VALUES (?)",
                               (on_host(Path(path).resolve()),))
+
+    def add_shorter(self, project: str | Path, video_id: str) -> None:
+        """A project `mm shorten` wrote for a video. Only a video joined from
+        one of these is a shorter version of it: a joined search result holds
+        what was searched for, not all that is worth keeping."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO shorter_versions (project, video_id) VALUES (?, ?)",
+                (on_host(Path(project).resolve()), video_id))
+
+    def add_joined(self, project: str | Path, video: str, file: str | Path,
+                   parts: list[tuple[float, float]]) -> None:
+        """Note the video joined from a project, if `mm shorten` wrote that
+        project for the same video."""
+        with self.conn:
+            self.conn.execute(
+                "UPDATE shorter_versions SET file = ?, length = ?, parts = ?, checked = NULL"
+                " WHERE project = ? AND video_id = (SELECT id FROM videos WHERE path = ?)",
+                (on_host(Path(file).resolve()), sum(b - a for a, b in parts), len(parts),
+                 on_host(Path(project).resolve()), video))
+
+    def shorter_versions(self, video_id: str) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM shorter_versions WHERE video_id = ? ORDER BY project",
+            (video_id,)).fetchall()
+
+    def shorter_checked(self, project: str, state: str) -> None:
+        """The joined video of `project` was found whole in this state of its file."""
+        with self.conn:
+            self.conn.execute("UPDATE shorter_versions SET checked = ? WHERE project = ?",
+                              (state, project))
 
     def scan(self, folder: str | Path, skip: Iterable[str] = ()) -> dict:
         """Register new/changed videos under folder. Returns counts.
@@ -151,12 +190,15 @@ class Manifest:
         return counts
 
     def paths(self, folder: str | Path | None = None) -> list[str]:
-        """Every indexed video's path, or those under folder."""
+        """Every indexed video's path, or those under folder, or the one video
+        it names."""
         rows = [r["path"] for r in self.conn.execute("SELECT path FROM videos ORDER BY path")]
         if folder is None:
             return rows
         prefix = _prefix(folder)
-        return [p for p in rows if p.startswith(prefix)]
+        # A video is stored under its folder's real path and its own name.
+        one = str(Path(folder).parent.resolve() / Path(folder).name)
+        return [p for p in rows if p == one or p.startswith(prefix)]
 
     def forget(self, path: str):
         """Drop a video that is no longer on disk."""

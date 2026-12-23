@@ -1,0 +1,239 @@
+"""What to keep of the indexed videos, from the seconds `mm mark` stored: a
+LosslessCut project of the parts worth keeping for each video, and a list of
+the videos that could go. It asks no model and deletes nothing. Whatever it
+cannot be sure about keeps a video off the list."""
+import os
+import tempfile
+from collections.abc import Iterable
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pathspec
+
+from . import ffbin
+from .evaluate import load_labels
+from .export import add_project, merge_spans, read_project
+from .ffbin import ffmpeg_exe
+from .frames import extract_stills
+from .guard import output_folder, writable, write_text
+from .hostpaths import in_container, on_host
+from .manifest import VIDEO_EXTS, Manifest
+from .marks import MarkStore
+from .probe import probe
+from .timefmt import fmt_ts
+
+# Room before and after each part, as `mm search --pad` gives a hit. Two parts
+# less than twice this apart grow together.
+# revisit: a test against cuts made by hand
+PAD_S = 1.0
+# A video of which more than this is worth keeping stays as it is.
+# revisit: the same test
+KEEP_WHOLE = 0.9
+# How far one cut may move a joined video's length: one frame, taken as 0.05 s
+# at least, because the frames of a phone video are not evenly spaced.
+FRAME_S = 0.05
+STILL_SIDE = 480
+
+
+def parts_to_keep(kept: list[tuple[int, int]], duration: float) -> list[tuple[float, float]]:
+    return merge_spans((max(0.0, a - PAD_S), min(duration, b + PAD_S)) for a, b in kept)
+
+
+def length(parts: Iterable[tuple[float, float]]) -> float:
+    return sum(b - a for a, b in parts)
+
+
+def fault_of(file: str, expected: float, n_parts: int) -> str | None:
+    """What is wrong with a joined video that may replace its original, None
+    when it is whole: as long as its parts together, and every frame decodes."""
+    if not os.path.isfile(file):
+        return "is not found; if it is in another folder, name that folder with -o"
+    try:
+        info = probe(file)
+    except Exception as e:
+        return f"cannot be opened ({e})"
+    allowed = n_parts * max(FRAME_S, 1 / info["fps"] if info["fps"] else 0)
+    if abs((info["video_duration"] or info["duration"]) - expected) > allowed:
+        return (f"is {info['video_duration'] or info['duration']:.1f} s long, "
+                f"and its parts are {expected:.1f} s")
+    with tempfile.TemporaryDirectory() as d:
+        # ffmpeg reports how far it is into a file, which also shows a hang.
+        progress = Path(d) / "progress"
+        result = ffbin.run_while_growing(
+            [ffmpeg_exe(), "-v", "error", "-xerror", "-i", file, "-map", "0:v:0", "-map", "0:a?",
+             "-progress", str(progress), "-f", "null", "-"], progress, text=True)
+        reached = [int(line.partition("=")[2]) / 1e6 for line in progress.read_text().splitlines()
+                   if line.startswith("out_time_us=") and line[12:].isdigit()]
+    if result.returncode != 0:
+        return f"does not play to its end ({result.stderr.strip()[:200]})"
+    if not reached or reached[-1] < expected - allowed:
+        return f"plays only to {reached[-1] if reached else 0:.1f} s of {expected:.1f} s"
+    return None
+
+
+def cut_by_hand(path: str, labelled: set[str]) -> bool:
+    """Whether the user worked on a video: a label names it, or a LosslessCut
+    project or a cut of it lies beside it."""
+    video = Path(path)
+    if video.name in labelled:
+        return True
+    for f in video.parent.iterdir():
+        kind = f.suffix.lower()
+        if f.name.startswith(video.stem + "-") and kind in VIDEO_EXTS | {".llc"}:
+            return True
+        if kind == ".llc":
+            try:
+                if Path(read_project(f)[0]).name == video.name:
+                    return True
+            except Exception:
+                # Unreadable, and not named after this video.
+                continue
+    return False
+
+
+def _why_not_judged(video, marks: MarkStore) -> str | None:
+    path = video["path"]
+    if video["status"] == "error":
+        return f"could not be indexed ({video['error']})"
+    if not os.path.isfile(path):
+        return "its file is gone"
+    st = os.stat(path)
+    if video["status"] != "done" or (st.st_size, st.st_mtime) != (video["size"], video["mtime"]):
+        return "changed since it was indexed, `mm index` its folder first"
+    if marks.kept(video["id"]) is None:
+        return "not marked, `mm mark` it first"
+    whole = {"video_id": video["id"], "t0": 0.0, "t1": video["duration"]}
+    if video["unreadable_from"] is not None or marks.get(whole) is None:
+        return "cannot be read to its end, so the rest was never looked at"
+    return None
+
+
+def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: str | Path,
+            labels: str | Path | None = None, protect: Iterable[str] = (), log=print) -> dict:
+    """Write `<video>-short.llc` for each indexed video under `folder` that has
+    parts worth keeping, and `free-space_<time>.txt` with the videos that could
+    go. `labels` is the user's labels file; `protect` holds .gitignore-style
+    patterns, matched against a video's whole path on the host, so that a
+    protected folder also counts when `folder` is inside it.
+
+    Returns the counts, `taken` for project names that exist already, and
+    `list`, the list's path or None."""
+    paths = manifest.paths(folder)
+    if not paths:
+        raise RuntimeError(f"no indexed video at {on_host(folder)}: `mm index` its folder first")
+    labelled = ({Path(row["video"]).name for row in load_labels(str(labels), timed=False)}
+                if labels and Path(labels).is_file() else set())
+    protected = pathspec.GitIgnoreSpec.from_lines(protect)
+    result = {"shortened": 0, "waiting": 0, "whole": 0, "not_judged": 0, "listed": 0,
+              "taken": [], "list": None}
+    nothing, replaced, written = [], [], []
+    for path in paths:
+        video, host = manifest.video(path), on_host(path)
+        listable = not protected.match_file(host.lstrip("/"))
+        if why := _why_not_judged(video, marks):
+            log(f"not judged: {host}: {why}")
+            result["not_judged"] += 1
+            continue
+        earlier, waiting = manifest.shorter_versions(video["id"]), None
+        for row in earlier:
+            if row["file"] and (fault := _fault(manifest, row, log)):
+                log(f"not listed: {host}: its shorter version {row['file']} {fault}")
+            elif row["file"]:
+                if listable:
+                    replaced.append((video, row))
+                else:
+                    result["whole"] += 1
+                break
+            if os.path.isfile(in_container(row["project"])):
+                waiting = row["project"]
+        else:
+            parts = parts_to_keep(marks.kept(video["id"]), video["duration"])
+            if not parts:
+                # One that had parts worth keeping before may still have them:
+                # two answers about one video can differ.
+                if not listable or earlier or cut_by_hand(path, labelled):
+                    log(f"not listed: {host}: nothing worth keeping found, but it is "
+                        + ("labelled, cut or shortened before" if listable else "protected"))
+                    result["whole"] += 1
+                else:
+                    nothing.append(video)
+            elif length(parts) > KEEP_WHOLE * video["duration"]:
+                result["whole"] += 1
+            elif waiting:
+                log(f"waits for `mm cut --join`: {waiting}")
+                result["waiting"] += 1
+            else:
+                project = add_project(path, [{"start": a, "end": b} for a, b in parts],
+                                      out_dir, f"{Path(path).stem}-short", written,
+                                      result["taken"])
+                if project:
+                    manifest.add_shorter(project, video["id"])
+                    log(f"project: {on_host(project)}  {fmt_ts(video['duration'])} -> "
+                        f"{fmt_ts(length(parts))}")
+                    result["shortened"] += 1
+    result["listed"] = len(nothing) + len(replaced)
+    if nothing or replaced:
+        result["list"] = _write_list(nothing, replaced, folder, out_dir)
+    return result
+
+
+def _fault(manifest: Manifest, row, log) -> str | None:
+    """`fault_of` a joined video, decoded once: again only when it has changed."""
+    file = in_container(row["file"])
+    if os.path.isfile(file):
+        st = os.stat(file)
+        state = f"{st.st_size} {st.st_mtime_ns}"
+        if row["checked"] == state:
+            return None
+        log(f"checking {row['file']} from start to end")
+    if fault := fault_of(file, row["length"], row["parts"]):
+        return fault
+    manifest.shorter_checked(row["project"], state)
+    return None
+
+
+def _size(n: int) -> str:
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.1f} MB"
+
+
+def _write_list(nothing: list, replaced: list, folder, out_dir) -> str:
+    """The list for freeing space, plain text that is no command, with a strip
+    of three stills for each video in which nothing was found."""
+    from PIL import Image
+
+    name = f"free-space_{datetime.now():%Y-%m-%d_%H-%M-%S}"
+    target = output_folder(out_dir)
+    nothing.sort(key=lambda v: -v["size"])
+    replaced.sort(key=lambda r: -r[0]["size"])
+    lines = ["Nothing was deleted, moved or changed. These videos could go; look at each one first.",
+             f"Written by mm shorten for {on_host(folder)}", ""]
+    if nothing:
+        lines += [f"1. NOTHING WORTH KEEPING FOUND: {len(nothing)} video(s), "
+                  f"{_size(sum(v['size'] for v in nothing))}",
+                  f"   Three stills of each are in {name}/, under its number.", ""]
+        stills = output_folder(target / name)
+        for i, v in enumerate(nothing, 1):
+            try:
+                strip = np.concatenate(extract_stills(
+                    v["path"], [v["duration"] * k / 6 for k in (1, 3, 5)], STILL_SIDE), axis=1)
+                Image.fromarray(strip).save(writable(stills / f"{i:03d}.jpg"), quality=85)
+                seen = ""
+            except Exception:
+                seen = "  (no stills could be read)"
+            lines.append(f"{i:03d}  {fmt_ts(v['duration'])}  {_size(v['size']):>9}  "
+                         f"{on_host(v['path'])}{seen}")
+        lines.append("")
+    if replaced:
+        lines += [f"2. ORIGINALS WITH A SHORTER VERSION: {len(replaced)} video(s), "
+                  f"{_size(sum(v['size'] for v, _ in replaced))}",
+                  "   Each shorter version was played from start to end and is as long as its parts.",
+                  ""]
+        for i, (v, row) in enumerate(replaced, 1):
+            lines += [f"{i:03d}  {fmt_ts(v['duration'])}  {_size(v['size']):>9}  {on_host(v['path'])}",
+                      f"     {fmt_ts(row['length'])}  "
+                      f"{_size(os.path.getsize(in_container(row['file']))):>9}  {row['file']}"]
+        lines.append("")
+    out = target / f"{name}.txt"
+    write_text(out, "\n".join(lines))
+    return str(out)

@@ -555,8 +555,8 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
 @_yes_option
 @click.pass_obj
 def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, footage, keep, yes):
-    """Mark which indexed segments under FOLDER, or of one video, are worth
-    captioning, so `mm caption --only-marked` can leave the rest out.
+    """Find which seconds of the indexed videos under FOLDER, or of one video,
+    are worth keeping, for `mm shorten` and `mm caption --only-marked`.
 
     One request per video: the model sees the whole video as numbered grids
     of one still a second (81 to an image) and names the stills worth
@@ -564,8 +564,7 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, f
     second request asks whether the whole video can go; two answers of none
     mark it as holding nothing worth keeping. About 59 image tokens a second
     of video and request on Claude 4.7 and later models; older ones see each
-    grid shrunk to 1456x815. Optional: nothing reads the marks except
-    `mm caption --only-marked`.
+    grid shrunk to 1456x815.
     """
     from .captions import get_caption_backend, model_price
     from .indexer import mark_indexed
@@ -794,6 +793,7 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             if join:
                 out, video, parts = join_project(project, out_dir)
                 manifest.add_export(out)
+                manifest.add_joined(project, video, out, parts)
                 click.echo(f"{on_host(out)}  <- {on_host(video)} {len(parts)} part(s), "
                            f"{fmt_ts(sum(b - a for a, b in parts))}")
                 continue
@@ -813,6 +813,47 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
         taken += project_taken
         failed += project_failed
     _end_run(taken=taken, failed=failed)
+
+
+@main.command()
+@click.argument("folder", type=UserPath(exists=True))
+@click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
+              help="Folder for the projects and the list [default: DATA_DIR/cuts/shorten_<time>/].")
+@click.option("--protect", multiple=True, metavar="PATTERN",
+              help="Never list a video whose path matches, .gitignore syntax: a folder "
+                   "name such as 'family/' or a whole path. Repeatable.")
+@click.pass_obj
+def shorten(data_dir, folder, output, protect):
+    """Turn what `mm mark` found worth keeping into shorter videos.
+
+    Writes one LosslessCut project per video under FOLDER, or for one video,
+    with only the parts worth keeping: check it in LosslessCut, then
+    `mm cut --join` makes one shorter video of it. Videos with nothing worth
+    keeping, and originals whose shorter version is there and whole, go on a
+    list, so that you can free the space. Spends nothing and deletes nothing.
+    """
+    from .marks import MarkStore
+    from .shorten import shorten as run_shorten
+
+    if output:
+        guard.output(output)
+        guard.output_folder(output)
+    try:
+        manifest = Manifest(data_dir / "manifest.db")
+        guard.check_database(manifest.conn)
+        result = run_shorten(manifest, MarkStore(data_dir), folder,
+                             output or _cut_dir(data_dir, "shorten"),
+                             labels=data_dir / "labels.csv", protect=protect, log=click.echo)
+    except (ValueError, OSError, RuntimeError, sqlite3.Error) as e:
+        raise click.ClickException(str(e)) from e
+    if result["shortened"]:
+        click.echo("next: check the projects in LosslessCut, then `mm cut --join` them")
+    if result["list"]:
+        click.echo(f"could go: {on_host(result['list'])}")
+    click.echo(f"done: {result['shortened']} shortened, {result['waiting']} with a project from "
+               f"an earlier run, {result['listed']} listed, {result['whole']} kept whole, "
+               f"{result['not_judged']} not judged")
+    _end_run(taken=result["taken"])
 
 
 @main.command()
