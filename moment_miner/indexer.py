@@ -279,18 +279,18 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
         return 0
     held = defaultdict(set)
     for a in axis_store.all():
-        held[a["path"]].add(a["id"])
+        held[a["path"]].add((a["id"], a["t1"]))
     n, axes_changed = 0, False
     for path, rows in _indexed_videos(manifest, store, folder, lambda *_: None).items():
         changed = []
         if cache is not None:
-            captioned = {r["id"] for r in rows if cache.get(r["id"]) is not None}
+            captioned = {(r["id"], r["t1"]) for r in rows if cache.get(r["id"]) is not None}
             stale = bool(captioned) and captioned != held[path]
             axes_changed |= stale
             changed = _fill_captions(manifest, cache, axis_store if stale else None, path, rows)
         for r in rows:
-            # A text without stored speech stays as it is: it may hold a
-            # caption whose captions.db is gone.
+            # A text stays when what follows the speech, or all of it when no
+            # speech is stored, may be a caption whose captions.db is gone.
             speech = manifest.transcript_between(r["video_id"], r["t0"], r["t1"])
             if not r["text"].startswith(speech):
                 r["text"] = speech
