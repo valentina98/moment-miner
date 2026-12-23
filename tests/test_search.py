@@ -96,6 +96,19 @@ def test_a_caption_goes_to_the_better_hit_with_the_seconds_it_describes():
         (0, 16, ["0-8", "6-16", "8-14"]), (16, 20, ["12-20"])]
 
 
+def test_a_hit_that_two_better_ones_cover_together_is_gone():
+    assert _merged((16, 24), (0, 8), (8, 16), (12, 20), (4, 12)) == [
+        (12, 24, ["16-24", "12-20"]), (0, 12, ["0-8", "4-12", "8-16"])]
+
+
+def test_a_hit_that_loses_its_best_segment_ranks_as_the_best_one_left():
+    segments = [(0, 8, 0.9), (8, 16, 0.8), (40, 48, 0.7), (14, 22, 0.6), (4, 12, 0.5), (10, 18, 0.4)]
+    hits = merge_overlapping([{"video_id": "a", "t0": t0, "t1": t1, "score": s}
+                              for t0, t1, s in segments])
+    assert [(h["t0"], h["t1"], h["score"]) for h in hits] == [
+        (0, 18, 0.9), (40, 48, 0.7), (18, 22, 0.6)]
+
+
 def test_each_row_keeps_its_own_text_score(tmp_path):
     be = MockBackend()
     store = SegmentStore(tmp_path, be.name)

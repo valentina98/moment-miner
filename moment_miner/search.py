@@ -27,7 +27,8 @@ def merge_overlapping(hits: list[dict]) -> list[dict]:
                 break
         else:
             kept.append(dict(h, merged=[h]))
-    kept = _without_shared_seconds(kept)
+    rank = {id(h): i for i, h in enumerate(hits)}
+    kept = sorted(_without_shared_seconds(kept), key=lambda k_: rank[id(k_["merged"][0])])
     for k_ in kept:
         best_first = sorted(k_.pop("merged"), key=lambda h: -h.get("text_score", 0.0))
         k_["captions"], seen = [], set()
@@ -40,6 +41,8 @@ def merge_overlapping(hits: list[dict]) -> list[dict]:
 
 
 def _without_shared_seconds(ranked: list[dict]) -> list[dict]:
+    """A hit that loses its best segment this way becomes a hit of the best one
+    it still holds, with that one's score."""
     kept = []
     for h in ranked:
         for better in kept:
@@ -50,13 +53,16 @@ def _without_shared_seconds(ranked: list[dict]) -> list[dict]:
                 h["t0"] = max(h["t0"], better["t1"])
             else:
                 h["t1"] = min(h["t1"], better["t0"])
-            better["merged"] += [m for m in h["merged"]
-                                 if m["t1"] <= h["t0"] or m["t0"] >= h["t1"]]
-            h["merged"] = [m for m in h["merged"] if m["t1"] > h["t0"] and m["t0"] < h["t1"]]
-            if not h["merged"]:
+            held, moved = [], []
+            for m in h["merged"]:
+                shares = min(m["t1"], h["t1"]) > max(m["t0"], h["t0"])
+                (held if shares else moved).append(m)
+            better["merged"] += moved
+            h["merged"] = held
+            if not held:
                 break
         else:
-            kept.append(h)
+            kept.append(dict(h["merged"][0], t0=h["t0"], t1=h["t1"], merged=h["merged"]))
     return kept
 
 
