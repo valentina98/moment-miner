@@ -338,6 +338,10 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log) -> dic
     return by_path
 
 
+def _spent(backend: CaptionBackend) -> str:
+    return f", ${backend.spent_usd:.4f} spent so far" if backend.spent_usd else ""
+
+
 def caption_indexed(
     manifest: Manifest,
     store: SegmentStore,
@@ -389,18 +393,23 @@ def caption_indexed(
     marks = MarkStore(data_dir) if only_marked else None
     wanted = [r for rows in by_path.values() for r in rows
               if not (marks is not None and marks.get(r) is False)]
-    replaced = 0 if force else sum(cache.holds_other_window(r) for r in wanted)
+    batches = Batches(cache)
+    if drop_batch and not batches.rows(drop_batch):
+        raise RuntimeError(f"no batch {drop_batch} is on the way for set {caption_set!r}")
+    sent = batches.on_the_way(without=drop_batch)
+    if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in wanted):
+        raise RuntimeError(
+            f"captions of set {caption_set!r} for segments of another length are on the way "
+            "and would replace the new ones. Index the folder with that --window again and "
+            "fetch them with --batch first.")
+    replaced = 0 if force else sum(
+        cache.holds_other_window(r) for r in wanted if r["id"] not in sent)
     if replaced:
         raise RuntimeError(
             f"set {caption_set!r} holds captions of another --window for {replaced} of these "
             "segments, and the new ones would replace them. --force replaces them; "
             "--caption-set NAME keeps the new ones apart, in a set that search does not read.")
     to_buy = [r for r in wanted if force or cache.get(r) is None]
-    refused = None
-    batches = Batches(cache)
-    if drop_batch and not batches.drop(drop_batch):
-        raise RuntimeError(f"no batch {drop_batch} is on the way for set {caption_set!r}")
-    sent = batches.on_the_way()
     if sent:
         on_the_way = (f"{len(sent)} captions of set {caption_set!r} are on the way and will be "
                       "paid for: --batch without --force fetches them.")
@@ -408,24 +417,26 @@ def caption_indexed(
             raise RuntimeError(on_the_way)
         if not batch:
             log(on_the_way)
-        if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in wanted):
-            raise RuntimeError(
-                f"captions of set {caption_set!r} for segments of another length are on the way "
-                "and would replace the new ones. Index the folder with that --window again and "
-                "fetch them with --batch first.")
         to_buy = [r for r in to_buy if r["id"] not in sent]
+    refused = None
     if to_buy or (batch and sent):
         caption_backend.preflight()
         cache.check_writable()
         if confirm and to_buy:
             confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
-        if batch:
-            try:
-                batches.buy(caption_backend, to_buy, stills_per_second, log=log, answered=answered)
-            except RuntimeError as e:
-                # Raised at the end: what has been fetched goes into the index first.
-                refused = e
-            force = False
+    if drop_batch:
+        batches.forget(drop_batch)
+    if batch and (to_buy or sent):
+        try:
+            batches.buy(caption_backend, to_buy, stills_per_second, log=log, answered=answered)
+        except RuntimeError as e:
+            # Raised at the end: what has been fetched goes into the index first.
+            refused = e
+        elsewhere = len(batches.bought - {r["id"] for rows in by_path.values() for r in rows})
+        if elsewhere:
+            log(f"{elsewhere} of the captions belong to videos outside {on_host(folder)}: "
+                "`mm caption` over their folder puts them into search")
+        force = False
     feeds_search = caption_set == DEFAULT_SET
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": batches.errors}
     if only_marked:
@@ -440,7 +451,7 @@ def caption_indexed(
             len(still_times(r["t0"], r["t1"], stills_per_second))
             for r in rows if cached.get(r["id"]) is None and r["id"] not in skip)
         log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, "
-            f"{to_send} stills to send)")
+            f"{to_send} stills to send{_spent(caption_backend)})")
         cut_short = True
         missing = False
         try:
@@ -542,7 +553,8 @@ def mark_indexed(
         dur = max(r["t1"] for r in rows)
         times = mark_times(dur)
         n = len(times)
-        log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, {n} stills to send)")
+        log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, {n} stills to send"
+            f"{_spent(backend)})")
         try:
             if n > MAX_GRIDS * COLS * COLS:
                 raise RuntimeError(f"{n} stills do not fit one request "

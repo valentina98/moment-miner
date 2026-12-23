@@ -49,18 +49,12 @@ class Batches:
         self.no_frames: set[str] = set()
         self.errors = 0
 
-    def on_the_way(self) -> dict[str, float]:
-        """The segments whose captions are bought but not here yet: `t1` by id."""
-        return {r["id"]: r["t1"] for r in self._rows()}
+    def on_the_way(self, without: str | None = None) -> dict[str, float]:
+        """The segments whose captions are bought but not here yet: `t1` by id,
+        those of the batch `without` left out."""
+        return {r["id"]: r["t1"] for r in self.rows() if r["batch"] != without}
 
-    def drop(self, batch: str) -> bool:
-        """Forget a batch, so that its captions are bought again."""
-        known = bool(self._rows(batch))
-        if known:
-            self._forget(batch)
-        return known
-
-    def _rows(self, batch: str | None = None) -> list:
+    def rows(self, batch: str | None = None) -> list:
         # Made by the first purchase: a pass that buys nothing may have a
         # captions.db it cannot write.
         if not self.conn.execute(
@@ -77,27 +71,30 @@ class Batches:
         them all.
 
         Of `segments`, a caption that failed or misses an axis is asked for once
-        more. No more is sent at a time than the rest of the budget pays for if
-        every reply were as long as it may be, so a run cannot pass its budget."""
+        more, and what misses an axis then is stored. One that an earlier run
+        sent is left to the next run, which says first what it will buy. No more
+        is sent at a time than the rest of the budget pays for if every reply
+        were as long as it may be, so a run cannot pass its budget."""
         self.backend, self.log, self.answered = backend, log, answered
         self.rate = stills_per_second
         self.once_more = {r["id"]: r for r in segments}
         self.again: list[dict] = []
+        self.last_round = False
         self.lost: dict[str, str] = {}
-        waiting = len(self._rows())
+        waiting = len(self.rows())
         if waiting:
             log(f"{waiting} captions sent by an earlier run are on the way")
         try:
             self.conn.executescript(_SCHEMA)
             self._send(segments)
             self._wait()
-            self.once_more = {}
+            self.once_more, self.last_round = {}, True
             self._send(self.again)
             self._wait()
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write {CAPTIONS_DB}: {e}") from e
         finally:
-            batches = [r["batch"] for r in self._rows() if r["batch"] not in self.lost]
+            batches = [r["batch"] for r in self.rows() if r["batch"] not in self.lost]
             if batches:
                 log(f"{len(batches)} captions are on the way in {len(set(batches))} batch(es) and "
                     "will be paid for: --batch without --force fetches them")
@@ -149,7 +146,8 @@ class Batches:
 
     def _left(self) -> float:
         """What the budget still holds once everything on its way is paid for."""
-        return self.backend.left_usd() - sum(r["most_usd"] for r in self._rows())
+        return self.backend.left_usd() - sum(
+            r["most_usd"] for r in self.rows() if r["batch"] not in self.lost)
 
     def _send_batch(self, chunk: list[tuple]) -> None:
         batch = self.backend.send_batch(
@@ -168,7 +166,7 @@ class Batches:
                 f"{CONSOLE_BATCHES}, or its captions are paid for twice.") from e
 
     def _waiting(self) -> list[str]:
-        return [b for b in dict.fromkeys(r["batch"] for r in self._rows()) if b not in self.lost]
+        return [b for b in dict.fromkeys(r["batch"] for r in self.rows()) if b not in self.lost]
 
     def _wait(self) -> None:
         while self._waiting():
@@ -182,7 +180,10 @@ class Batches:
                     ended = self.backend.batch_ended(batch)
                 except BatchNotFound as e:
                     # The others are fetched first; `buy` ends with an error.
-                    self.lost[batch] = str(e)
+                    # Another run may have fetched and deleted it by now.
+                    if self.rows(batch):
+                        self.lost[batch] = str(e)
+                        self.log(f"{batch} cannot be read: {e}")
                     return
                 if ended:
                     self._fetch(batch)
@@ -190,7 +191,9 @@ class Batches:
             time.sleep(POLL_S)
 
     def _fetch(self, batch: str) -> None:
-        rows = {r["request"]: r for r in self._rows(batch)}
+        rows = {r["request"]: r for r in self.rows(batch)}
+        if not rows:
+            return  # Another run has fetched it.
         model = next(iter(rows.values()))["model"]
         failed = Counter()
         stored = 0
@@ -201,16 +204,16 @@ class Batches:
                 self.answered(r["stills"])
             text = None if why else reply_text(message)
             filled = text is not None and fills_axes(text, axes)
-            if not filled and why != CANCELED and r["id"] in self.once_more:
-                self.again.append(self.once_more[r["id"]])
-            elif text is None:
-                failed[why] += 1
-            else:
+            if filled or (text is not None and self.last_round):
                 self.backend.unfilled += not filled
                 self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes), r["model"])
                 self.bought.add(r["id"])
                 stored += 1
-        self._forget(batch)
+            elif why != CANCELED and r["id"] in self.once_more:
+                self.again.append(self.once_more[r["id"]])
+            else:
+                failed[why or "a part of it is missing"] += 1
+        self.forget(batch)
         for why, n in failed.items():
             self.errors += n
             self.log(f"ERROR: {n} caption(s) not made: {why}")
@@ -220,6 +223,6 @@ class Batches:
         except Exception as e:
             self.log(f"{batch} could not be deleted at Anthropic, which keeps it for 29 days: {e}")
 
-    def _forget(self, batch: str) -> None:
+    def forget(self, batch: str) -> None:
         with self.conn:
             self.conn.execute("DELETE FROM batched WHERE batch = ?", (batch,))

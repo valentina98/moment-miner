@@ -240,6 +240,9 @@ def test_a_batch_that_cannot_be_read_holds_up_no_other_and_can_be_dropped(
     wrong = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
                 "--drop-batch", "msgbatch_9")
     assert "Error: no batch msgbatch_9 is on the way for set 'default'" in wrong.output
+    declined = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+                   "--drop-batch", "msgbatch_1", answer="n\n")
+    assert declined.exit_code == 1 and "estimate: 1 captions" in declined.output
     dropped = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
                   "--drop-batch", "msgbatch_1")
     assert dropped.exit_code == 0, dropped.output
@@ -259,6 +262,8 @@ def test_new_captions_on_the_way_are_fetched_before_force_buys_others(
     assert forced.exit_code == 1 and "--batch without --force fetches them" in forced.output
     plain = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
     assert plain.exit_code == 0 and "2 captions of set 'default' are on the way" in plain.output
+    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
+        db.execute("UPDATE captions SET t1 = t1 - 4")  # as if --force replaced another --window
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert result.exit_code == 0, result.output
     assert len(_fts(store, "flip")) == 2 and len(api.sent) == 4
@@ -310,6 +315,37 @@ def test_a_video_that_cannot_be_read_leaves_the_others_their_captions(
     assert "'captioned': 1" in result.output and "'errors': 1" in result.output
 
 
+@requires_ffmpeg
+def test_a_run_that_only_fetches_buys_nothing_and_names_what_it_leaves(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _add_first_video(synthetic_video)
+    _, store = _indexed(tmp_path, synthetic_video)
+    api.ended = False
+    api.answer = lambda n: _succeeded(CAPTION if n else "only the action")
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
+    api.ended = True
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video, "--batch")
+    assert "ERROR: 1 caption(s) not made: a part of it is missing" in result.output
+    assert len(api.sent) == 3 and len(_fts(store, "vault")) == 2
+    api.answer = lambda n: _succeeded(CAPTION)
+    rest = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert "estimate: 1 captions" in rest.output and len(_fts(store, "vault")) == 3
+
+
+@requires_ffmpeg
+def test_captions_of_another_folder_are_fetched_and_said_to_wait(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _add_first_video(synthetic_video)
+    _indexed(tmp_path, synthetic_video)
+    api.ended = False
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video)
+    api.ended = True
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.with_name("first.mp4"),
+                 "--batch")
+    assert result.exit_code == 0, result.output
+    assert "2 of the captions belong to videos outside" in result.output
+
+
 def test_batches_need_a_claude_model(tmp_path, monkeypatch):
     result = _mm(monkeypatch, tmp_path, "caption", tmp_path, "--batch", "--model", "mock")
     assert result.exit_code == 2 and "--batch needs a Claude model" in result.output
@@ -324,3 +360,7 @@ def test_what_is_on_the_way_is_kept_by_caption_set(tmp_path):
         cache.conn.execute("INSERT INTO batched VALUES ('m', '0', 'a', 'v:0.0', 0, 8, 8, 'x', 'y', 0.1)")
         assert b.on_the_way() == {"v:0.0": 8}
         assert batches.Batches(CaptionCache(tmp_path, "b")).on_the_way() == {}
+        # Another run on the same data folder may fetch the batch first.
+        backend = types.SimpleNamespace(batch_ended=lambda batch: b.forget(batch) or True)
+        b.buy(backend, [], 1.0)
+        assert b.on_the_way() == {} and not b.bought
