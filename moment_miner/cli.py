@@ -872,13 +872,13 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
 
     Spends only with `--ranker jev`: one request per prompt and segment.
     """
-    from .captions import CaptionCache
+    from .captions import CaptionCache, joined
     from .rankers import get_ranker
 
     if caption_set:
         rows = CaptionCache(data_dir, caption_set).rows()
     else:
-        rows = AxisStore(data_dir).all()
+        rows = [{**r, "caption": joined(r)} for r in AxisStore(data_dir).all()]
     if not rows:
         raise click.ClickException(
             f"no captions in set {caption_set!r}; `mm status` lists the sets" if caption_set
@@ -910,7 +910,8 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
         raise click.ClickException(str(e)) from e
     finally:
         if r.spent_usd:
-            click.echo(f"\nspent: ${r.spent_usd:.4f}")
+            # A request costs about a thousandth of a cent.
+            click.echo(f"\nspent: ${r.spent_usd:.6f}")
 
 
 def _score_video(path: str, query_vec, backend, fps: float):

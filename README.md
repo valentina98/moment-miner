@@ -39,7 +39,7 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 | `mm caption-export [SET]` | write a caption set as a CSV file |
 | `mm annotate FOLDER` | write down by hand which moment answers which query, for `mm eval` ([labels](docs/labels.md)) |
 | `mm eval` | score search against those labels |
-| `mm probe PROMPTS` | try your own prompts against the captions ([probe](docs/probe.md)) |
+| `mm probe PROMPTS` | try your own prompts against the captions; paid with `--ranker jev` ([probe](docs/probe.md)) |
 | `mm serve` | answer searches over HTTP without loading the models each time |
 | `mm status` | show what is indexed; `--errors` lists the videos that failed or break off |
 | `mm prune [FOLDER]` | remove videos from the index whose file is gone |
@@ -57,7 +57,7 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 
 For the others, and to see every option, open a shell in the container with `make shell`. There the footage is in `/videos` and the command is `mm --data-dir /data`, for example `mm --data-dir /data search --help`.
 
-A paid command needs `ANTHROPIC_API_KEY`, `--allow-paid` and a limit, `--paid-budget-usd`. For `make`, keys go into `.env`; copy `.env.example`.
+A paid command needs `ANTHROPIC_API_KEY` (`TYPESAFE_API_KEY` for `--ranker jev`), `--allow-paid` and a limit, `--paid-budget-usd`. For `make`, keys go into `.env`; copy `.env.example`.
 
 `make serve` answers on port 7700: `curl "localhost:7700/search?q=kong+vault&k=5"`. It asks for no password and listens to the whole network, so run it only where you trust everyone.
 
