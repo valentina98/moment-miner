@@ -265,9 +265,32 @@ def test_new_captions_on_the_way_are_fetched_before_force_buys_others(
     assert plain.exit_code == 0 and "2 captions of set 'default' are on the way" in plain.output
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert result.exit_code == 0, result.output
-    # The one that misses an axis too: with an older caption there, no run would buy it.
-    assert "'captioned': 2, 'reused': 0, 'errors': 0, 'unfilled': 1" in result.output
-    assert len(_fts(store, "flip")) == 2 and len(api.sent) == 4
+    assert "1 caption(s) not made: a part of it is missing, and the older one stays" in result.output
+    assert "'captioned': 1, 'reused': 1, 'errors': 1, 'unfilled': 0" in result.output
+    assert len(_fts(store, "flip")) == 1 and len(_fts(store, "vault")) == 1
+    assert len(api.sent) == 4
+
+
+@requires_ffmpeg
+def test_captions_of_another_window_go_once_a_batch_is_accepted(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    assert _mm(monkeypatch, tmp_path, "caption", folder, "--batch").exit_code == 0
+    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
+        db.execute("UPDATE captions SET t1 = t1 - 4")  # as if of another --window
+    api.create_status = [401]
+    refused = _mm(monkeypatch, tmp_path, "caption", folder, "--batch", "--force")
+    assert refused.exit_code == 1 and len(CaptionCache(tmp_path / "data").rows()) == 2
+    api.ended = False
+    monkeypatch.setattr(batches, "MAX_BATCH_BYTES", 1)
+    api.create_status = [200, 401]
+    assert _mm(monkeypatch, tmp_path, "caption", folder, "--batch", "--force").exit_code == 1
+    assert len(api.sent) == 3
+    api.ended = True
+    rest = _mm(monkeypatch, tmp_path, "caption", folder, "--batch")
+    assert rest.exit_code == 0, rest.output
+    assert "'captioned': 2, 'reused': 0" in rest.output and len(api.sent) == 4
 
 
 @requires_ffmpeg

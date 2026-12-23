@@ -12,7 +12,7 @@ from .captions import (
     DEFAULT_STILLS_PER_SECOND,
     MAX_STILL_SIDE,
     MissingCaptionCredentials,
-    another_window,
+    SAME_END_S,
     still_times,
 )
 from .embeddings.base import EmbeddingBackend
@@ -399,11 +399,11 @@ def caption_indexed(
         if not batches.rows(b):
             raise RuntimeError(f"no batch {b} is on the way for set {caption_set!r}")
     sent = batches.on_the_way(without=drop_batch)
-    if any(another_window(sent[r["id"]], r, ends[r["path"]]) for r in wanted if r["id"] in sent):
+    if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in wanted):
         raise RuntimeError(
             f"captions of set {caption_set!r} for segments of another length are on the way "
-            "and would replace the new ones. Index the folder with that --window again and "
-            "fetch them with --batch first.")
+            "and would replace the new ones. Index the folder with that --window and --stride "
+            "again and fetch them with --batch first.")
     replaced = [r for r in wanted if cache.holds_other_window(r, ends[r["path"]])]
     if replaced and not force:
         raise RuntimeError(
@@ -425,14 +425,12 @@ def caption_indexed(
         cache.check_writable()
         if confirm and to_buy:
             confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
-        # Not one by one as they are replaced: a run that stops then goes on
-        # without --force, which would buy everything again.
-        cache.forget(replaced)
     for b in drop_batch:
         batches.forget(b)
     if batch and (to_buy or sent):
         try:
-            batches.buy(caption_backend, to_buy, stills_per_second, log=log, answered=answered)
+            batches.buy(caption_backend, to_buy, stills_per_second, replaced=replaced,
+                        log=log, answered=answered)
         except RuntimeError as e:
             # Raised at the end: what has been fetched goes into the index first.
             refused = e
@@ -480,6 +478,10 @@ def caption_indexed(
                     finally:
                         if answered:
                             answered(len(stills))
+                    # All at once, so that a run which stops goes on without
+                    # --force, and only now, when a request has been answered.
+                    cache.forget(replaced)
+                    replaced = []
                     cache.put(r["id"], t0, t1, axes, caption_backend.name)
                     counts["captioned"] += 1
                 else:

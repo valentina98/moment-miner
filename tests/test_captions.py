@@ -312,6 +312,10 @@ def _read_only(monkeypatch):
 def test_a_stopped_change_to_another_window_goes_on_without_force(tmp_path, synthetic_video):
     from moment_miner.indexer import caption_indexed
 
+    class Refused(MockCaptionBackend):
+        def caption(self, frames, span):
+            raise MissingCaptionCredentials("the key is refused")
+
     class StopsAfterOne(MockCaptionBackend):
         def caption(self, frames, span):
             if self.name == "stopped":
@@ -336,6 +340,9 @@ def test_a_stopped_change_to_another_window_goes_on_without_force(tmp_path, synt
 
     with pytest.raises(KeyboardInterrupt):
         run(MockCaptionBackend(), force=True, confirm=no)
+    assert len(CaptionCache(tmp_path / "data").rows()) == 2
+    with pytest.raises(MissingCaptionCredentials):
+        run(Refused(), force=True)
     assert len(CaptionCache(tmp_path / "data").rows()) == 2
     with pytest.raises(MissingCaptionCredentials):
         run(StopsAfterOne(), force=True)
