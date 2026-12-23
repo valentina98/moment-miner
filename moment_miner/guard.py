@@ -81,7 +81,8 @@ def write_text(path, text: str) -> None:
     from .hostpaths import on_host
     from .manifest import PARTIAL
 
-    path = writable(path)
+    # Through a link, so that the file it names is written and the link stays.
+    path = writable(path).resolve()
     # A name of its own, so two runs never share one and a long name still fits;
     # "x" refuses a link that is there already.
     part = path.with_name(PARTIAL + secrets.token_hex(4))

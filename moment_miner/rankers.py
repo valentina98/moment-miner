@@ -8,6 +8,7 @@ is what `mm probe` exists to measure, so these stay behind an interface and
 nothing in `search` depends on them.
 """
 
+import http.client
 import json
 import os
 import re
@@ -139,7 +140,7 @@ class JevRanker(Ranker):
         if self.spent_usd >= self._paid_budget_usd:
             raise RuntimeError(
                 f"--paid-budget-usd {self._paid_budget_usd:g} is reached: this run spent "
-                f"${self.spent_usd:.4f}. The last prompt above has no hits, because not all "
+                f"${self.spent_usd:.6f}. The last prompt above has no hits, because not all "
                 "of its requests were sent; the ones before it are complete.")
 
     def score(self, query: str, texts: list[str]) -> list[float]:
@@ -156,7 +157,7 @@ class JevRanker(Ranker):
             self.preflight()
             answers = self._ask(text, questions)
             for k, q in keys.items():
-                out[q].append(float(answers.get(k, {}).get("noul", 0.0)))
+                out[q].append(float((answers.get(k) or {}).get("noul") or 0.0))
         return out
 
     def _ask(self, state: str, questions: dict) -> dict:
@@ -166,15 +167,21 @@ class JevRanker(Ranker):
             self.URL, data=body,
             headers={"Authorization": f"Bearer {self._key}",
                      "Content-Type": "application/json"})
+        reply, unreadable = {}, None
         with urllib.request.urlopen(req, timeout=60) as r:
-            reply = json.load(r)
+            try:
+                reply = json.load(r)
+            except (ValueError, http.client.HTTPException) as e:
+                unreadable = e
         tokens = (reply.get("usage") or {}).get("input_tokens")
         if tokens is None:
             tokens = len(body)  # the API may leave it out; a token is a byte or more
         cost = tokens * self.PRICE / 1e6
         # Rounded as in ClaudeCaptionBackend: float sums fall short.
         self.spent_usd = round(self.spent_usd + cost, 10)
-        return reply.get("answers", {})
+        if unreadable:
+            raise RuntimeError(f"Jev's reply cannot be read ({unreadable})")
+        return reply.get("answers") or {}
 
 
 def ranker_names() -> list[str]:

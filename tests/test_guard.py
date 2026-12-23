@@ -269,3 +269,10 @@ def test_nothing_is_cut_when_the_clips_cannot_be_noted(
 
     assert _mm(tmp_path, *cut).exit_code == 0
     assert list(out.glob("01_*.mp4"))
+
+
+def test_a_text_file_is_written_through_a_link(tmp_path):
+    (tmp_path / "labels.csv").symlink_to(tmp_path / "real.csv")
+    guard.write_text(tmp_path / "labels.csv", "query,video\n")
+    assert (tmp_path / "labels.csv").is_symlink()
+    assert (tmp_path / "real.csv").read_text() == "query,video\n"
