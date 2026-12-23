@@ -118,7 +118,7 @@ def _keyframe_pts(path: str, start: float, end: float) -> list[float]:
 
 
 def keyframe_before(path: str, t: float, lookback: float = 30.0) -> float:
-    """Latest keyframe timestamp <= t (for lossless stream-copy cuts).
+    """Latest keyframe timestamp <= t.
 
     Widens the search window once for long-GOP files before giving up
     and returning 0.0.
