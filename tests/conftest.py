@@ -60,8 +60,8 @@ def portrait_video(tmp_path, synthetic_video):
     (tmp_path / "portrait").mkdir()
     out = tmp_path / "portrait" / "portrait.mp4"
     subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-i", str(synthetic_video), "-c", "copy",
-         "-metadata:s:v:0", "rotate=90", str(out)],
+        ["ffmpeg", "-v", "error", "-y", "-display_rotation", "90", "-i", str(synthetic_video),
+         "-c", "copy", str(out)],
         check=True, capture_output=True,
     )
     return out
