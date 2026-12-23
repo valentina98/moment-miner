@@ -365,3 +365,15 @@ def test_only_marked_reads_marks_from_a_store_that_cannot_be_written(tmp_path, s
     _read_only(monkeypatch)
     assert (again()["reused"], again()["errors"]) == (2, 0)
 
+
+@requires_ffmpeg
+def test_a_video_too_long_for_one_request_is_not_asked_about(tmp_path, synthetic_video, monkeypatch):
+    from moment_miner import indexer
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    monkeypatch.setattr(indexer, "MAX_GRIDS", 0)
+    asked = []
+    counts = indexer.mark_indexed(manifest, store, Replies("1"), synthetic_video.parent,
+                                  data_dir=tmp_path / "data", log=lambda *a: None,
+                                  confirm=asked.append)
+    assert asked == [] and counts["errors"] == 1

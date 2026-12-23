@@ -334,6 +334,13 @@ def test_a_stopped_change_to_another_window_goes_on_without_force(tmp_path, synt
         db.execute("UPDATE captions SET t1 = t1 - 4")  # as if of another --window
     with pytest.raises(RuntimeError, match="holds captions of another --window for 2 of these"):
         run(MockCaptionBackend())
+
+    def no(stills):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run(MockCaptionBackend(), force=True, confirm=no)
+    assert len(CaptionCache(tmp_path / "data").rows()) == 2
     with pytest.raises(MissingCaptionCredentials):
         run(Refused(), force=True)
     assert len(CaptionCache(tmp_path / "data").rows()) == 2
@@ -650,7 +657,7 @@ def _add_first_video(synthetic_video):
                    check=True, capture_output=True)
 
 
-def _mm(monkeypatch, tmp_path, command, folder, *args):
+def _mm(monkeypatch, tmp_path, command, folder, *args, answer=None):
     from click.testing import CliRunner
 
     from moment_miner.cli import main
@@ -658,7 +665,91 @@ def _mm(monkeypatch, tmp_path, command, folder, *args):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     return CliRunner().invoke(main, [
         "--data-dir", str(tmp_path / "data"), command, str(folder), "--backend", "mock",
-        "--allow-paid", "--paid-budget-usd", "1", *args])
+        "--allow-paid", "--paid-budget-usd", "1", *([] if answer else ["--yes"]), *args], input=answer)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("command, reply, what", [
+    ("caption", CAPTION, "2 captions by claude-haiku-5-5 from 16 stills"),
+    ("mark", "1, 2", "marks for 1 video(s) by claude-haiku-5-5 from 10 stills")])
+def test_a_paid_run_asks_first_and_the_next_one_knows_what_it_costs(
+        tmp_path, synthetic_video, monkeypatch, command, reply, what):
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    with _api(monkeypatch, _bought(reply)) as seen:
+        no = _mm(monkeypatch, tmp_path, command, folder, answer="n\n")
+        assert no.exit_code == 1 and seen == []
+        assert f"estimate: {what}: cost not known" in no.output
+        assert "Spend up to $1? [y/N]: n\nAborted!" in no.output
+
+        yes = _mm(monkeypatch, tmp_path, command, folder, answer="y\n")
+        assert yes.exit_code == 0 and seen, yes.output
+        again = _mm(monkeypatch, tmp_path, command, folder)
+        assert "estimate" not in again.output, "nothing is left to buy"
+        known = _mm(monkeypatch, tmp_path, command, folder, "--force")
+    assert f"estimate: {what}: under $0.01 and 1 min, by what earlier runs here used" in known.output
+    assert "Spend up to" not in known.output
+
+
+def _paid_run(tmp_path, budget=5.0):
+    from moment_miner.captions import model_price
+    from moment_miner.cli import _PaidRun
+
+    return _PaidRun(tmp_path, MockCaptionBackend(), lambda _: "m marks", budget, True,
+                    lambda n: model_price("claude-haiku-5-5", n))
+
+
+def test_the_estimate_counts_the_stills_and_the_replies_at_the_price_of_their_length(
+        tmp_path, capsys):
+    from moment_miner.calibrate import add_paid
+
+    # Two runs: 60 tokens a still, 1,000 a reply, half a second a still.
+    add_paid(tmp_path, "m marks", requests=1, stills=100, input_tokens=6000,
+             output_tokens=1000, seconds=50)
+    add_paid(tmp_path, "m marks", requests=3, stills=300, input_tokens=18000,
+             output_tokens=3000, seconds=150)
+
+    def estimate(stills, **kwargs):
+        _paid_run(tmp_path, **kwargs).confirm("X", stills)
+        return capsys.readouterr().out
+
+    # 1,000 short clips: 10 stills at $0.10 and a reply at $0.50 a million tokens.
+    assert estimate([10] * 1000).startswith("estimate: X: about $0.56 and 83 min, by what")
+    # A prompt over 100,000 tokens costs five times as much for each token.
+    assert estimate([2000] * 10) == (
+        "estimate: X: about $0.62 and 167 min, by what earlier runs here used\n")
+    assert estimate([2000] * 10, budget=0.25).endswith(
+        "that is over --paid-budget-usd 0.25: the run stops there, about 40% of the way\n")
+
+
+def test_a_run_whose_use_cannot_be_kept_still_ends_as_it_did(tmp_path, monkeypatch, capsys):
+    from moment_miner import calibrate, guard
+
+    def refuse(*_, **__):
+        raise guard.WriteRefused("cannot write calibration.json: No space left on device")
+
+    paid = _paid_run(tmp_path)
+    paid.confirm("X", [8])
+    paid.backend.output_tokens = 5
+    paid.answered(8)
+    monkeypatch.setattr(calibrate, "add_paid", refuse)
+    paid.record()
+    assert capsys.readouterr().err == (
+        "warning: cannot write calibration.json: No space left on device\n")
+
+
+def test_a_request_without_a_reply_does_not_make_the_next_estimate_lower(tmp_path):
+    from moment_miner.calibrate import load_rate
+
+    paid = _paid_run(tmp_path)
+    paid.confirm("X", [8, 8, 8])
+    paid.answered(8)
+    paid.backend.input_tokens, paid.backend.output_tokens = 500, 100
+    paid.answered(8)
+    paid.answered(8)
+    paid.record()
+    rate = load_rate(tmp_path, "m marks")
+    assert (rate["requests"], rate["stills"], rate["input_tokens"]) == (1, 8, 500)
 
 
 @requires_ffmpeg
@@ -692,9 +783,10 @@ def test_captions_bought_before_the_credits_ran_out_are_kept_and_indexed(
         tmp_path, synthetic_video, monkeypatch):
     _add_first_video(synthetic_video)
     _, store = _indexed(tmp_path, synthetic_video)
-    with _api(monkeypatch, _bought(CAPTION), SPEND_LIMIT) as seen:
+    with _api(monkeypatch, _bought(CAPTION, 5000), SPEND_LIMIT) as seen:
         result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
     assert result.exit_code == 1 and len(seen) == 2, result.output
+    assert "test_video.mp4 (2 segments, 16 stills to send, $0.0025 spent so far)" in result.output
     assert [r["action"] for r in CaptionCache(tmp_path / "data").rows()] == ["kong vault"]
     assert [Path(r["path"]).name for r in _fts(store, "kong")] == ["first.mp4"]
     assert store.table.index_stats("text_idx").num_unindexed_rows == 0

@@ -24,6 +24,9 @@ class Ranker(ABC):
     name: str
     # What the requests cost so far.
     spent_usd: float = 0.0
+    requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
 
     def preflight(self) -> None:
         """Raises RuntimeError when the next request may not be sent."""
@@ -185,6 +188,8 @@ class JevRanker(Ranker):
         cost = tokens * self.PRICE / 1e6
         # Rounded as in ClaudeCaptionBackend: float sums fall short.
         self.spent_usd = round(self.spent_usd + cost, 10)
+        self.requests += 1
+        self.input_tokens += tokens
         if unreadable:
             raise RuntimeError(f"Jev's reply cannot be read ({unreadable})")
         return reply.get("answers")

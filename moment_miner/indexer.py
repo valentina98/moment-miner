@@ -336,6 +336,10 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log) -> dic
     return by_path
 
 
+def _spent(backend: CaptionBackend) -> str:
+    return f", ${backend.spent_usd:.4f} spent so far" if backend.spent_usd else ""
+
+
 def caption_indexed(
     manifest: Manifest,
     store: SegmentStore,
@@ -348,6 +352,8 @@ def caption_indexed(
     force: bool = False,
     only_marked: bool = False,
     log=print,
+    confirm=None,
+    answered=None,
 ) -> dict:
     """Caption segments already in the store, without touching their vectors:
     those of the videos under `folder`, or of the one video it names.
@@ -367,6 +373,10 @@ def caption_indexed(
 
     With `only_marked`, a segment `mm mark` marked not important is not
     bought; one without a mark is, so a video never marked loses nothing.
+
+    `confirm(stills)` is called once, before the first request, with the number
+    of stills of each caption to be bought, and raises to buy nothing.
+    `answered(n)` is called after each request, with its number of stills.
     """
     by_path = _indexed_videos(manifest, store, folder, log)
     cache = CaptionCache(data_dir, caption_set)
@@ -382,9 +392,12 @@ def caption_indexed(
             f"set {caption_set!r} holds captions of another --window for {len(replaced)} of these "
             "segments, and the new ones would replace them. --force replaces them; "
             "--caption-set NAME keeps the new ones apart, in a set that search does not read.")
-    if any(force or cache.get(r) is None for r in wanted):
+    to_buy = [r for r in wanted if force or cache.get(r) is None]
+    if to_buy:
         caption_backend.preflight()
         cache.check_writable()
+        if confirm:
+            confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
     feeds_search = caption_set == DEFAULT_SET
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
     if only_marked:
@@ -400,7 +413,7 @@ def caption_indexed(
         to_send = sum(len(still_times(r["t0"], r["t1"], stills_per_second))
                       for r in rows if cached.get(r["id"]) is None and r["id"] not in skip)
         log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, "
-            f"{to_send} stills to send)")
+            f"{to_send} stills to send{_spent(caption_backend)})")
         cut_short = True
         try:
             for r in sorted(rows, key=lambda r: r["t0"]):
@@ -414,7 +427,12 @@ def caption_indexed(
                     if len(stills) == 0:
                         log(f"    {r['id']}: no frames decoded, skipped")
                         continue
-                    axes = caption_backend.caption(stills, t1 - t0)
+                    caption_backend.preflight()
+                    try:
+                        axes = caption_backend.caption(stills, t1 - t0)
+                    finally:
+                        if answered:
+                            answered(len(stills))
                     # All at once, so that a run which stops goes on without
                     # --force, and only now, when a request has been answered.
                     cache.forget(replaced)
@@ -462,27 +480,42 @@ def mark_indexed(
     footage: str = "",
     keep: str = "",
     log=print,
+    confirm=None,
+    answered=None,
 ) -> dict:
     """Mark which segments are worth captioning, one request per video: the
     model sees the whole video as numbered grids of one still a second and
     names the stills worth keeping; a segment is important when one of them
     falls in it. A video marked before is not asked again unless `force`,
     whatever window it is indexed with.
+
+    `confirm(stills)` is called once, before the first request, with the number
+    of stills of each video to be asked about, and raises to ask nothing.
+    `answered(n)` is called after each request, with its number of stills.
     """
     by_path = _indexed_videos(manifest, store, folder, log)
     backend.preflight()
     marks = MarkStore(data_dir)
     marks.check_writable()
+
+    def marked(rows):
+        return not force and all(marks.get(r) is not None for r in rows)
+
+    to_ask = [n for rows in by_path.values() if not marked(rows)
+              and (n := len(mark_times(max(r["t1"] for r in rows)))) <= MAX_GRIDS * COLS * COLS]
+    if confirm and to_ask:
+        confirm(to_ask)
     counts = {"videos": 0, "reused": 0, "segments": 0, "important": 0, "errors": 0}
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
-        if not force and all(marks.get(r) is not None for r in rows):
+        if marked(rows):
             log(f"[{i}/{len(by_path)}] {on_host(path)}: already marked, --force asks again")
             counts["reused"] += 1
             continue
         dur = max(r["t1"] for r in rows)
         times = mark_times(dur)
         n = len(times)
-        log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, {n} stills to send)")
+        log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, {n} stills to send"
+            f"{_spent(backend)})")
         try:
             if n > MAX_GRIDS * COLS * COLS:
                 raise RuntimeError(f"{n} stills do not fit one request "
@@ -497,7 +530,12 @@ def mark_indexed(
                 raise RuntimeError(f"{len(stills)} of {n} stills decoded")
             # A refusal or a cut-off reply is no judgment that nothing is worth
             # keeping, so it raises and the video keeps the marks it had.
-            kept = sections(kept_numbers(ask(backend, stills, dur, footage, keep), n))
+            try:
+                reply = ask(backend, stills, dur, footage, keep)
+            finally:
+                if answered:
+                    answered(n)
+            kept = sections(kept_numbers(reply, n))
             marks.put(rows[0]["video_id"], dur, kept, backend.name)
             important = sum(marks.get(r) for r in rows)
             log(f"    {important} of {len(rows)} segments important")

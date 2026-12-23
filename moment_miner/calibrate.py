@@ -7,7 +7,8 @@ nothing is re-encoded: decode cost follows the camera's codec, frame rate and
 bitrate, and generated clips measured 30% fast (easy to decode) or 20% slow
 (noise) against the same machine's real run. It is stored in the data dir
 keyed by machine and backend, so a data dir moved to another machine gets a
-fresh measurement there.
+fresh measurement there. What paid requests cost and how long they took is
+kept in the same file, so that the next paid run starts with an estimate.
 """
 
 import json
@@ -55,12 +56,32 @@ def _path(data_dir) -> Path:
     return Path(data_dir) / "calibration.json"
 
 
-def load_rate(data_dir, backend_name: str) -> dict | None:
+def _entries(data_dir) -> dict:
     try:
-        entries = json.loads(_path(data_dir).read_text())
+        return json.loads(_path(data_dir).read_text())
     except (OSError, ValueError):
-        return None
-    return entries.get(f"{machine_key()} / {backend_name}")
+        return {}
+
+
+def _store(data_dir, name: str, entry: dict) -> None:
+    path = _path(data_dir)
+    writable(path).parent.mkdir(parents=True, exist_ok=True)
+    entries = {**_entries(data_dir), f"{machine_key()} / {name}": entry}
+    write_text(path, json.dumps(entries, indent=2) + "\n")
+
+
+def load_rate(data_dir, backend_name: str) -> dict | None:
+    return _entries(data_dir).get(f"{machine_key()} / {backend_name}")
+
+
+def add_paid(data_dir, name: str, **run) -> None:
+    """Add one run's counts to the totals of `name`, which `load_rate`
+    returns: totals, so that a short run does not replace a long one."""
+    before = load_rate(data_dir, name) or {}
+    _store(data_dir, name, {
+        **{k: round(before.get(k, 0) + v, 1) for k, v in run.items()},
+        "measured_at": time.strftime("%Y-%m-%d %H:%M"),
+    })
 
 
 def calibrate(data_dir, backend, video, log=print, seconds: float = SAMPLE_S) -> dict:
@@ -90,14 +111,7 @@ def calibrate(data_dir, backend, video, log=print, seconds: float = SAMPLE_S) ->
         "sample": f"first {sampled:.0f} s of {Path(video).name}",
         "measured_at": time.strftime("%Y-%m-%d %H:%M"),
     }
-    path = _path(data_dir)
-    try:
-        entries = json.loads(path.read_text())
-    except (OSError, ValueError):
-        entries = {}
-    entries[f"{machine_key()} / {backend.name}"] = entry
-    writable(path).parent.mkdir(parents=True, exist_ok=True)
-    write_text(path, json.dumps(entries, indent=2) + "\n")
+    _store(data_dir, backend.name, entry)
     log(f"calibrated: {entry['s_per_segment']} s per segment "
         f"({machine_key()}, {backend.name}, {entry['sample']})")
     return entry
