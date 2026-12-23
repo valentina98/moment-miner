@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 import click
@@ -7,7 +8,8 @@ import click
 def _pairs() -> list[tuple[str, str]]:
     return [(inside, outside) for inside, _, outside in
             (pair.partition("=") for pair in
-             filter(None, os.environ.get("MM_HOST_PATHS", "").split(";")))]
+             # Each pair starts with a container path; a folder's name may hold a `;`.
+             filter(None, re.split(";(?=/)", os.environ.get("MM_HOST_PATHS", ""))))]
 
 
 def on_host(path: str | Path) -> str:
@@ -30,7 +32,10 @@ def in_container(path: str | Path) -> str:
 
     The deepest mount wins, so an output folder inside the footage maps to
     its own writable mount, not into the read-only footage."""
-    path = os.path.normpath(os.path.expanduser(str(path)))
+    path = str(path)
+    if re.match(r"[A-Za-z]:\\", path):  # as Windows Explorer copies it
+        path = path.replace("\\", "/")
+    path = os.path.normpath(os.path.expanduser(path))
     matches = [(inside, outside) for inside, outside in _pairs()
                if outside and Path(path).is_relative_to(outside)]
     if not matches:
