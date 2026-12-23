@@ -354,7 +354,7 @@ def caption_indexed(
     force: bool = False,
     only_marked: bool = False,
     batch: bool = False,
-    drop_batch: str | None = None,
+    drop_batch: tuple[str, ...] = (),
     log=print,
     confirm=None,
     answered=None,
@@ -380,7 +380,7 @@ def caption_indexed(
 
     With `batch` the captions are bought in message batches (batches.py), which
     needs a Claude backend, and are written into the index once all have come.
-    `drop_batch` is the id of one to give up first.
+    `drop_batch` holds the ids of those to give up first.
 
     `confirm(stills)` is called once, before the first request, with the number
     of stills of each caption to be bought, and raises to buy nothing.
@@ -394,8 +394,9 @@ def caption_indexed(
     wanted = [r for rows in by_path.values() for r in rows
               if not (marks is not None and marks.get(r) is False)]
     batches = Batches(cache)
-    if drop_batch and not batches.rows(drop_batch):
-        raise RuntimeError(f"no batch {drop_batch} is on the way for set {caption_set!r}")
+    for b in drop_batch:
+        if not batches.rows(b):
+            raise RuntimeError(f"no batch {b} is on the way for set {caption_set!r}")
     sent = batches.on_the_way(without=drop_batch)
     if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in wanted):
         raise RuntimeError(
@@ -424,8 +425,8 @@ def caption_indexed(
         cache.check_writable()
         if confirm and to_buy:
             confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
-    if drop_batch:
-        batches.forget(drop_batch)
+    for b in drop_batch:
+        batches.forget(b)
     if batch and (to_buy or sent):
         try:
             batches.buy(caption_backend, to_buy, stills_per_second, log=log, answered=answered)
