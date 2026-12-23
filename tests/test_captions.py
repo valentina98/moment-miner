@@ -99,7 +99,7 @@ def test_the_client_gets_the_key_and_a_timeout(monkeypatch):
         types.SimpleNamespace(Anthropic=FakeAnthropic),
     )
     ClaudeCaptionBackend("claude-haiku-5-5", env=KEY, **PAID).client
-    assert captured == {"api_key": "sk-test", "timeout": 60.0}
+    assert captured == {"api_key": "sk-test", "timeout": 60.0, "max_retries": 2}
 
 
 # --- captioning -----------------------------------------------------------
@@ -775,7 +775,7 @@ def test_running_out_of_credits_ends_the_command_in_one_error_line(
     assert result.exit_code == 1 and len(seen) == 1, result.output
     [line] = [l for l in result.output.splitlines() if "error:" in l.lower()]
     assert line.startswith("Error: ") and "Your credit balance is too low" in line
-    assert "what was bought so far is kept" in line
+    assert "bought so far are kept" in line
 
 
 @requires_ffmpeg
