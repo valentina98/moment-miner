@@ -109,13 +109,17 @@ def help_cmd(ctx, command):
               help="Leave out videos longer than SECONDS in this run. They stay "
                    "pending, so a run without the limit indexes them; a video "
                    "already indexed stays in the index.")
+@click.option("--yes", is_flag=True,
+              help="Do not ask before indexing videos again for another model, "
+                   "segment length or stride.")
 @click.pass_obj
 def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, estimate, skip,
-          max_duration):
+          max_duration, yes):
     """Scan FOLDER recursively and index new, changed and failed videos.
 
     Skips the clips this tool exported, videos matching --skip, and videos
-    longer than --max-duration.
+    longer than --max-duration. Asks before it indexes videos again for another
+    model, segment length or stride.
 
     Never captions and never spends: `mm caption` does that. A segment captioned
     before keeps its caption, also when its video was renamed or moved.
@@ -153,9 +157,25 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     settings = index_settings(be.name, window, stride)
     _report_stale_elsewhere(manifest, settings, folder)
     pending = manifest.pending(settings, folder)
+    store, axis_store = SegmentStore(data_dir, be.name), AxisStore(data_dir)
+    # The status is one for all models: a video that failed with another one
+    # can still hold segments of this one.
+    again = [] if yes else [r for r in pending
+                            if (r["status"] == "done" or manifest.settings_differ(r, settings))
+                            and (max_duration is None or r["duration"] <= max_duration)]
+    if again and store.count():
+        # A model that holds segments of a video but no settings for them
+        # indexed the file as it was before: they are wrong, so no question.
+        held = {s["path"] for s in store.segments()}
+        again = [r for r in again if r["path"] not in held
+                 or manifest.recorded_settings(r["path"], be.name)]
+    kept = set()
+    if again and not _index_again(manifest, data_dir, be, again, settings, asr, estimate):
+        kept = {r["id"] for r in again}
+        pending = [r for r in pending if r["id"] not in kept]
+        click.echo(f"left as is: {len(again)} video(s) indexed earlier")
     eta, segments, failed = (_estimate(data_dir, be, pending, window, stride, asr, max_duration)
                              if estimate and pending else (None, None, {}))
-    store, axis_store = SegmentStore(data_dir, be.name), AxisStore(data_dir)
     started = time.time()
     # tqdm, not click.progressbar: click draws nothing when stdout is not a
     # terminal, and `make index` runs docker without -t. Log lines still go
@@ -174,6 +194,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
             folder=folder,
             failed=failed,
             max_duration=max_duration,
+            kept=kept,
         )
     refreshed = refresh_segments(manifest, store, captions, axis_store, folder)
     if refreshed:
@@ -259,18 +280,55 @@ class _PaidRun:
                 click.echo(f"warning: {e.message}", err=True)
 
 
+def _rate(data_dir, be, video):
+    """This machine's index speed with `be`, measured on `video` the first time."""
+    from .calibrate import calibrate, load_rate
+
+    rate = load_rate(data_dir, be.name)
+    if rate is None:
+        click.echo("calibrating: first index on this machine, measuring its "
+                   "speed once (about a minute)...")
+        rate = calibrate(data_dir, be, video, log=click.echo)
+    return rate
+
+
+def _index_again(manifest, data_dir, be, again, settings, asr, estimate) -> bool:
+    """Ask whether the videos in `again`, all indexed earlier, are to be
+    indexed under `settings` too: on an archive that takes hours."""
+    from .indexer import windows
+
+    reasons = Counter((manifest.why_pending(r, settings),
+                       manifest.recorded_settings(r["path"], be.name) is not None) for r in again)
+    for (reason, replaces), n in reasons.items():
+        click.echo(f"indexed earlier: {n} video(s) need indexing again ({reason})"
+                   + (", which replaces the segments they have" if replaces else ""))
+    takes = ""
+    if estimate:
+        try:
+            rate = _rate(data_dir, be, again[0]["path"])
+            segments = sum(len(list(windows(r["duration"], settings["win"], settings["stride"])))
+                           for r in again)
+            takes = (f", ~{segments * rate['s_per_segment'] / 60:.1f} min"
+                     + (" plus speech recognition" if asr else ""))
+        except Exception as e:
+            click.echo(f"estimate: unavailable ({e})")
+    try:
+        return click.confirm(f"Index these {len(again)} video(s) again{takes}? "
+                             "No leaves them as they are and goes on with the others")
+    except click.Abort:
+        click.echo()  # the question has not ended its line
+        raise click.ClickException("no answer, so nothing was indexed; --yes indexes them "
+                                   "again without asking") from None
+
+
 def _estimate(data_dir, be, pending, window, stride, asr, max_duration=None):
     """The ETA line, the segment count the progress bar fills, and the files
     whose probe failed here, which the index pass marks failed without waiting
     on the same hung probe a second time."""
-    from .calibrate import calibrate, estimate, load_rate
+    from .calibrate import estimate
 
-    rate = load_rate(data_dir, be.name)
     try:
-        if rate is None:
-            click.echo("calibrating: first index on this machine, measuring its "
-                       "speed once (about a minute)...")
-            rate = calibrate(data_dir, be, pending[0]["path"], log=click.echo)
+        rate = _rate(data_dir, be, pending[0]["path"])
         segments, seconds, eta, failed, too_long = estimate(pending, rate, window, stride,
                                                             max_duration)
     except Exception as e:
@@ -1200,6 +1258,8 @@ def _profile_section(command: str, keys: dict) -> dict:
         raise ValueError(f"profile section {command!r} is not a command; sections are "
                          + ", ".join(n for n in sorted(main.commands) if n != "help"))
     names = _option_names(cmd)
+    # YAML reads a bare `yes` as true.
+    keys = {"yes" if k is True else str(k): v for k, v in keys.items()}
     unknown = sorted(set(keys) - set(names))
     if unknown:
         raise ValueError(f"profile section {command!r} has no option {', '.join(unknown)}; "

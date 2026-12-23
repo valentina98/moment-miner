@@ -15,7 +15,7 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 ## Indexing
 
-**Only what changed is indexed.** A video is indexed again when its file changes, when it failed the last time, or when this model has not indexed it yet with this segment length and overlap. Each model keeps its own segments, so going back to an earlier one embeds nothing again. `--reindex` does it regardless, for example to add speech recognition to videos indexed with `--no-asr`. A run that is stopped goes on where it was.
+**Only what changed is indexed.** A video is indexed again when its file changes, when it failed the last time, or when this model has not indexed it yet with this segment length and overlap. Each model keeps its own segments, so going back to an earlier one embeds nothing again. Before `mm index` indexes videos again for another model, segment length or overlap, it says how many and about how long, and asks. A no leaves them as they are and indexes only the others; `--yes` skips the question. Another model adds its segments to those of the first; another length or overlap replaces the ones that model had. `--reindex` does it regardless, for example to add speech recognition to videos indexed with `--no-asr`. A run that is stopped goes on where it was.
 
 **Only the folder you name is touched.** A video of that folder that is gone leaves the index. When every video of it is gone, nothing is removed, because an unplugged drive looks the same; `mm prune` removes them after asking.
 

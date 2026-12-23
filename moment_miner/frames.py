@@ -71,7 +71,7 @@ def _stream_frames(path: str, fps: float, w: int, h: int):
         [ffmpeg_exe(), "-v", "error", "-i", path,
          "-vf", f"fps={fps:.6f},scale={w}:{h}",
          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        stdin=ffbin.NO_INPUT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     )
     timeout = ffbin.TIMEOUT_S
     waiting_since = [None]

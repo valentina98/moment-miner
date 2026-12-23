@@ -204,8 +204,9 @@ class Manifest:
 
     def forget_settings(self, path: str, backend: str):
         """`backend`'s segments of `path` are not to be relied on until its
-        next `mark_done`."""
+        next `mark_done`, and a run that stops before it is taken up again."""
         with self.conn:
+            self.conn.execute("UPDATE videos SET status = 'pending' WHERE path = ?", (path,))
             self.conn.execute(
                 "DELETE FROM model_settings WHERE path = ? AND backend = ?", (path, backend))
 
@@ -250,16 +251,21 @@ class Manifest:
 
     def why_pending(self, row: sqlite3.Row, settings: dict) -> str:
         """Why `pending(settings)` returned `row`, for the index log."""
+        if self.settings_differ(row, settings):
+            recorded = self.recorded_settings(row["path"], settings["backend"])
+            return "settings differ: " + ", ".join(
+                f"{c} {recorded[c]} -> {settings[c]}"
+                for c in SETTINGS_COLUMNS if recorded[c] != settings[c])
         if row["status"] == "error":
             return f"failed last time ({row['error']})"
         if row["status"] == "pending":
             return "new or changed file, or one whose copy is gone"
+        return f"not indexed with {settings['backend']} yet"
+
+    def settings_differ(self, row: sqlite3.Row, settings: dict) -> bool:
+        """Whether the model of `settings` holds segments of `row` made under others."""
         recorded = self.recorded_settings(row["path"], settings["backend"])
-        if recorded is None:
-            return f"not indexed with {settings['backend']} yet"
-        return "settings differ: " + ", ".join(
-            f"{c} {recorded[c]} -> {settings[c]}"
-            for c in SETTINGS_COLUMNS if recorded[c] != settings[c])
+        return recorded is not None and not _settings_match(recorded, settings)
 
     def recorded_settings(self, path: str, backend: str) -> sqlite3.Row | None:
         """What `backend` last indexed `path` under, or None if it has not."""
