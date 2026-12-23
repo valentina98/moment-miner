@@ -39,6 +39,18 @@ def test_writes_go_to_the_data_folder_or_a_named_output(tmp_path, armed):
         guard.writable(tmp_path / "elsewhere" / "a.mp4")
 
 
+def test_a_link_does_not_lead_a_result_out_of_the_named_folder(tmp_path):
+    from moment_miner.captions import CaptionCache
+
+    CaptionCache(tmp_path / "data").put("v:0.0", 0.0, 8.0, {"action": "jumps"}, "mock")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "default.csv").symlink_to(tmp_path / "elsewhere.csv")
+    result = _mm(tmp_path, "caption-export", "default", "-o", str(out))
+    assert result.exit_code == 1 and "outside the data folder" in result.output
+    assert not (tmp_path / "elsewhere.csv").exists()
+
+
 @requires_ffmpeg
 def test_no_command_writes_inside_the_source_folder(tmp_path, synthetic_video):
     src = synthetic_video.parent
@@ -96,12 +108,33 @@ def test_a_second_run_into_the_same_folder_replaces_nothing(tmp_path, synthetic_
         assert _tree(out / name) == written, name
 
 
+@requires_ffmpeg
+def test_search_and_cut_end_in_one_error_line_when_the_default_folder_cannot_be_made(
+        tmp_path, synthetic_video):
+    """A file named `cuts` refuses the folder to root too."""
+    for args in (["index", str(synthetic_video.parent), "--backend", "mock", "--no-asr",
+                  "--no-estimate"],
+                 ["search", "test pattern", "--backend", "mock", "-k", "1",
+                  "-o", str(tmp_path / "out")]):
+        assert _mm(tmp_path, *args).exit_code == 0
+    cuts = tmp_path / "data" / "cuts"
+    cuts.write_text("")
+    for args in (["search", "test pattern", "--backend", "mock", "-k", "1"],
+                 ["cut", str(tmp_path / "out" / "test_video-test-pattern.llc")]):
+        result = _mm(tmp_path, *args)
+        assert isinstance(result.exception, SystemExit) and result.exit_code == 1, result.exception
+        [line] = [l for l in result.output.splitlines() if "error" in l.lower()]
+        assert line.startswith(f"Error: cannot write to {cuts}/") and "-o" in line
+
+
 def test_an_existing_video_is_never_replaced(tmp_path, armed):
     (tmp_path / "data" / "cuts").mkdir(parents=True)
     (tmp_path / "data" / "cuts" / "a.MP4").write_bytes(b"x")
     with pytest.raises(guard.WriteRefused, match="never replaced"):
         guard.writable(tmp_path / "data" / "cuts" / "a.MP4")
     guard.writable(tmp_path / "data" / "cuts" / "b.MP4")
+    (tmp_path / "data" / "cuts" / "c.MP4").mkdir()
+    guard.output_folder(tmp_path / "data" / "cuts" / "c.MP4")
 
 
 def test_clips_are_named_the_losslesscut_way_with_exact_times():

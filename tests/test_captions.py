@@ -318,6 +318,59 @@ def test_a_read_only_cache_that_holds_every_caption_still_fills_the_index(tmp_pa
                         force=True, log=lambda *a: None)
 
 
+def _unsettled(tmp_path, synthetic_video):
+    """A pass killed before the clip's vote: every caption is in the cache and
+    in the index, and the windows still disagree on the scene."""
+    from moment_miner.indexer import caption_indexed
+
+    class SceneChanges(Counting):
+        def caption(self, frames, span):
+            return {**super().caption(frames, span), "scene": f"place {self.asked}"}
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    with pytest.MonkeyPatch.context() as killed:
+        killed.setattr(CaptionCache, "vote", lambda *a: None)
+        caption_indexed(manifest, store, SceneChanges(), synthetic_video.parent,
+                        data_dir=tmp_path / "data", log=lambda *a: None)
+    assert len({r["scene"] for r in CaptionCache(tmp_path / "data").rows()}) == 2
+
+
+def _caption_is_refused(tmp_path, synthetic_video):
+    from click.testing import CliRunner
+
+    from moment_miner.cli import main
+
+    result = CliRunner().invoke(main, [
+        "--data-dir", str(tmp_path / "data"), "caption", str(synthetic_video.parent),
+        "--backend", "mock", "--model", "mock"])
+    assert isinstance(result.exception, SystemExit) and result.exit_code == 1, result.exception
+    [line] = [l for l in result.output.splitlines() if "error:" in l.lower()]
+    assert line.startswith(f"Error: cannot write captions to {tmp_path / 'data' / 'captions.db'}: ")
+
+
+@requires_ffmpeg
+def test_an_unsettled_clip_in_a_read_only_cache_is_one_error_line(tmp_path, synthetic_video,
+                                                                  monkeypatch):
+    _unsettled(tmp_path, synthetic_video)
+    _read_only(monkeypatch)
+    _caption_is_refused(tmp_path, synthetic_video)
+
+
+@requires_ffmpeg
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+def test_an_unsettled_clip_in_a_read_only_data_folder_is_one_error_line(tmp_path, synthetic_video):
+    _unsettled(tmp_path, synthetic_video)
+    data = tmp_path / "data"
+    folders = [data, *(p for p in data.rglob("*") if p.is_dir())]
+    for folder in folders:
+        folder.chmod(0o555)
+    try:
+        _caption_is_refused(tmp_path, synthetic_video)
+    finally:
+        for folder in folders:
+            folder.chmod(0o755)
+
+
 @requires_ffmpeg
 def test_credentials_are_needed_only_by_a_pass_that_buys(tmp_path, synthetic_video):
     """With every caption in the cache a fresh index is filled without them;

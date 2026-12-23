@@ -530,14 +530,17 @@ class CaptionCache:
         """Collapse the clip-level axes of one video's captions in this set."""
         rows = self.rows([video_id])
         won = vote_clip_axes(rows)
-        with self.conn:
-            for row in rows:
-                if any(row[a] != won[a] for a in CLIP_AXES):
-                    row.update(won)
-                    self.conn.execute(
-                        "UPDATE captions SET scene = ?, light = ?, caption = ? "
-                        "WHERE caption_set = ? AND id = ?",
-                        (row["scene"], row["light"], joined(row), self.caption_set, row["id"]))
+        try:
+            with self.conn:
+                for row in rows:
+                    if any(row[a] != won[a] for a in CLIP_AXES):
+                        row.update(won)
+                        self.conn.execute(
+                            "UPDATE captions SET scene = ?, light = ?, caption = ? "
+                            "WHERE caption_set = ? AND id = ?",
+                            (row["scene"], row["light"], joined(row), self.caption_set, row["id"]))
+        except sqlite3.Error as e:
+            raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
 
     def sets(self) -> list[tuple[str, int]]:
         """Every caption set in the cache, with its number of captions."""
