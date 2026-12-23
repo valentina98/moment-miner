@@ -3,6 +3,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import click
+
 from .embeddings.base import EmbeddingBackend
 from .search import search as run_search
 from .store import SegmentStore
@@ -44,8 +46,12 @@ def make_server(
                     self._json(400, {"error": "missing query parameter q"})
                     return
                 k = int(params.get("k", ["10"])[0])
-                with lock:
-                    hits = run_search(query, backend, store, k=k, axes=axes)
+                try:
+                    with lock:
+                        hits = run_search(query, backend, store, k=k, axes=axes)
+                except click.ClickException as e:  # nothing is indexed yet
+                    self._json(503, {"error": e.message})
+                    return
                 self._json(200, {
                     "query": query,
                     "results": [{f: h.get(f) for f in RESULT_FIELDS} for h in hits],

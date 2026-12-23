@@ -67,3 +67,13 @@ def test_search_endpoint_matches_the_axes_the_server_was_given(tmp_path):
         srv.shutdown()
         captions[axes] = body["results"][0]["captions"][0]["text"]
     assert captions == {(): "a man in a park", ("move",): "a man in a park, kong vault"}
+
+
+def test_a_search_before_the_first_index_gets_an_answer(tmp_path):
+    srv = make_server(MockBackend(), SegmentStore(tmp_path, "mock"), host="127.0.0.1", port=0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _get(f"http://127.0.0.1:{srv.server_address[1]}/search?q=kong")
+    srv.shutdown()
+    assert e.value.code == 503
+    assert "run `mm index` first" in json.loads(e.value.read())["error"]

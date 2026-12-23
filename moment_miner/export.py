@@ -318,13 +318,19 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float | No
     The video is resolved the way LosslessCut does, from the project's folder
     on the host, then mapped back into the container.
     """
-    data = json5.loads(Path(project).read_text())
-    if not data.get("mediaFileName"):
-        raise click.ClickException(f"{on_host(project)}: names no video (mediaFileName)")
-    video = in_container(os.path.normpath(
-        os.path.join(os.path.dirname(on_host(project)), data["mediaFileName"])))
-    segments = [(float(s.get("start", 0.0)), s.get("end"), s.get("name", ""))
-                for s in data.get("cutSegments", []) if s.get("selected", True)]
+    try:
+        data = json5.loads(Path(project).read_text())
+        if not data.get("mediaFileName"):
+            raise click.ClickException(f"{on_host(project)}: names no video (mediaFileName)")
+        video = in_container(os.path.normpath(
+            os.path.join(os.path.dirname(on_host(project)), data["mediaFileName"])))
+        segments = [(float(s.get("start", 0.0)),
+                     None if s.get("end") is None else float(s["end"]), str(s.get("name") or ""))
+                    for s in data.get("cutSegments", []) if s.get("selected", True)]
+    except (ValueError, TypeError, AttributeError, RecursionError) as e:
+        # Not JSON5, or JSON5 of another shape or nested without end.
+        raise click.ClickException(
+            f"{on_host(project)}: not a LosslessCut project that can be read ({e})") from e
     return video, segments
 
 
@@ -341,11 +347,15 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
     if not os.path.isfile(video):
         raise click.ClickException(
             f"{on_host(project)}: its video {on_host(video)} is not there")
-    duration = probe(video)["duration"]
+    try:
+        duration = probe(video)["duration"]
+    except Exception as e:
+        raise click.ClickException(
+            f"{on_host(project)}: its video {on_host(video)} cannot be read ({e})") from e
     target = output_folder(out_dir)
     written, taken, failed = [], [], []
     for start, end, name in segments:
-        end = duration if end is None else min(float(end), duration)
+        end = duration if end is None else min(end, duration)
         rank = RANK.search(name)
         prefix = f"{int(rank.group(1)):02d}_" if rank else ""
         try:

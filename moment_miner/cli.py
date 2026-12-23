@@ -573,7 +573,8 @@ def cut(data_dir, projects, output, smart, re_encode, size, codec, crf, fps, no_
     """Cut every segment of each LosslessCut PROJECT (.llc) into a clip,
     exactly as the project says: one written by `mm search` or saved in
     LosslessCut. A segment ranked by `mm search` gets its rank in front of
-    the clip's name. A taken name or a failed cut does not stop the rest."""
+    the clip's name. A taken name, a failed cut or a project that cannot be
+    read does not stop the rest."""
     from .export import Encode, cut_project
 
     encode = None
@@ -597,8 +598,14 @@ def cut(data_dir, projects, output, smart, re_encode, size, codec, crf, fps, no_
     taken, failed = [], []
     for project in projects:
         out_dir = output or _cut_dir(data_dir, Path(project).stem)
-        written, project_taken, project_failed = cut_project(project, out_dir, smart=smart,
-                                                             encode=encode)
+        try:
+            written, project_taken, project_failed = cut_project(project, out_dir, smart=smart,
+                                                                 encode=encode)
+        except guard.WriteRefused:
+            raise
+        except click.ClickException as e:
+            failed.append(e.message)
+            continue
         for out, video, a0, a1 in written:
             manifest.add_export(out)
             click.echo(f"{on_host(out)}  <- {on_host(video)} {fmt_ts(a0)} - {fmt_ts(a1)}")

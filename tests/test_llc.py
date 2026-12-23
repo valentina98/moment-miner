@@ -1,6 +1,7 @@
 import json
 import os
 
+import click
 import pytest
 
 from moment_miner import export
@@ -115,6 +116,27 @@ def test_a_project_naming_no_video_is_refused(tmp_path):
     project.write_text("{version: 2, cutSegments: []}")
     with pytest.raises(Exception, match="names no video"):
         read_project(project)
+
+
+@pytest.mark.parametrize("text", [
+    "", "{version: 2, mediaFileName: 'a.mp4', cutSegm", "[1, 2]", "{mediaFileName: 3}",
+    "{mediaFileName: 'a.mp4', cutSegments: 5}",
+    "{mediaFileName: 'a.mp4', cutSegments: [{start: 'soon'}]}",
+    "{mediaFileName: 'a.mp4', cutSegments: [{start: 1, end: 'late'}]}",
+    "[" * 100_000,
+])
+def test_a_file_that_is_no_project_is_refused_by_name(tmp_path, text):
+    project = tmp_path / "broken.llc"
+    project.write_text(text)
+    with pytest.raises(click.ClickException, match="broken.llc: not a LosslessCut project"):
+        read_project(project)
+
+
+@pytest.mark.parametrize("name, read", [("null", ""), ("5", "5")])
+def test_a_segment_name_that_is_no_text_is_read_as_text(tmp_path, name, read):
+    project = tmp_path / "a.llc"
+    project.write_text("{mediaFileName: 'a.mp4', cutSegments: [{start: 1, end: 2, name: %s}]}" % name)
+    assert read_project(project)[1] == [(1.0, 2.0, read)]
 
 
 def _fake_cuts(monkeypatch, fail_at=()):
