@@ -100,7 +100,7 @@ calibrate: image
 index: image
 	$(RUN_NO_KEYS) $(IMAGE) index "/videos/$(SUB)" $(PROFILE_OPT) $(ARGS)
 
-# Captions an index that already exists; with `mark`, the only targets that can spend.
+# Captions an index that already exists. Can spend, as `mark` and `probe RANKER=jev` can.
 caption: image
 	$(RUN) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
 
