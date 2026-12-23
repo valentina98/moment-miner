@@ -300,16 +300,22 @@ def test_a_budget_spent_by_the_first_question_still_pays_for_the_second(tmp_path
     from moment_miner.captions import MissingCaptionCredentials
     from moment_miner.indexer import mark_indexed
 
-    class Spent(Replies):
-        def preflight(self):
-            if self.asked:
-                raise MissingCaptionCredentials("--paid-budget-usd is reached")
+    asked = []
+
+    def create(**kwargs):
+        asked.append(kwargs)
+        return types.SimpleNamespace(content=[types.SimpleNamespace(type="text", text="none")],
+                                     usage=types.SimpleNamespace(input_tokens=1000, output_tokens=1))
 
     manifest, store = _indexed(tmp_path, synthetic_video)
-    backend = Spent("none")
+    backend = ClaudeCaptionBackend(
+        "claude-haiku-4-5", paid_budget_usd=0.0001,
+        client=types.SimpleNamespace(messages=types.SimpleNamespace(create=create)))
     mark_indexed(manifest, store, backend, synthetic_video.parent,
                  data_dir=tmp_path / "data", log=lambda *a: None)
-    assert len(backend.asked) == 2
+    assert len(asked) == 2
+    with pytest.raises(MissingCaptionCredentials, match="is reached"):
+        backend.preflight()
     assert MarkStore(tmp_path / "data").kept(store.segments()[0]["video_id"]) == []
 
 

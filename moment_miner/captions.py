@@ -320,7 +320,8 @@ class CaptionBackend(ABC):
 
     def ask(self, images: list[np.ndarray], text: str, max_tokens: int) -> str:
         """Any images and a question -> the reply's text, for a pass that is
-        not one caption per segment (`mm mark`)."""
+        not one caption per segment (`mm mark`). It does not look at the budget:
+        the pass calls `preflight` where stopping loses no answer paid for."""
         raise NotImplementedError(f"{self.name} cannot answer a question about images")
 
     def preflight(self) -> None:
@@ -471,7 +472,6 @@ class ClaudeCaptionBackend(CaptionBackend):
     def _create(self, messages: list, max_tokens: int):
         import anthropic
 
-        self.preflight()
         try:
             with self._refusals():
                 response = self.client.messages.create(
@@ -504,12 +504,14 @@ class ClaudeCaptionBackend(CaptionBackend):
 
     def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
         content = self._content(frames, span)
+        self.preflight()
         text = self._ask(content)
         # A reply missing a field is a format slip, and would be stored with
         # every later axis "unclear". Replies vary between identical requests,
         # so one more ask is worth its call; a second miss is counted, so a
         # model or prompt that changes the format shows in the run's totals.
         if not fills_axes(text, self.axes):
+            self.preflight()
             text = self._ask(content)
             if not fills_axes(text, self.axes):
                 self.unfilled += 1
