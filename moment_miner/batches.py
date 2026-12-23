@@ -72,14 +72,14 @@ class Batches:
         return self.conn.execute(query + " ORDER BY rowid", args).fetchall()
 
     def buy(self, backend: ClaudeCaptionBackend, segments: list[dict], stills_per_second: float,
-            log=print, sending=None) -> None:
+            log=print, answered=None) -> None:
         """Fetch what is on its way, buy captions for `segments`, and wait for
         them all.
 
         Of `segments`, a caption that failed or misses an axis is asked for once
         more. No more is sent at a time than the rest of the budget pays for if
         every reply were as long as it may be, so a run cannot pass its budget."""
-        self.backend, self.log, self.sending = backend, log, sending
+        self.backend, self.log, self.answered = backend, log, answered
         self.rate = stills_per_second
         self.once_more = {r["id"]: r for r in segments}
         self.again: list[dict] = []
@@ -197,9 +197,8 @@ class Batches:
         for request, message, why in self.backend.batch_replies(batch, model):
             r = rows[request]
             axes = tuple(r["axes"].split(","))
-            # What another model used says nothing about this one.
-            if message and self.sending and model == self.backend.name:
-                self.sending(r["stills"])
+            if message and self.answered:
+                self.answered(r["stills"])
             text = None if why else reply_text(message)
             filled = text is not None and fills_axes(text, axes)
             if not filled and why != CANCELED and r["id"] in self.once_more:
