@@ -128,7 +128,9 @@ class Manifest:
             vid = fingerprint(str(p))
             with self.conn:
                 if row:
-                    self._drop_transcript(row["id"], str(p))
+                    # A file can be written again with the same content.
+                    if row["id"] != vid:
+                        self._drop_content(row["id"], str(p))
                     # Every model's rows are of the file as it was.
                     self.conn.execute(
                         "DELETE FROM model_settings WHERE path = ?", (str(p),))
@@ -163,16 +165,30 @@ class Manifest:
                 "SELECT id FROM videos WHERE path = ?", (path,)).fetchone()
             if row is None:
                 return
-            self._drop_transcript(row["id"], path)
+            self._drop_content(row["id"], path)
             self.conn.execute("DELETE FROM model_settings WHERE path = ?", (path,))
             self.conn.execute("DELETE FROM videos WHERE path = ?", (path,))
 
-    def _drop_transcript(self, vid: str, path: str):
-        """The speech of the content `path` held, unless another file holds the
-        same: a moved one keeps its fingerprint."""
+    def _drop_content(self, vid: str, path: str):
+        """Forget what is stored of the content `path` held: its speech, unless
+        another file holds the same, as a moved one does. Identical files share
+        one set of segments, under the path indexed last, so when that is
+        `path` the others have to be indexed again. A stopped --reindex leaves
+        `path` without settings, but not without the time it was indexed."""
         self.conn.execute(
             "DELETE FROM transcripts WHERE video_id = ? AND NOT EXISTS"
             " (SELECT 1 FROM videos WHERE id = ? AND path != ?)", (vid, vid, path))
+        self.conn.execute(
+            "DELETE FROM model_settings WHERE path IN"
+            " (SELECT path FROM videos WHERE id = ? AND path != ?) AND indexed_at <"
+            " COALESCE((SELECT last.indexed_at FROM model_settings last"
+            "  WHERE last.path = ? AND last.backend = model_settings.backend),"
+            "  (SELECT indexed_at FROM videos WHERE path = ?))",
+            (vid, path, path, path))
+        self.conn.execute(
+            "UPDATE videos SET status = 'pending' WHERE id = ? AND path != ? AND status = 'done'"
+            " AND NOT EXISTS (SELECT 1 FROM model_settings m"
+            "  WHERE m.path = videos.path AND m.backend = videos.backend)", (vid, path))
 
     def reset(self, folder: str | Path, backend: str):
         """Mark all videos under folder pending so `backend` indexes them
@@ -237,7 +253,7 @@ class Manifest:
         if row["status"] == "error":
             return f"failed last time ({row['error']})"
         if row["status"] == "pending":
-            return "new or changed file"
+            return "new or changed file, or one whose copy is gone"
         recorded = self.recorded_settings(row["path"], settings["backend"])
         if recorded is None:
             return f"not indexed with {settings['backend']} yet"

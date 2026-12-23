@@ -1,4 +1,5 @@
 import os
+import shutil
 from pathlib import Path
 
 from moment_miner.manifest import Manifest, fingerprint
@@ -242,7 +243,42 @@ def test_why_pending_names_the_reason(tmp_path):
         m.conn.execute("DELETE FROM model_settings")
     assert m.why_pending(m.pending(SETTINGS)[0], SETTINGS) == "not indexed with mock yet"
     m.reset(tmp_path / "archive", "mock")
-    assert m.why_pending(m.pending(SETTINGS)[0], SETTINGS) == "new or changed file"
+    assert m.why_pending(m.pending(SETTINGS)[0], SETTINGS).startswith("new or changed file")
+
+
+def _two_copies(tmp_path):
+    """b.mp4, the copy indexed last, holds the segments of both."""
+    m, a = _indexed(tmp_path)
+    b = Path(a).with_name("b.mp4")
+    shutil.copy(a, b)
+    m.scan(b.parent)
+    m.mark_done(str(b), 10.0, SETTINGS)
+    assert not m.pending(SETTINGS)
+    return m, a, str(b)
+
+
+def test_a_file_written_again_with_the_same_content_leaves_its_copy_alone(tmp_path):
+    m, a, b = _two_copies(tmp_path)
+    os.utime(b, (1, 1))
+    m.scan(tmp_path / "archive")
+    assert [r["path"] for r in m.pending(SETTINGS)] == [b]
+
+
+def test_a_copy_is_indexed_again_when_the_other_leaves_after_a_stopped_reindex(tmp_path):
+    m, a, b = _two_copies(tmp_path)
+    m.forget_settings(b, "mock")
+    m.forget(b)
+    assert [r["path"] for r in m.pending(SETTINGS)] == [a]
+
+
+def test_a_copy_never_indexed_leaves_without_a_trace(tmp_path):
+    m, a = _indexed(tmp_path)
+    b = Path(a).with_name("b.mp4")
+    shutil.copy(a, b)
+    m.scan(b.parent)
+    m.mark_error(str(b), "cannot be read")
+    m.forget(str(b))
+    assert not m.pending(SETTINGS)
 
 
 def test_scan_lists_a_deleted_video_and_forget_drops_it(tmp_path):
