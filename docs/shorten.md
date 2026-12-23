@@ -23,7 +23,7 @@ make shorten VIDEOS=~/Videos OUT=short
 
 ## The shorter version
 
-For `MVI_8460.MP4` it writes `MVI_8460-short.llc`, a LosslessCut project with only the parts worth keeping. Each part gets one second of room before and after it, and parts less than two seconds apart become one. Two videos of the same name get `-short.llc` and `-short_2.llc`. `mm cut --join` then writes `MVI_8460-short.MP4` ([cutting](cutting.md#one-video-instead-of-clips---join)).
+For `MVI_8460.MP4` it writes `MVI_8460-short.llc`, a LosslessCut project with only the parts worth keeping. Each part gets one second of room before and after it, and parts at most two seconds apart become one. Two videos of the same name get `-short.llc` and `-short_2.llc`, and a space in a name becomes `_`, because `make` takes no path that holds one. `mm cut --join` then writes `MVI_8460-short.MP4` ([cutting](cutting.md#one-video-instead-of-clips---join)).
 
 **Check the project in LosslessCut before you cut.** When you change the parts, [export the project over the same file](cutting.md).
 
@@ -36,13 +36,14 @@ A video of which more than 90% is worth keeping stays as it is.
 `free-space_<time>.txt` is written when at least one video could go. It holds, largest first:
 
 1. **Nothing worth keeping found.** Two separate questions to the model found nothing in the video. Three stills of each are in the folder of the same name.
-2. **Originals with a shorter version.** Only when `mm cut --join` made it from the project of `mm shorten`, the file is as long as its parts and plays from start to end, and it holds all that is worth keeping: every part of its project as it is now, of a newer answer of `mm mark`, of your labels, and of a LosslessCut project of the video that lies beside it. A project that LosslessCut saved in its working directory is seen only when that is the folder of `-o`. The first run after a join plays each new file once, which takes a while.
+2. **Originals with a shorter version.** Only when the file is the one that `mm cut --join` made from the project of `mm shorten`, it is as long as its parts and plays to its end without errors, and it holds all that is worth keeping: every part of its project as it is now, of a newer answer of `mm mark`, of your labels, and of a LosslessCut project of the video that lies beside it. A project that LosslessCut saved in its working directory is seen only when that is the folder of `-o`. The first run after a join plays each new file once, which takes a while.
 
 The list only says what could go. Look at each video before you delete it, by hand.
 
 These are never listed:
 
-- a video with nothing worth keeping that you labelled (`<data>/labels.csv`, or `--labels FILE`), cut, or have a LosslessCut project of beside it: you had a reason to work on it
+- a video with nothing worth keeping that you labelled (`<data>/labels.csv`, or `--labels FILE`), cut, or have a LosslessCut project of, beside it or in the folder of `-o`: you had a reason to work on it
+- a shorter version itself, also after you moved it into the footage
 - a video you protect with `--protect`, repeatable, in `.gitignore` syntax: a folder name (`family/`), a path in FOLDER (`trips/family/`) or a whole path, without `~`. A profile can hold patterns, and those on the command line add to them. The run says how many videos each pattern met, so that a misspelt one shows as 0:
 
 ```yaml

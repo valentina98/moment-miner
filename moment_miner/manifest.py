@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS shorter_versions (
     video_id TEXT NOT NULL,
     found TEXT NOT NULL,
     file TEXT,
+    joined_id TEXT,
     parts TEXT,
     checked TEXT
 );
@@ -128,14 +129,19 @@ class Manifest:
     def add_joined(self, project: str | Path, video: str, file: str | Path,
                    parts: list[tuple[float, float]]) -> None:
         """Note the video joined from a project, if `mm shorten` wrote that
-        project for the same video."""
+        project for the same video. Both are known by their content, because
+        cameras repeat names and another file can lie at either path."""
         with self.conn:
-            for video_id in self._ids(video):
-                self.conn.execute(
-                    "UPDATE shorter_versions SET file = ?, parts = ?, checked = NULL"
-                    " WHERE project = ? AND video_id = ?",
-                    (on_host(Path(file).resolve()), _text(parts),
-                     on_host(Path(project).resolve()), video_id))
+            self.conn.execute(
+                "UPDATE shorter_versions SET file = ?, joined_id = ?, parts = ?, checked = NULL"
+                " WHERE project = ? AND video_id = ?",
+                (on_host(Path(file).resolve()), fingerprint(str(file)), _text(parts),
+                 on_host(Path(project).resolve()), fingerprint(video)))
+
+    def is_joined(self, video_id: str) -> bool:
+        """Whether a video is a shorter version itself, wherever it was moved."""
+        return self.conn.execute("SELECT 1 FROM shorter_versions WHERE joined_id = ?",
+                                 (video_id,)).fetchone() is not None
 
     def _ids(self, video: str) -> set[str]:
         # By host path: a container can see one folder under two mounts.
@@ -164,7 +170,8 @@ class Manifest:
         return rows[0]["path"] if len({r["id"] for r in rows}) == 1 else None
 
     def shorter_versions(self, video_id: str) -> list[dict]:
-        """`project`, `file` and `checked`, with `found` and `parts` as spans."""
+        """`project`, `file`, `joined_id` and `checked`, with `found` and
+        `parts` as spans."""
         rows = self.conn.execute(
             "SELECT * FROM shorter_versions WHERE video_id = ? ORDER BY project", (video_id,))
         return [{**r, "found": _spans(r["found"]), "parts": _spans(r["parts"] or "")}

@@ -392,11 +392,11 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float | No
 def _open_project(project: str | Path, find: Callable[[str | Path, str], str | None] | None = None
                   ) -> tuple[str, list[tuple[float, float, str]]]:
     """`read_project`, with the video checked and every segment's end known.
-    `find(project, name)` looks for a video that is not where the project says:
-    LosslessCut exports a project with the video's bare name, as if both were
-    in one folder."""
+    `find(project, name)` looks for a video that is not in the project's own
+    folder, because LosslessCut exports a project with the video's bare name."""
     video, segments = read_project(project)
-    if not os.path.isfile(video) and find:
+    beside = os.path.dirname(on_host(video)) == os.path.dirname(on_host(project))
+    if find and beside and not os.path.isfile(video):
         video = find(project, Path(video).name) or video
     if not os.path.isfile(video):
         raise click.ClickException(

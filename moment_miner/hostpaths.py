@@ -20,7 +20,7 @@ def on_host(path: str | Path) -> str:
     path = os.path.abspath(path)
     for inside, outside in _pairs():
         if Path(path).is_relative_to(inside):
-            return os.path.join(outside, os.path.relpath(path, inside))
+            return os.path.normpath(os.path.join(outside, os.path.relpath(path, inside)))
     return path
 
 

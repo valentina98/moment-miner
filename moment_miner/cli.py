@@ -1376,9 +1376,11 @@ def _profile_section(command: str, keys: dict) -> dict:
         # click would turn the list into its Python text.
         raise ValueError(f"profile section {command!r}: {', '.join(lists)} takes one value, "
                          "not a list")
-    # One value for a repeatable option: click would take a string's letters.
+    # A repeatable option takes one value too, and YAML reads a folder called
+    # 2024 as a number.
     many = {p.name for p in cmd.params if p.multiple}
-    return {names[k]: [v] if names[k] in many and isinstance(v, str) else v
+    return {names[k]: [str(x) for x in (v if isinstance(v, list) else [v])]
+            if names[k] in many and v is not None else v
             for k, v in keys.items()}
 
 

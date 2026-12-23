@@ -122,8 +122,8 @@ def test_a_whole_shorter_version_lists_its_original_and_is_checked_once(world, m
 @requires_ffmpeg
 @pytest.mark.parametrize("damage, reason", [
     (lambda f: f.unlink(), "is not found"),
-    (lambda f: f.write_bytes(f.read_bytes()[:20_000]), "cannot be opened"),
-    (lambda f: shutil.copy(f.parent.parent / "archive" / "test_video.mp4", f), "10.0 s long"),
+    (lambda f: f.write_bytes(f.read_bytes()[:20_000]), "is not the file that `mm cut --join` wrote"),
+    (lambda f: shutil.copy(f.parent.parent / "archive" / "test_video.mp4", f), "is not the file"),
 ])
 def test_a_broken_shorter_version_keeps_its_original_off_the_list(world, damage, reason):
     world.joined()
@@ -149,6 +149,59 @@ def test_a_video_that_names_all_its_frames_but_holds_half_of_them_is_no_shorter_
     for f in (cut_off, zeroed):
         assert "play" in fault_of(str(f), 10.0, 1)
 
+    # ffmpeg reports this one's lost frames and still ends as if all was well.
+    hole = tmp_path / "hole.mp4"
+    hole.write_bytes(data[:len(data) // 2] + bytes(64) + data[len(data) // 2 + 64:])
+    assert "does not play without errors" in fault_of(str(hole), 10.0, 1)
+
+
+@requires_ffmpeg
+def test_a_join_of_another_video_of_that_name_is_no_shorter_version(world):
+    """Cameras repeat names, so another card's video can lie at the same path."""
+    world.mark((2, 3), (7, 8))
+    world.shorten()
+    first, st = world.video.read_bytes(), world.video.stat()
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=10",
+                    "-pix_fmt", "yuv420p", str(world.video)], check=True)
+    world.mm("cut", "--join", world.out / "test_video-short.llc", "-o", world.out)
+    world.video.write_bytes(first)
+    os.utime(world.video, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert "0 listed" in world.shorten() and world.listed() == ""
+
+
+@requires_ffmpeg
+def test_a_shorter_version_moved_into_the_footage_is_never_listed(world):
+    """Once its original is deleted, it is the only copy."""
+    world.joined()
+    best = world.video.with_name("best.mp4")
+    (world.out / "test_video-short.mp4").rename(best)
+    world.index()
+    world.mark(video=best)
+    output = world.shorten()
+    assert f"not judged: {best}: is a shorter version itself" in output and "0 listed" in output
+
+
+@requires_ffmpeg
+def test_a_list_never_replaces_one_of_the_same_second(world, monkeypatch):
+    now = module.datetime.now()
+    monkeypatch.setattr(module, "datetime", types.SimpleNamespace(now=lambda: now))
+    world.mark()
+    world.shorten()
+    world.shorten()
+    assert len(list(world.out.glob("free-space_*.txt"))) == 2
+    assert len(list(world.out.glob("free-space_*/001.jpg"))) == 2
+
+
+@requires_ffmpeg
+def test_a_project_of_a_name_with_a_space_can_be_given_to_make(world):
+    spaced = world.video.with_name("my clip.mp4")
+    world.video.rename(spaced)
+    world.index()
+    world.mark((2, 3), video=spaced)
+    world.shorten()
+    project = world.out / "my_clip-short.llc"
+    assert f"<- {spaced} 1 part(s)" in world.mm("cut", "--join", project, "-o", world.out)
+
 
 @requires_ffmpeg
 def test_a_joined_search_result_is_no_shorter_version(world):
@@ -162,6 +215,7 @@ def test_a_joined_search_result_is_no_shorter_version(world):
 
 @requires_ffmpeg
 @pytest.mark.parametrize("worked_on", ["label", "other label file", "project", "other project",
+                                       "project that is gone", "project in the output folder",
                                        "cut", "cut elsewhere", "joined elsewhere", "earlier project"])
 def test_a_video_the_user_worked_on_is_never_called_useless(world, worked_on):
     beside, options = world.video.parent, []
@@ -179,6 +233,11 @@ def test_a_video_the_user_worked_on_is_never_called_useless(world, worked_on):
         (world.data / "labels.csv").write_text("query,video,start,end\nflip,test_video.mp4,,\n")
     elif worked_on == "project":
         (beside / "test_video-proj.llc").write_text("{broken")
+    elif worked_on == "project that is gone":
+        (beside / "test_video-proj.llc").symlink_to(beside / "nowhere")
+    elif worked_on == "project in the output folder":
+        world.out.mkdir()
+        _llc(world.out / "test_video-proj.llc", world.video, (1.0, 2.0))
     elif worked_on == "other project":
         (beside / "best of.llc").write_text("{mediaFileName: 'test_video.mp4', cutSegments: []}")
     elif worked_on == "cut":
@@ -223,7 +282,7 @@ def test_a_protected_path_counts_from_the_folder_and_from_the_root(tmp_path):
 
 
 @requires_ffmpeg
-@pytest.mark.parametrize("value", ["['archive/']", "archive/"])
+@pytest.mark.parametrize("value", ["['archive/']", "archive/", "[2024, archive/]"])
 def test_a_profile_can_protect_folders(world, value):
     world.mark()
     (world.data / "profiles").mkdir()
@@ -313,6 +372,10 @@ def test_a_project_exported_from_losslesscut_still_finds_its_video(world):
     assert "is not there" in world.mm("cut", other, "-o", world.out, code=1)
     twin.unlink()
     assert f"<- {world.video} 00:00:01" in world.mm("cut", other, "-o", world.out)
+
+    # A project that names a folder means the video in that folder.
+    _llc(other, f"../gone/{world.video.name}", (3.0, 4.0))
+    assert "is not there" in world.mm("cut", other, "-o", world.out, code=1)
 
 
 @requires_ffmpeg
@@ -452,6 +515,7 @@ def test_projects_in_a_container_are_noted_by_their_host_path(world, monkeypatch
                                              "/host/out/test_video-short.mp4")
     assert "1 listed" in world.shorten("--protect", "archive/")
     assert "/host/films/test_video.mp4" in world.listed()
+    assert "for /host/films\n" in world.listed()
 
 
 @requires_ffmpeg
@@ -468,6 +532,7 @@ def test_a_join_counts_when_the_output_folder_is_also_the_footage_folder(world, 
     project = world.video.with_name("test_video-short.llc")
     world.manifest.add_shorter(project, row_id, [(1.0, 4.0)])
     monkeypatch.setenv("MM_HOST_PATHS", f"{world.video.parent}=/host/films;{second}=/host/films")
+    (second / "j.mp4").write_bytes(b"joined")
     world.manifest.add_joined(project, str(second / world.video.name), second / "j.mp4", [(1.0, 4.0)])
     [row] = world.manifest.shorter_versions(row_id)
     assert row["parts"] == [(1.0, 4.0)] and row["file"] == "/host/films/j.mp4"
