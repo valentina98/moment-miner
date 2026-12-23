@@ -295,7 +295,8 @@ def test_one_answer_of_none_is_not_enough(tmp_path, synthetic_video, second, kep
 
 
 @requires_ffmpeg
-def test_a_budget_spent_by_the_first_question_leaves_the_video_unmarked(tmp_path, synthetic_video):
+def test_a_budget_spent_by_the_first_question_still_pays_for_the_second(tmp_path, synthetic_video):
+    """Its answer alone is not stored, so every further run would buy it again."""
     from moment_miner.captions import MissingCaptionCredentials
     from moment_miner.indexer import mark_indexed
 
@@ -306,11 +307,10 @@ def test_a_budget_spent_by_the_first_question_leaves_the_video_unmarked(tmp_path
 
     manifest, store = _indexed(tmp_path, synthetic_video)
     backend = Spent("none")
-    with pytest.raises(MissingCaptionCredentials):
-        mark_indexed(manifest, store, backend, synthetic_video.parent,
-                     data_dir=tmp_path / "data", log=lambda *a: None)
-    assert len(backend.asked) == 1
-    assert MarkStore(tmp_path / "data").kept(store.segments()[0]["video_id"]) is None
+    mark_indexed(manifest, store, backend, synthetic_video.parent,
+                 data_dir=tmp_path / "data", log=lambda *a: None)
+    assert len(backend.asked) == 2
+    assert MarkStore(tmp_path / "data").kept(store.segments()[0]["video_id"]) == []
 
 
 @requires_ffmpeg

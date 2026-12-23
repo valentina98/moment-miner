@@ -584,8 +584,9 @@ def mark_indexed(
                 raise RuntimeError(f"{len(stills)} of {n} stills decoded")
             # A refusal or a cut-off reply is no judgment that nothing is worth
             # keeping, so it raises and the video keeps the marks it had.
+            # The second question is asked even when the first spent the budget:
+            # its answer is not stored, so another run would buy it again.
             for prompt in (PROMPT, NOTHING_PROMPT):
-                backend.preflight()
                 try:
                     reply = ask(backend, stills, dur, footage, keep, prompt)
                 finally:
