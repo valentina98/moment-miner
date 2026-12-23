@@ -21,7 +21,8 @@ from .frames import FRAME_H, FRAME_W, extract_stills, extract_windows
 from .guard import WriteRefused
 from .hostpaths import on_host
 from .manifest import Manifest
-from .marks import COLS, MAX_GRIDS, TILE_W, MarkStore, ask, kept_numbers, sections
+from .marks import (COLS, MAX_GRIDS, NOTHING_PROMPT, PROMPT, TILE_W, MarkStore, ask,
+                    kept_numbers, sections)
 from .marks import still_times as mark_times
 from .motion import moving_fraction
 from .probe import last_frame_end, probe
@@ -535,12 +536,16 @@ def mark_indexed(
     """Mark which segments are worth captioning, one request per video: the
     model sees the whole video as numbered grids of one still a second and
     names the stills worth keeping; a segment is important when one of them
-    falls in it. A video marked before is not asked again unless `force`,
-    whatever window it is indexed with.
+    falls in it. When it finds none, a second question asks whether the whole
+    video can go, and only two answers of "none" mark it as holding nothing.
+    A video marked before is not asked again unless `force`, whatever window it
+    is indexed with.
 
     `confirm(stills)` is called once, before the first request, with the number
     of stills of each video to be asked about, and raises to ask nothing.
-    `answered(n)` is called after each request, with its number of stills.
+    The second question to a video is not in it, because nobody knows yet which
+    videos get one. `answered(n)` is called after each request, with its number
+    of stills.
     """
     by_path = _indexed_videos(manifest, store, folder, log)
     backend.preflight()
@@ -554,7 +559,7 @@ def mark_indexed(
               and (n := len(mark_times(max(r["t1"] for r in rows)))) <= MAX_GRIDS * COLS * COLS]
     if confirm and to_ask:
         confirm(to_ask)
-    counts = {"videos": 0, "reused": 0, "segments": 0, "important": 0, "errors": 0}
+    counts = {"videos": 0, "reused": 0, "segments": 0, "important": 0, "nothing": 0, "errors": 0}
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
         if marked(rows):
             log(f"[{i}/{len(by_path)}] {on_host(path)}: already marked, --force asks again")
@@ -579,16 +584,22 @@ def mark_indexed(
                 raise RuntimeError(f"{len(stills)} of {n} stills decoded")
             # A refusal or a cut-off reply is no judgment that nothing is worth
             # keeping, so it raises and the video keeps the marks it had.
-            try:
-                reply = ask(backend, stills, dur, footage, keep)
-            finally:
-                if answered:
-                    answered(n)
-            kept = sections(kept_numbers(reply, n))
+            for prompt in (PROMPT, NOTHING_PROMPT):
+                backend.preflight()
+                try:
+                    reply = ask(backend, stills, dur, footage, keep, prompt)
+                finally:
+                    if answered:
+                        answered(n)
+                kept = sections(kept_numbers(reply, n))
+                if kept:
+                    break
             marks.put(rows[0]["video_id"], dur, kept, backend.name)
             important = sum(marks.get(r) for r in rows)
-            log(f"    {important} of {len(rows)} segments important")
+            log(f"    {important} of {len(rows)} segments important" if kept else
+                "    nothing worth keeping, asked twice")
             counts["videos"] += 1
+            counts["nothing"] += not kept
             counts["segments"] += len(rows)
             counts["important"] += important
         except MissingCaptionCredentials:

@@ -11,15 +11,16 @@ from moment_miner.marks import (COLS, THINKING_ROOM, TILE_H, TILE_W, MarkStore, 
 
 
 class Replies(MockCaptionBackend):
-    """Answers every mark request with one fixed reply, and records it."""
+    """Answers the mark requests with these replies in turn, the last one for
+    every later request, and records them."""
     name = "replies"
 
-    def __init__(self, reply):
-        self.reply, self.asked = reply, []
+    def __init__(self, *replies):
+        self.replies, self.asked = replies, []
 
     def ask(self, images, text, max_tokens):
         self.asked.append((len(images), images[0].shape, text, max_tokens))
-        return self.reply
+        return self.replies[min(len(self.asked), len(self.replies)) - 1]
 
 
 def _indexed(tmp_path, synthetic_video):
@@ -58,10 +59,13 @@ def test_a_reply_is_read_as_still_numbers_and_ranges_or_refused():
     assert kept_numbers("3, 10, 3", 10) == {3, 10}
     assert kept_numbers(" 2-4,7 ", 10) == {2, 3, 4, 7}
     assert kept_numbers("9, 12", 10) == {9}  # past the last still
+    for reply in ("none", " None.\n", '"none"'):
+        assert kept_numbers(reply, 81) == set()
     # Prose, echoed counts and timestamps are no list of stills: reading the
-    # digits in them would mark the wrong seconds.
+    # digits in them would mark the wrong seconds. A still that does not exist
+    # is a mistake, not a video with nothing in it.
     for reply in ("None of the 81 stills are worth keeping.", "All 81 stills.",
-                  "Keep 21 (20.5 s)", "", "none"):
+                  "Keep 21 (20.5 s)", "", "none, 4", "82", "I cannot tell: none."):
         with pytest.raises(ValueError):
             kept_numbers(reply, 81)
 
@@ -86,7 +90,8 @@ def test_marks_decide_which_segments_caption_only_marked_buys(tmp_path, syntheti
     backend = Replies("9, 10")
     counts = mark_indexed(manifest, store, backend, synthetic_video.parent,
                           data_dir=tmp_path / "data", log=lambda *a: None)
-    assert counts == {"videos": 1, "reused": 0, "segments": 2, "important": 1, "errors": 0}
+    assert counts == {"videos": 1, "reused": 0, "segments": 2, "important": 1, "nothing": 0,
+                      "errors": 0}
     [(images, shape, text, max_tokens)] = backend.asked
     assert images == 1 and shape == (2 * TILE_H, COLS * TILE_W, 3)  # 10 tiles: two rows
     assert "10 stills" in text and max_tokens == 256 + 4 * 10 + THINKING_ROOM
@@ -192,7 +197,7 @@ def test_the_parkour_profile_asks_in_the_words_that_were_measured(tmp_path, synt
         "this video down to the sections worth keeping: moves, tricks, anything a viewer would "
         "want to see. Sections where nothing happens are not important, though a striking shot "
         "can still be worth keeping. List the numbers of the stills worth keeping. Answer with "
-        "the numbers only, comma-separated.")
+        "the numbers only, comma-separated, or \"none\".")
 
 
 @requires_ffmpeg
@@ -244,6 +249,68 @@ def test_a_reply_without_a_still_number_leaves_the_video_unmarked(tmp_path, synt
     assert any("not a list of still numbers" in line for line in lines)
     marks = MarkStore(tmp_path / "data")
     assert {marks.get(r) for r in store.segments()} == {None}
+
+
+@requires_ffmpeg
+def test_two_answers_of_none_mark_a_video_as_holding_nothing(tmp_path, synthetic_video):
+    from moment_miner.indexer import caption_indexed, mark_indexed
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    backend, lines, answered = Replies("none"), [], []
+    counts = mark_indexed(manifest, store, backend, synthetic_video.parent, footage="parkour",
+                          keep="moves", data_dir=tmp_path / "data", log=lines.append,
+                          answered=answered.append)
+    assert counts == {"videos": 1, "reused": 0, "segments": 2, "important": 0, "nothing": 1,
+                      "errors": 0}
+    assert "nothing worth keeping, asked twice" in lines[-1]
+    assert answered == [10, 10]
+    first, second = (text for _, _, text, _ in backend.asked)
+    assert "not against the rest of the video" in second
+    assert "parkour video" in second and "that show moves, something happening" in second
+    assert "not against" not in first
+
+    marks = MarkStore(tmp_path / "data")
+    assert marks.kept(store.segments()[0]["video_id"]) == []
+    assert {marks.get(r) for r in store.segments()} == {False}
+    assert mark_indexed(manifest, store, backend, synthetic_video.parent,
+                        data_dir=tmp_path / "data", log=lambda *a: None)["reused"] == 1
+    counts = caption_indexed(manifest, store, MockCaptionBackend(), synthetic_video.parent,
+                             data_dir=tmp_path / "data", only_marked=True, log=lambda *a: None)
+    assert (counts["captioned"], counts["not_important"]) == (0, 2)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("second, kept, errors", [
+    ("9, 10", [(8, 10)], 0),  # one answer that finds something is enough
+    ("I cannot tell.", None, 1),  # no answer: the video is not judged
+])
+def test_one_answer_of_none_is_not_enough(tmp_path, synthetic_video, second, kept, errors):
+    from moment_miner.indexer import mark_indexed
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    counts = mark_indexed(manifest, store, Replies("none", second), synthetic_video.parent,
+                          data_dir=tmp_path / "data", log=lambda *a: None)
+    assert (counts["nothing"], counts["errors"]) == (0, errors)
+    assert MarkStore(tmp_path / "data").kept(store.segments()[0]["video_id"]) == kept
+
+
+@requires_ffmpeg
+def test_a_budget_spent_by_the_first_question_leaves_the_video_unmarked(tmp_path, synthetic_video):
+    from moment_miner.captions import MissingCaptionCredentials
+    from moment_miner.indexer import mark_indexed
+
+    class Spent(Replies):
+        def preflight(self):
+            if self.asked:
+                raise MissingCaptionCredentials("--paid-budget-usd is reached")
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    backend = Spent("none")
+    with pytest.raises(MissingCaptionCredentials):
+        mark_indexed(manifest, store, backend, synthetic_video.parent,
+                     data_dir=tmp_path / "data", log=lambda *a: None)
+    assert len(backend.asked) == 1
+    assert MarkStore(tmp_path / "data").kept(store.segments()[0]["video_id"]) is None
 
 
 @requires_ffmpeg

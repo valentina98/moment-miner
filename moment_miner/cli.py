@@ -560,9 +560,11 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, f
 
     One request per video: the model sees the whole video as numbered grids
     of one still a second (81 to an image) and names the stills worth
-    keeping, judged against the rest of the video. About 59 image tokens a
-    second of video on Claude 4.7 and later models; older ones see each grid
-    shrunk to 1456x815. Optional: nothing reads the marks except
+    keeping, judged against the rest of the video. When it names none, a
+    second request asks whether the whole video can go; two answers of none
+    mark it as holding nothing worth keeping. About 59 image tokens a second
+    of video and request on Claude 4.7 and later models; older ones see each
+    grid shrunk to 1456x815. Optional: nothing reads the marks except
     `mm caption --only-marked`.
     """
     from .captions import get_caption_backend, model_price
