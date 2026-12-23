@@ -257,14 +257,16 @@ def _fill_captions(manifest: Manifest, cache: CaptionCache, axis_store: AxisStor
     `axis_store`; returns the rows this changed, which are not written here."""
     axis_rows, changed = [], []
     for r in rows:
-        axes = cache.get(r["id"])
+        axes = cache.get(r)
         if axes is None:
             continue
         if _take_caption(manifest, r, axes):
             changed.append(r)
         axis_rows.append({"id": r["id"], "path": path, "t0": r["t0"], "t1": r["t1"], **axes})
     if axis_store is not None:
-        axis_store.delete_path(path)
+        # Without a caption for these spans, the video's axes belong to the
+        # segments another model shows and stay.
+        axis_store.delete_path(path, keep_video=None if axis_rows else rows[0]["video_id"])
         axis_store.add(axis_rows)
     return changed
 
@@ -284,7 +286,7 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
     for path, rows in _indexed_videos(manifest, store, folder, lambda *_: None).items():
         changed = []
         if cache is not None:
-            captioned = {(r["id"], r["t1"]) for r in rows if cache.get(r["id"]) is not None}
+            captioned = {(r["id"], r["t1"]) for r in rows if cache.get(r) is not None}
             stale = bool(captioned) and captioned != held[path]
             axes_changed |= stale
             changed = _fill_captions(manifest, cache, axis_store if stale else None, path, rows)
@@ -371,9 +373,16 @@ def caption_indexed(
     # Only a pass that will buy needs credentials and a cache it can write: one
     # that finds every caption in the cache fills the index from it.
     marks = MarkStore(data_dir) if only_marked else None
-    if any((force or cache.get(r["id"]) is None)
-           and not (marks is not None and marks.get(r) is False)
-           for rows in by_path.values() for r in rows):
+    wanted = [r for rows in by_path.values() for r in rows
+              if not (marks is not None and marks.get(r) is False)]
+    ends = {path: max(r["t1"] for r in rows) for path, rows in by_path.items()}
+    replaced = [r for r in wanted if cache.holds_other_window(r, ends[r["path"]])]
+    if replaced and not force:
+        raise RuntimeError(
+            f"set {caption_set!r} holds captions of another --window for {len(replaced)} of these "
+            "segments, and the new ones would replace them. --force replaces them; "
+            "--caption-set NAME keeps the new ones apart, in a set that search does not read.")
+    if any(force or cache.get(r) is None for r in wanted):
         caption_backend.preflight()
         cache.check_writable()
     feeds_search = caption_set == DEFAULT_SET
@@ -383,7 +392,7 @@ def caption_indexed(
     unfilled_before = caption_backend.unfilled
     refused = None
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
-        cached = {} if force else {r["id"]: cache.get(r["id"]) for r in rows}
+        cached = {} if force else {r["id"]: cache.get(r) for r in rows}
         skip = {r["id"] for r in rows
                 if marks is not None and cached.get(r["id"]) is None and marks.get(r) is False}
         if only_marked:
@@ -406,6 +415,10 @@ def caption_indexed(
                         log(f"    {r['id']}: no frames decoded, skipped")
                         continue
                     axes = caption_backend.caption(stills, t1 - t0)
+                    # All at once, so that a run which stops goes on without
+                    # --force, and only now, when a request has been answered.
+                    cache.forget(replaced)
+                    replaced = []
                     cache.put(r["id"], t0, t1, axes, caption_backend.name)
                     counts["captioned"] += 1
                 else:

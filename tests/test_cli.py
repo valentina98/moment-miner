@@ -326,6 +326,37 @@ def test_going_back_to_a_model_embeds_nothing_and_takes_the_new_captions(tmp_pat
 
 
 @requires_ffmpeg
+def test_another_window_neither_shows_nor_replaces_the_captions_of_the_first(tmp_path, synthetic_video):
+    from moment_miner.store import AxisStore, SegmentStore
+
+    folder = str(synthetic_video.parent)
+    index = ("index", folder, "--backend", "mock", "--no-asr", "--no-estimate")
+    caption = ("caption", folder, "--model", "mock", "--backend", "mock")
+    data_dir = _indexed(tmp_path, synthetic_video)
+
+    def texts():
+        return {s["id"]: s["text"] for s in SegmentStore(data_dir, "mock").segments()}
+
+    assert "'captioned': 2" in _mm(data_dir, *caption).output
+    first = texts()
+    assert _mm(data_dir, *index, "--window", "4", "--stride", "2").exit_code == 0
+    assert set(texts()) & set(first) and set(texts().values()) == {""}
+    # What `mm probe` reads: another model may still show these segments.
+    assert {a["id"] for a in AxisStore(data_dir).all()} == set(first)
+
+    refused = _mm(data_dir, *caption)
+    assert refused.exit_code == 1
+    assert "Error: set 'default' holds captions of another --window" in refused.output
+    trial = _mm(data_dir, *caption, "--caption-set", "short")
+    assert f"'captioned': {len(texts())}, 'reused': 0" in trial.output
+    assert "no segment is captioned in every set" in _mm(
+        data_dir, "caption-compare", "default", "short", "-o", str(tmp_path / "page")).output
+
+    assert _mm(data_dir, *index).exit_code == 0
+    assert texts() == first
+
+
+@requires_ffmpeg
 def test_an_index_run_makes_no_caption_file(tmp_path, synthetic_video):
     assert not (_indexed(tmp_path, synthetic_video) / "captions.db").exists()
 
