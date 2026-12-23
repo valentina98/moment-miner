@@ -216,7 +216,7 @@ class _PaidRun:
             cost = f"about ${usd:.2f}" if usd >= 0.01 else "under $0.01"
             if self.takes:
                 takes = f", {self.takes}"
-            elif rate["timed_stills"]:
+            elif rate.get("timed_stills"):
                 minutes = sum(stills) * rate["seconds"] / rate["timed_stills"] / 60
                 takes = f" and {max(minutes, 1):.0f} min"
             else:
@@ -235,7 +235,7 @@ class _PaidRun:
     def record(self, backend):
         from .calibrate import add_paid
 
-        if backend.input_tokens or backend.output_tokens:
+        if self.sent and (backend.input_tokens or backend.output_tokens):
             stills = sum(self.sent)
             try:
                 add_paid(self.data_dir, self.name, requests=len(self.sent), stills=stills,
@@ -396,10 +396,13 @@ def _frame_size(ctx, param, value):
               help="Buy the captions in Anthropic's message batches: half the "
                    "price, mostly within an hour, 24 at the latest. A run that "
                    "is stopped finds its batches when it is started again.")
+@click.option("--drop-batch", metavar="ID",
+              help="With --batch: give up a batch that can no longer be read at "
+                   "Anthropic, and buy its captions again.")
 @_yes_option
 @click.pass_obj
 def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
-            caption_set, caption_prompt, stills_per_second, force, only_marked, batch, yes):
+            caption_set, caption_prompt, stills_per_second, force, only_marked, batch, drop_batch, yes):
     """Caption the already-indexed segments under FOLDER, or of one video.
 
     FOLDER may name a single video, so that --force buys new captions for
@@ -417,6 +420,8 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
 
     if batch and model == "mock":
         raise click.UsageError("--batch needs a Claude model")
+    if drop_batch and not batch:
+        raise click.UsageError("--drop-batch needs --batch")
     try:
         caption_backend = get_caption_backend(
             model, allow_paid=allow_paid, prompt=caption_prompt,
@@ -435,7 +440,8 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             axis_store=AxisStore(data_dir),
             data_dir=data_dir, caption_set=caption_set,
             stills_per_second=stills_per_second,
-            force=force, only_marked=only_marked, batch=batch, log=click.echo,
+            force=force, only_marked=only_marked, batch=batch, drop_batch=drop_batch,
+            log=click.echo,
             confirm=paid and (lambda stills: paid.confirm(
                 f"{len(stills)} captions by {model} from {sum(stills)} stills", stills)),
             sending=paid and paid.sent.append,

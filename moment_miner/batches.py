@@ -6,13 +6,14 @@ What is on its way is kept in captions.db, so a run that stops, however it
 stops, finds its batches again and nothing is bought twice.
 """
 
+import sqlite3
 import time
 from collections import Counter
 from itertools import groupby
 
-from .captions import (BatchNotFound, CaptionCache, ClaudeCaptionBackend,
-                       MissingCaptionCredentials, caption_values, fills_axes, still_times,
-                       MAX_STILL_SIDE)
+from .captions import (CANCELED, CAPTIONS_DB, CONSOLE_BATCHES, MAX_STILL_SIDE, BatchNotFound,
+                       CaptionCache, ClaudeCaptionBackend, MissingCaptionCredentials,
+                       caption_values, fills_axes, reply_text, still_times)
 from .frames import extract_stills
 from .hostpaths import on_host
 
@@ -43,50 +44,67 @@ class Batches:
     def __init__(self, cache: CaptionCache):
         self.cache = cache
         self.conn = cache.conn
-        self.conn.executescript(_SCHEMA)
+        # What `buy` did, for its caller also when it raised.
+        self.bought: set[str] = set()
+        self.no_frames: set[str] = set()
+        self.errors = 0
 
     def on_the_way(self) -> dict[str, float]:
         """The segments whose captions are bought but not here yet: `t1` by id."""
         return {r["id"]: r["t1"] for r in self._rows()}
 
+    def drop(self, batch: str) -> bool:
+        """Forget a batch, so that its captions are bought again."""
+        known = bool(self._rows(batch))
+        if known:
+            self._forget(batch)
+        return known
+
     def _rows(self, batch: str | None = None) -> list:
+        # Made by the first purchase: a pass that buys nothing may have a
+        # captions.db it cannot write.
+        if not self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'batched'").fetchone():
+            return []
         query, args = "SELECT * FROM batched WHERE caption_set = ?", [self.cache.caption_set]
         if batch:
             query, args = query + " AND batch = ?", args + [batch]
         return self.conn.execute(query + " ORDER BY rowid", args).fetchall()
 
-    def buy(self, backend: ClaudeCaptionBackend, segments: list[dict], known: dict[str, dict],
-            stills_per_second: float, force: bool = False, log=print, sending=None
-            ) -> tuple[set[str], int]:
+    def buy(self, backend: ClaudeCaptionBackend, segments: list[dict], stills_per_second: float,
+            log=print, sending=None) -> None:
         """Fetch what is on its way, buy captions for `segments`, and wait for
-        them. Returns the ids of the segments captioned and how many failed.
+        them all.
 
-        A caption that failed or misses an axis is asked for once more, when
-        its segment is in `known`, by id. No more is sent at a time than the
-        rest of the budget pays for if every reply were as long as it may be,
-        so a run cannot pass its budget."""
+        Of `segments`, a caption that failed or misses an axis is asked for once
+        more. No more is sent at a time than the rest of the budget pays for if
+        every reply were as long as it may be, so a run cannot pass its budget."""
         self.backend, self.log, self.sending = backend, log, sending
-        self.known, self.force, self.rate = known, force, stills_per_second
-        self.bought: set[str] = set()
+        self.rate = stills_per_second
+        self.once_more = {r["id"]: r for r in segments}
         self.again: list[dict] = []
-        self.errors = 0
-        self.last = False
+        self.lost: dict[str, str] = {}
         waiting = len(self._rows())
         if waiting:
             log(f"{waiting} captions sent by an earlier run are on the way")
         try:
+            self.conn.executescript(_SCHEMA)
             self._send(segments)
             self._wait()
-            self.last = True
-            again, self.again = self.again, []
-            self._send(again)
+            self.once_more = {}
+            self._send(self.again)
             self._wait()
+        except sqlite3.Error as e:
+            raise RuntimeError(f"cannot write {CAPTIONS_DB}: {e}") from e
         finally:
-            rows = self._rows()
-            if rows:
-                log(f"{len(rows)} captions are on the way in {len({r['batch'] for r in rows})} "
-                    "batch(es) and will be paid for: the same command fetches them")
-        return self.bought, self.errors
+            batches = [r["batch"] for r in self._rows() if r["batch"] not in self.lost]
+            if batches:
+                log(f"{len(batches)} captions are on the way in {len(set(batches))} batch(es) and "
+                    "will be paid for: --batch without --force fetches them")
+        if self.lost:
+            raise RuntimeError("; ".join(f"{b} cannot be read: {why}" for b, why in self.lost.items())
+                               + ". Use the API key it was sent with, or give it up with "
+                               "--drop-batch ID, which buys its captions again.")
 
     def _send(self, segments: list[dict]) -> None:
         chunk, size, most = [], 0, 0.0
@@ -104,12 +122,14 @@ class Batches:
                 try:
                     stills = extract_stills(
                         path, still_times(r["t0"], r["t1"], self.rate), MAX_STILL_SIDE)
-                    if len(stills) == 0:
-                        raise RuntimeError(f"{r['id']}: no frames decoded")
                 except Exception as e:
                     self.errors += 1
                     self.log(f"{on_host(path)}: ERROR: {e}")
                     break
+                if len(stills) == 0:
+                    self.no_frames.add(r["id"])
+                    self.log(f"{on_host(path)}: {r['id']}: no frames decoded, skipped")
+                    continue
                 request, usd = self.backend.batch_request(stills, r["t1"] - r["t0"])
                 length = sum(len(part["source"]["data"])
                              for part in request["params"]["messages"][0]["content"]
@@ -117,7 +137,7 @@ class Batches:
                 if size + length > MAX_BATCH_BYTES or most + usd > self._left():
                     flush()
                 while usd > self._left():
-                    if not self._rows():
+                    if not self._waiting():
                         raise MissingCaptionCredentials(
                             f"--paid-budget-usd is used up: this run spent "
                             f"${self.backend.spent_usd:.4f}, and the rest might not pay for one "
@@ -134,49 +154,56 @@ class Batches:
     def _send_batch(self, chunk: list[tuple]) -> None:
         batch = self.backend.send_batch(
             [{"custom_id": str(i), **request} for i, (_, _, request, _) in enumerate(chunk)])
-        with self.conn:
-            self.conn.executemany(
-                "INSERT INTO batched VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [(batch, str(i), self.cache.caption_set, r["id"], r["t0"], r["t1"], stills,
-                  self.backend.name, ",".join(self.backend.axes), usd)
-                 for i, (r, stills, _, usd) in enumerate(chunk)])
         self.log(f"sent {len(chunk)} captions as {batch}")
+        try:
+            with self.conn:
+                self.conn.executemany(
+                    "INSERT INTO batched VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [(batch, str(i), self.cache.caption_set, r["id"], r["t0"], r["t1"], stills,
+                      self.backend.name, ",".join(self.backend.axes), usd)
+                     for i, (r, stills, _, usd) in enumerate(chunk)])
+        except sqlite3.Error as e:
+            raise RuntimeError(
+                f"{batch} is sent, but {CAPTIONS_DB} cannot take it in ({e}): cancel it at "
+                f"{CONSOLE_BATCHES}, or its captions are paid for twice.") from e
+
+    def _waiting(self) -> list[str]:
+        return [b for b in dict.fromkeys(r["batch"] for r in self._rows()) if b not in self.lost]
 
     def _wait(self) -> None:
-        while self._rows():
+        while self._waiting():
             self._fetch_next()
 
     def _fetch_next(self) -> None:
         """Wait until one batch has ended, and store its captions."""
         while True:
-            for batch in dict.fromkeys(r["batch"] for r in self._rows()):
+            for batch in self._waiting():
                 try:
-                    if self.backend.batch_ended(batch):
-                        self._fetch(batch)
-                        return
+                    ended = self.backend.batch_ended(batch)
                 except BatchNotFound as e:
-                    if not self.force:
-                        raise RuntimeError(
-                            f"{batch} cannot be read ({e}). Use the API key it was sent with. If "
-                            "it is gone, --force gives it up and buys captions again.") from e
-                    self._forget(batch)
-                    self.log(f"{batch} cannot be read ({e}): given up")
+                    # The others are fetched first; `buy` ends with an error.
+                    self.lost[batch] = str(e)
+                    return
+                if ended:
+                    self._fetch(batch)
                     return
             time.sleep(POLL_S)
 
     def _fetch(self, batch: str) -> None:
         rows = {r["request"]: r for r in self._rows(batch)}
+        model = next(iter(rows.values()))["model"]
         failed = Counter()
         stored = 0
-        for request, text, why in self.backend.batch_replies(
-                batch, next(iter(rows.values()))["model"]):
+        for request, message, why in self.backend.batch_replies(batch, model):
             r = rows[request]
             axes = tuple(r["axes"].split(","))
-            if text is not None and self.sending:
+            # What another model used says nothing about this one.
+            if message and self.sending and model == self.backend.name:
                 self.sending(r["stills"])
+            text = None if why else reply_text(message)
             filled = text is not None and fills_axes(text, axes)
-            if not filled and not self.last and r["id"] in self.known:
-                self.again.append(self.known[r["id"]])
+            if not filled and why != CANCELED and r["id"] in self.once_more:
+                self.again.append(self.once_more[r["id"]])
             elif text is None:
                 failed[why] += 1
             else:

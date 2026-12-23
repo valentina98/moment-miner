@@ -3,6 +3,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+from .batches import Batches
 from .captions import (
     CaptionBackend,
     search_fields,
@@ -349,6 +350,7 @@ def caption_indexed(
     force: bool = False,
     only_marked: bool = False,
     batch: bool = False,
+    drop_batch: str | None = None,
     log=print,
     confirm=None,
     sending=None,
@@ -374,6 +376,7 @@ def caption_indexed(
 
     With `batch` the captions are bought in message batches (batches.py), which
     needs a Claude backend, and are written into the index once all have come.
+    `drop_batch` is the id of one to give up first.
 
     `confirm(stills)` is called once, before the first request, with the number
     of stills of each caption to be bought, and raises to buy nothing.
@@ -393,36 +396,38 @@ def caption_indexed(
             "segments, and the new ones would replace them. --force replaces them; "
             "--caption-set NAME keeps the new ones apart, in a set that search does not read.")
     to_buy = [r for r in wanted if force or cache.get(r) is None]
-    bought, refused, failed = set(), None, 0
-    if to_buy:
-        from .batches import Batches
-
-        caption_backend.preflight()
-        cache.check_writable()
-        batches = Batches(cache)
-        sent = batches.on_the_way()
-        if sent and not batch:
-            raise RuntimeError(
-                f"{len(sent)} captions of set {caption_set!r} are on the way and will be paid "
-                "for: --batch fetches them.")
-        if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in to_buy):
+    refused = None
+    batches = Batches(cache)
+    if drop_batch and not batches.drop(drop_batch):
+        raise RuntimeError(f"no batch {drop_batch} is on the way for set {caption_set!r}")
+    sent = batches.on_the_way()
+    if sent:
+        on_the_way = (f"{len(sent)} captions of set {caption_set!r} are on the way and will be "
+                      "paid for: --batch without --force fetches them.")
+        if to_buy and (force or not batch):
+            raise RuntimeError(on_the_way)
+        if not batch:
+            log(on_the_way)
+        if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in wanted):
             raise RuntimeError(
                 f"captions of set {caption_set!r} for segments of another length are on the way "
                 "and would replace the new ones. Index the folder with that --window again and "
                 "fetch them with --batch first.")
         to_buy = [r for r in to_buy if r["id"] not in sent]
+    if to_buy or (batch and sent):
+        caption_backend.preflight()
+        cache.check_writable()
         if confirm and to_buy:
             confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
         if batch:
             try:
-                bought, failed = batches.buy(
-                    caption_backend, to_buy, {r["id"]: r for r in wanted}, stills_per_second,
-                    force=force, log=log, sending=sending)
-            except MissingCaptionCredentials as e:
+                batches.buy(caption_backend, to_buy, stills_per_second, log=log, sending=sending)
+            except RuntimeError as e:
+                # Raised at the end: what has been fetched goes into the index first.
                 refused = e
             force = False
     feeds_search = caption_set == DEFAULT_SET
-    counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": failed}
+    counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": batches.errors}
     if only_marked:
         counts["not_important"] = 0
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
@@ -444,10 +449,10 @@ def caption_indexed(
                     continue
                 t0, t1 = r["t0"], r["t1"]
                 axes = cached.get(r["id"])
-                if r["id"] in bought:
+                if r["id"] in batches.bought:
                     counts["captioned"] += 1
                 elif axes is None and batch:
-                    missing = True
+                    missing |= r["id"] not in batches.no_frames
                 elif axes is None:
                     stills = extract_stills(
                         path, still_times(t0, t1, stills_per_second), MAX_STILL_SIDE)

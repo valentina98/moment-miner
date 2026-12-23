@@ -85,6 +85,8 @@ UPLOAD_TIMEOUT_S = 900.0
 # seconds in between.
 SEND_TRIES = 10
 SEND_AGAIN_S = 60.0
+CONSOLE_BATCHES = "https://platform.claude.com/workspaces/default/messages/batches"
+CANCELED = "canceled"  # The API's word for a request of a batch someone stopped.
 # What an API error says when no request can succeed until someone pays or a
 # limit resets; a 402 always means that. A spend limit set in the Console and
 # used-up credits have no documented error code, so their wording is all that
@@ -307,7 +309,7 @@ class CaptionBackend(ABC):
     name: str
     # Replies that still missed an axis after a retry, over the backend's life.
     unfilled: int = 0
-    # What the replies cost, over the backend's life, and the tokens they counted.
+    # What the replies cost, over the backend's life, and the tokens this model used.
     spent_usd: float = 0.0
     input_tokens: int = 0
     output_tokens: int = 0
@@ -367,7 +369,7 @@ def _message(images, text: str) -> list[dict]:
             {"type": "text", "text": text}]
 
 
-def _reply_text(response) -> str:
+def reply_text(response) -> str:
     return " ".join(b.text.strip() for b in response.content if b.type == "text").strip()
 
 
@@ -485,8 +487,9 @@ class ClaudeCaptionBackend(CaptionBackend):
 
     def _count(self, usage, model: str, share: float = 1.0) -> None:
         self._spend(usage.input_tokens, usage.output_tokens, model, share)
-        self.input_tokens += usage.input_tokens
-        self.output_tokens += usage.output_tokens
+        if model == self.model:
+            self.input_tokens += usage.input_tokens
+            self.output_tokens += usage.output_tokens
 
     def _spend(self, input_tokens: int, output_tokens: int, model: str,
                share: float = 1.0) -> None:
@@ -548,9 +551,8 @@ class ClaudeCaptionBackend(CaptionBackend):
                 raise RuntimeError(
                     f"no answer after sending a batch of {len(requests)} captions "
                     f"({str(e) or 'interrupted'}). It may have been made all the same: look at "
-                    "https://platform.claude.com/workspaces/default/messages/batches and cancel "
-                    "it there before running the command again, or its captions are paid for "
-                    "twice.") from e
+                    f"{CONSOLE_BATCHES} and cancel it there before running the command again, or "
+                    "its captions are paid for twice.") from e
 
     def batch_ended(self, batch_id: str) -> bool:
         import anthropic
@@ -568,8 +570,8 @@ class ClaudeCaptionBackend(CaptionBackend):
         return batch.processing_status == "ended"
 
     def batch_replies(self, batch_id: str, model: str):
-        """(custom_id, reply, why there is none) for each request of an ended
-        batch, which `model` answered."""
+        """(custom_id, message, why it is no caption) for each request of an
+        ended batch, which `model` answered; no message, no cost."""
         try:
             lines = list(self.client.messages.batches.results(batch_id))
         except Exception as e:
@@ -581,10 +583,9 @@ class ClaudeCaptionBackend(CaptionBackend):
                 yield line.custom_id, None, why
                 continue
             self._count(result.message.usage, model, BATCH_SHARE)
-            if result.message.stop_reason == "max_tokens":
-                yield line.custom_id, None, "the reply was cut off at the token limit"
-            else:
-                yield line.custom_id, _reply_text(result.message), None
+            yield line.custom_id, result.message, (
+                "the reply was cut off at the token limit"
+                if result.message.stop_reason == "max_tokens" else None)
 
     def delete_batch(self, batch_id: str) -> None:
         """Anthropic keeps a batch, its stills included, for 29 days otherwise."""
@@ -598,7 +599,7 @@ class ClaudeCaptionBackend(CaptionBackend):
         response = self._create([{"role": "user", "content": content}], limit)
         if getattr(response, "stop_reason", None) == "max_tokens":
             raise RuntimeError(f"the reply was cut off at {limit} tokens")
-        return _reply_text(response)
+        return reply_text(response)
 
 
 def get_caption_backend(name: str, **kwargs) -> CaptionBackend:
