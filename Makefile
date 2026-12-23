@@ -19,7 +19,7 @@ SUB      ?= .
 # a folder or one video, for `caption`, `mark` and `shorten`).
 # It reaches mm as make gets it: `make index "SUB=my clips"` or `SUB=my\ clips`
 # both work, while a backslash inside quotes (`"SUB=my\ clips"`) reaches mm.
-# LABELS is the labels file `annotate` writes and `eval` scores, a host path under
+# LABELS is the labels file `annotate` writes, `eval` scores and `shorten` reads, a host path under
 # DATA or VIDEOS [default: DATA/labels.csv].
 LABELS   ?=
 # One prompt per line. Relative to the repo, not to VIDEOS, which often points
@@ -118,7 +118,7 @@ mark: image
 
 # Projects of the parts worth keeping, and the list of videos that could go.
 shorten: image
-	$(RUN_NO_KEYS) $(IMAGE) shorten "/videos/$(SUB)" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) $(IMAGE) shorten "/videos/$(SUB)" $(OUT_OPT) $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
 
 search: image
 	$(RUN_NO_KEYS) $(IMAGE) search "$(Q)" -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)

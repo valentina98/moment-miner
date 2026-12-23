@@ -820,10 +820,14 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
 @click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
               help="Folder for the projects and the list [default: DATA_DIR/cuts/shorten_<time>/].")
 @click.option("--protect", multiple=True, metavar="PATTERN",
-              help="Never list a video whose path matches, .gitignore syntax: a folder "
-                   "name such as 'family/' or a whole path. Repeatable.")
-@click.pass_obj
-def shorten(data_dir, folder, output, protect):
+              help="Never list a video that matches PATTERN, written as in .gitignore: a folder "
+                   "name such as `family/`, a path in FOLDER or a whole path. Repeatable; a "
+                   "profile's patterns count too.")
+@click.option("--labels", default=None, type=UserPath(dir_okay=False),
+              help="Labels CSV whose videos are never listed as useless "
+                   "[default: DATA_DIR/labels.csv].")
+@click.pass_context
+def shorten(ctx, folder, output, protect, labels):
     """Turn what `mm mark` found worth keeping into shorter videos.
 
     Writes one LosslessCut project per video under FOLDER, or for one video,
@@ -832,22 +836,35 @@ def shorten(data_dir, folder, output, protect):
     keeping, and originals whose shorter version is there and whole, go on a
     list, so that you can free the space. Spends nothing and deletes nothing.
     """
+    from .evaluate import load_labels
     from .marks import MarkStore
     from .shorten import shorten as run_shorten
 
+    data_dir = ctx.obj
+    # One pattern typed must not switch off those a profile protects with.
+    protect = dict.fromkeys([*protect, *((ctx.default_map or {}).get("protect") or ())])
+    if labels and not Path(labels).is_file():
+        raise click.ClickException(f"no labels file at {on_host(labels)}")
+    labels = Path(labels or data_dir / "labels.csv")
     if output:
         guard.output(output)
         guard.output_folder(output)
     try:
+        labelled = ({Path(row["video"]).name for row in load_labels(str(labels), timed=False)}
+                    if labels.is_file() else set())
+        click.echo(f"labels: {on_host(labels)}, {len(labelled)} video(s)" if labels.is_file()
+                   else f"labels: none at {on_host(labels)}")
         manifest = Manifest(data_dir / "manifest.db")
         guard.check_database(manifest.conn)
         result = run_shorten(manifest, MarkStore(data_dir), folder,
                              output or _cut_dir(data_dir, "shorten"),
-                             labels=data_dir / "labels.csv", protect=protect, log=click.echo)
+                             labelled=labelled, protect=protect, log=click.echo)
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as e:
         raise click.ClickException(str(e)) from e
     if result["shortened"]:
         click.echo("next: check the projects in LosslessCut, then `mm cut --join` them")
+    if result["protected"]:
+        click.echo(f"protected: {result['protected']}")
     if result["list"]:
         click.echo(f"could go: {on_host(result['list'])}")
     click.echo(f"done: {result['shortened']} shortened, {result['waiting']} with a project from "

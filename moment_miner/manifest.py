@@ -56,9 +56,9 @@ CREATE TABLE IF NOT EXISTS exports (
 CREATE TABLE IF NOT EXISTS shorter_versions (
     project TEXT PRIMARY KEY,
     video_id TEXT NOT NULL,
+    found TEXT NOT NULL,
     file TEXT,
-    length REAL,
-    parts INTEGER,
+    parts TEXT,
     checked TEXT
 );
 """
@@ -90,6 +90,14 @@ def fingerprint(path: str, chunk: int = 1 << 20) -> str:
     return h.hexdigest()[:16]
 
 
+def _text(spans: list[tuple[float, float]]) -> str:
+    return ", ".join(f"{a:.3f}-{b:.3f}" for a, b in spans)
+
+
+def _spans(text: str) -> list[tuple[float, float]]:
+    return [tuple(float(t) for t in s.split("-")) for s in text.split(", ") if s]
+
+
 class Manifest:
     def __init__(self, db_path: str | Path):
         writable(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -103,30 +111,46 @@ class Manifest:
             self.conn.execute("INSERT OR IGNORE INTO exports (path) VALUES (?)",
                               (on_host(Path(path).resolve()),))
 
-    def add_shorter(self, project: str | Path, video_id: str) -> None:
-        """A project `mm shorten` wrote for a video. Only a video joined from
-        one of these is a shorter version of it: a joined search result holds
-        what was searched for, not all that is worth keeping."""
+    def add_shorter(self, project: str | Path, video_id: str,
+                    found: list[tuple[float, float]]) -> None:
+        """A project `mm shorten` wrote for a video, with the parts found worth
+        keeping. Only a video joined from one of these is a shorter version of
+        it: a joined search result holds what was searched for, not all that is
+        worth keeping."""
         with self.conn:
             self.conn.execute(
-                "INSERT OR REPLACE INTO shorter_versions (project, video_id) VALUES (?, ?)",
-                (on_host(Path(project).resolve()), video_id))
+                "INSERT OR REPLACE INTO shorter_versions (project, video_id, found)"
+                " VALUES (?, ?, ?)", (on_host(Path(project).resolve()), video_id, _text(found)))
 
     def add_joined(self, project: str | Path, video: str, file: str | Path,
                    parts: list[tuple[float, float]]) -> None:
         """Note the video joined from a project, if `mm shorten` wrote that
         project for the same video."""
+        # By host path: a container can see one folder under two mounts.
+        ids = {r["id"] for r in self.conn.execute("SELECT id, path FROM videos")
+               if on_host(r["path"]) == on_host(video)}
         with self.conn:
-            self.conn.execute(
-                "UPDATE shorter_versions SET file = ?, length = ?, parts = ?, checked = NULL"
-                " WHERE project = ? AND video_id = (SELECT id FROM videos WHERE path = ?)",
-                (on_host(Path(file).resolve()), sum(b - a for a, b in parts), len(parts),
-                 on_host(Path(project).resolve()), video))
+            for video_id in ids:
+                self.conn.execute(
+                    "UPDATE shorter_versions SET file = ?, parts = ?, checked = NULL"
+                    " WHERE project = ? AND video_id = ?",
+                    (on_host(Path(file).resolve()), _text(parts),
+                     on_host(Path(project).resolve()), video_id))
 
-    def shorter_versions(self, video_id: str) -> list[sqlite3.Row]:
-        return self.conn.execute(
-            "SELECT * FROM shorter_versions WHERE video_id = ? ORDER BY project",
-            (video_id,)).fetchall()
+    def shorter_versions(self, video_id: str) -> list[dict]:
+        """`project`, `file` and `checked`, with `found` and `parts` as spans."""
+        rows = self.conn.execute(
+            "SELECT * FROM shorter_versions WHERE video_id = ? ORDER BY project", (video_id,))
+        return [{**r, "found": _spans(r["found"]), "parts": _spans(r["parts"] or "")}
+                for r in map(dict, rows)]
+
+    def projects_of_others(self, video_id: str) -> list[str]:
+        """The projects `mm shorten` wrote for any other video."""
+        return [r["project"] for r in self.conn.execute(
+            "SELECT project FROM shorter_versions WHERE video_id != ?", (video_id,))]
+
+    def exported(self) -> list[str]:
+        return [r["path"] for r in self.conn.execute("SELECT path FROM exports")]
 
     def shorter_checked(self, project: str, state: str) -> None:
         """The joined video of `project` was found whole in this state of its file."""
@@ -144,7 +168,7 @@ class Manifest:
         is gone; the caller decides whether to `forget` them.
         """
         counts = {"new": 0, "changed": 0, "unchanged": 0}
-        exported = {r[0] for r in self.conn.execute("SELECT path FROM exports")}
+        exported = set(self.exported())
         root = Path(folder).resolve()
         spec = pathspec.GitIgnoreSpec.from_lines(skip)
         seen, skipped = set(), set()

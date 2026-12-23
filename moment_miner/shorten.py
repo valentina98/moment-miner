@@ -2,9 +2,11 @@
 LosslessCut project of the parts worth keeping for each video, and a list of
 the videos that could go. It asks no model and deletes nothing. Whatever it
 cannot be sure about keeps a video off the list."""
+import math
 import os
+import re
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -12,7 +14,6 @@ import numpy as np
 import pathspec
 
 from . import ffbin
-from .evaluate import load_labels
 from .export import add_project, merge_spans, read_project
 from .ffbin import ffmpeg_exe
 from .frames import extract_stills
@@ -44,6 +45,12 @@ def length(parts: Iterable[tuple[float, float]]) -> float:
     return sum(b - a for a, b in parts)
 
 
+def lacks(parts: list[tuple[float, float]], wanted: Iterable[tuple[float, float]]) -> bool:
+    """Whether some of the `wanted` seconds are in none of the `parts`."""
+    return any(not any(a >= start - FRAME_S and b <= end + FRAME_S for start, end in parts)
+               for a, b in merge_spans(wanted))
+
+
 def fault_of(file: str, expected: float, n_parts: int) -> str | None:
     """What is wrong with a joined video that may replace its original, None
     when it is whole: as long as its parts together, and every frame decodes."""
@@ -54,15 +61,19 @@ def fault_of(file: str, expected: float, n_parts: int) -> str | None:
     except Exception as e:
         return f"cannot be opened ({e})"
     allowed = n_parts * max(FRAME_S, 1 / info["fps"] if info["fps"] else 0)
-    if abs((info["video_duration"] or info["duration"]) - expected) > allowed:
-        return (f"is {info['video_duration'] or info['duration']:.1f} s long, "
-                f"and its parts are {expected:.1f} s")
+    long = info["video_duration"] or info["duration"]
+    if abs(long - expected) > allowed:
+        return f"is {long:.1f} s long, and its parts are {expected:.1f} s"
     with tempfile.TemporaryDirectory() as d:
         # ffmpeg reports how far it is into a file, which also shows a hang.
         progress = Path(d) / "progress"
-        result = ffbin.run_while_growing(
-            [ffmpeg_exe(), "-v", "error", "-xerror", "-i", file, "-map", "0:v:0", "-map", "0:a?",
-             "-progress", str(progress), "-f", "null", "-"], progress, text=True)
+        try:
+            result = ffbin.run_while_growing(
+                [ffmpeg_exe(), "-v", "error", "-xerror", "-i", file, "-map", "0:v:0",
+                 "-map", "0:a?", "-progress", str(progress), "-f", "null", "-"],
+                progress, text=True)
+        except ffbin.FFmpegTimeout as e:
+            return f"does not play to its end ({e})"
         reached = [int(line.partition("=")[2]) / 1e6 for line in progress.read_text().splitlines()
                    if line.startswith("out_time_us=") and line[12:].isdigit()]
     if result.returncode != 0:
@@ -72,24 +83,57 @@ def fault_of(file: str, expected: float, n_parts: int) -> str | None:
     return None
 
 
-def cut_by_hand(path: str, labelled: set[str]) -> bool:
-    """Whether the user worked on a video: a label names it, or a LosslessCut
-    project or a cut of it lies beside it."""
+def _named_after(video: Path, name: str) -> bool:
+    """Whether a file has a cut's or a project's name for this video, with the
+    rank `mm cut` can put in front."""
+    return re.sub(r"^\d+_", "", name).startswith(video.stem + "-")
+
+
+def _projects_beside(video: Path) -> Iterator[tuple[Path, list | None]]:
+    """The LosslessCut projects of a video in its own folder, where LosslessCut
+    saves the user's changes, with their spans; None for one that cannot be read."""
+    for f in sorted(video.parent.glob("*.[lL][lL][cC]")):
+        try:
+            of, segments = read_project(f)
+        except Exception:
+            if _named_after(video, f.name):
+                yield f, None
+            continue
+        if Path(of).name == video.name:
+            yield f, [(start, math.inf if end is None else end) for start, end, _ in segments]
+
+
+def cut_by_hand(path: str, labelled: set[str], exported: Iterable[str]) -> bool:
+    """Whether the user worked on a video: a label names it, there is a cut of
+    it, or a LosslessCut project of it lies beside it."""
     video = Path(path)
-    if video.name in labelled:
-        return True
-    for f in video.parent.iterdir():
-        kind = f.suffix.lower()
-        if f.name.startswith(video.stem + "-") and kind in VIDEO_EXTS | {".llc"}:
-            return True
-        if kind == ".llc":
-            try:
-                if Path(read_project(f)[0]).name == video.name:
-                    return True
-            except Exception:
-                # Unreadable, and not named after this video.
-                continue
-    return False
+    cuts = [*(Path(e).name for e in exported),
+            *(f.name for f in video.parent.iterdir() if f.suffix.lower() in VIDEO_EXTS)]
+    return (video.name in labelled or any(_named_after(video, name) for name in cuts)
+            or any(True for _ in _projects_beside(video)))
+
+
+class Protected:
+    """The videos under `folder` that .gitignore-style patterns name, by their
+    path in it or by their whole path on the host."""
+
+    def __init__(self, patterns: Iterable[str], folder: str | Path):
+        folder = Path(folder).resolve()
+        self._folder = folder.parent if folder.is_file() else folder
+        # "./family/" and "~/family/" are no .gitignore syntax and match nothing.
+        patterns = [os.path.expanduser(p).removeprefix("./") for p in patterns]
+        self._all = pathspec.GitIgnoreSpec.from_lines(patterns)
+        self._each = {p: pathspec.GitIgnoreSpec.from_lines([p]) for p in patterns}
+        self.count = dict.fromkeys(patterns, 0)
+
+    def __contains__(self, path: str) -> bool:
+        names = (on_host(path).lstrip("/"), os.path.relpath(path, self._folder))
+        for pattern, spec in self._each.items():
+            self.count[pattern] += any(map(spec.match_file, names))
+        return any(map(self._all.match_file, names))
+
+    def __str__(self) -> str:
+        return ", ".join(f"{p} ({n} video(s))" for p, n in self.count.items())
 
 
 def _why_not_judged(video, marks: MarkStore) -> str | None:
@@ -109,95 +153,123 @@ def _why_not_judged(video, marks: MarkStore) -> str | None:
     return None
 
 
-def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: str | Path,
-            labels: str | Path | None = None, protect: Iterable[str] = (), log=print) -> dict:
-    """Write `<video>-short.llc` for each indexed video under `folder` that has
-    parts worth keeping, and `free-space_<time>.txt` with the videos that could
-    go. `labels` is the user's labels file; `protect` holds .gitignore-style
-    patterns, matched against a video's whole path on the host, so that a
-    protected folder also counts when `folder` is inside it.
-
-    Returns the counts, `taken` for project names that exist already, and
-    `list`, the list's path or None."""
-    paths = manifest.paths(folder)
-    if not paths:
-        raise RuntimeError(f"no indexed video at {on_host(folder)}: `mm index` its folder first")
-    labelled = ({Path(row["video"]).name for row in load_labels(str(labels), timed=False)}
-                if labels and Path(labels).is_file() else set())
-    protected = pathspec.GitIgnoreSpec.from_lines(protect)
-    result = {"shortened": 0, "waiting": 0, "whole": 0, "not_judged": 0, "listed": 0,
-              "taken": [], "list": None}
-    nothing, replaced, written = [], [], []
-    for path in paths:
-        video, host = manifest.video(path), on_host(path)
-        listable = not protected.match_file(host.lstrip("/"))
-        if why := _why_not_judged(video, marks):
-            log(f"not judged: {host}: {why}")
-            result["not_judged"] += 1
-            continue
-        earlier, waiting = manifest.shorter_versions(video["id"]), None
-        for row in earlier:
-            if row["file"] and (fault := _fault(manifest, row, log)):
-                log(f"not listed: {host}: its shorter version {row['file']} {fault}")
-            elif row["file"]:
-                if listable:
-                    replaced.append((video, row))
-                else:
-                    result["whole"] += 1
-                break
-            if os.path.isfile(in_container(row["project"])):
-                waiting = row["project"]
-        else:
-            parts = parts_to_keep(marks.kept(video["id"]), video["duration"])
-            if not parts:
-                # One that had parts worth keeping before may still have them:
-                # two answers about one video can differ.
-                if not listable or earlier or cut_by_hand(path, labelled):
-                    log(f"not listed: {host}: nothing worth keeping found, but it is "
-                        + ("labelled, cut or shortened before" if listable else "protected"))
-                    result["whole"] += 1
-                else:
-                    nothing.append(video)
-            elif length(parts) > KEEP_WHOLE * video["duration"]:
-                result["whole"] += 1
-            elif waiting:
-                log(f"waits for `mm cut --join`: {waiting}")
-                result["waiting"] += 1
-            else:
-                project = add_project(path, [{"start": a, "end": b} for a, b in parts],
-                                      out_dir, f"{Path(path).stem}-short", written,
-                                      result["taken"])
-                if project:
-                    manifest.add_shorter(project, video["id"])
-                    log(f"project: {on_host(project)}  {fmt_ts(video['duration'])} -> "
-                        f"{fmt_ts(length(parts))}")
-                    result["shortened"] += 1
-    result["listed"] = len(nothing) + len(replaced)
-    if nothing or replaced:
-        result["list"] = _write_list(nothing, replaced, folder, out_dir)
-    return result
+def _outdated(row: dict, video, parts: list[tuple[float, float]]) -> str | None:
+    """Why a joined video no longer holds all that is worth keeping: the user
+    or `mm mark` has since found something that is not in it."""
+    if lacks(row["found"], parts):
+        return ("was made before `mm mark` found more worth keeping; move it and its project "
+                "away and run this again")
+    beside = list(_projects_beside(Path(video["path"])))
+    project = Path(in_container(row["project"]))
+    if project.is_file():
+        try:
+            beside.append((project, [(a, math.inf if b is None else b)
+                                     for a, b, _ in read_project(project)[1]]))
+        except Exception:
+            beside.append((project, None))
+    for f, spans in beside:
+        if spans is None:
+            return f"cannot be compared with {on_host(f)}, which cannot be read"
+        if lacks(row["parts"], [(a, min(b, video["duration"])) for a, b in spans]):
+            return f"lacks parts that {on_host(f)} has"
+    return None
 
 
-def _fault(manifest: Manifest, row, log) -> str | None:
+def _fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
     """`fault_of` a joined video, decoded once: again only when it has changed."""
-    file = in_container(row["file"])
+    file, state = in_container(row["file"]), None
     if os.path.isfile(file):
         st = os.stat(file)
         state = f"{st.st_size} {st.st_mtime_ns}"
         if row["checked"] == state:
             return None
         log(f"checking {row['file']} from start to end")
-    if fault := fault_of(file, row["length"], row["parts"]):
+    # Sound can go on after the last picture, and the joined picture cannot.
+    picture = probe(path)["video_duration"] or math.inf
+    expected = length((min(a, picture), min(b, picture)) for a, b in row["parts"])
+    if fault := fault_of(file, expected, len(row["parts"])):
         return fault
     manifest.shorter_checked(row["project"], state)
     return None
+
+
+def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: str | Path,
+            labelled: set[str] = frozenset(), protect: Iterable[str] = (), log=print) -> dict:
+    """Write `<video>-short.llc` for each indexed video under `folder` that has
+    parts worth keeping, and `free-space_<time>.txt` with the videos that could
+    go. `labelled` names the videos the user labelled; `protect` holds
+    .gitignore-style patterns, see `Protected`.
+
+    Returns the counts, `taken` for project names that exist already, `list`,
+    the list's path or None, and `protected`, how many videos each pattern met."""
+    paths = manifest.paths(folder)
+    if not paths:
+        raise RuntimeError(f"no indexed video at {on_host(folder)}: `mm index` its folder first")
+    protected = Protected(protect, folder)
+    exported = manifest.exported()
+    out_dir = Path(out_dir).resolve()
+    result = {"shortened": 0, "waiting": 0, "whole": 0, "not_judged": 0, "listed": 0,
+              "taken": [], "list": None}
+    nothing, replaced = [], []
+    for path in paths:
+        video, host, listable = manifest.video(path), on_host(path), path not in protected
+        if why := _why_not_judged(video, marks):
+            log(f"not judged: {host}: {why}")
+            result["not_judged"] += 1
+            continue
+        parts = parts_to_keep(marks.kept(video["id"]), video["duration"])
+        earlier = manifest.shorter_versions(video["id"])
+        whole = None
+        for row in earlier:
+            if not row["file"]:
+                continue
+            why = _outdated(row, video, parts) or _fault(manifest, path, row, log)
+            if not why:
+                whole = row
+                break
+            log(f"not listed: {host}: its shorter version {row['file']} {why}")
+        waiting = next((r for r in earlier if os.path.isfile(in_container(r["project"]))), None)
+        if whole and listable:
+            replaced.append((video, whole))
+        elif whole:
+            result["whole"] += 1
+        elif not parts:
+            # One that had parts worth keeping before may still have them: two
+            # answers about one video can differ.
+            if not listable or earlier or cut_by_hand(path, labelled, exported):
+                log(f"not listed: {host}: nothing worth keeping found, but it is "
+                    + ("labelled, cut or shortened before" if listable else "protected"))
+                result["whole"] += 1
+            else:
+                nothing.append(video)
+        elif length(parts) > KEEP_WHOLE * video["duration"]:
+            result["whole"] += 1
+        elif waiting:
+            if not waiting["file"]:
+                log(f"waits for `mm cut --join`: {waiting['project']}")
+            result["waiting"] += 1
+        else:
+            # A name an earlier run gave another video is numbered past.
+            others = [in_container(p) for p in manifest.projects_of_others(video["id"])]
+            project = add_project(path, [{"start": a, "end": b} for a, b in parts], out_dir,
+                                  f"{Path(path).stem}-short", others, result["taken"])
+            if project:
+                manifest.add_shorter(project, video["id"], parts)
+                log(f"project: {on_host(project)}  {fmt_ts(video['duration'])} -> "
+                    f"{fmt_ts(length(parts))}")
+                result["shortened"] += 1
+    result["listed"] = len(nothing) + len(replaced)
+    result["protected"] = str(protected)
+    if nothing or replaced:
+        result["list"] = _write_list(nothing, replaced, folder, out_dir, str(protected))
+    return result
 
 
 def _size(n: int) -> str:
     return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.1f} MB"
 
 
-def _write_list(nothing: list, replaced: list, folder, out_dir) -> str:
+def _write_list(nothing: list, replaced: list, folder, out_dir, protected: str) -> str:
     """The list for freeing space, plain text that is no command, with a strip
     of three stills for each video in which nothing was found."""
     from PIL import Image
@@ -207,7 +279,8 @@ def _write_list(nothing: list, replaced: list, folder, out_dir) -> str:
     nothing.sort(key=lambda v: -v["size"])
     replaced.sort(key=lambda r: -r[0]["size"])
     lines = ["Nothing was deleted, moved or changed. These videos could go; look at each one first.",
-             f"Written by mm shorten for {on_host(folder)}", ""]
+             f"Written by mm shorten for {on_host(folder)}",
+             f"Protected, so never listed: {protected or 'no folder'}", ""]
     if nothing:
         lines += [f"1. NOTHING WORTH KEEPING FOUND: {len(nothing)} video(s), "
                   f"{_size(sum(v['size'] for v in nothing))}",
@@ -231,7 +304,7 @@ def _write_list(nothing: list, replaced: list, folder, out_dir) -> str:
                   ""]
         for i, (v, row) in enumerate(replaced, 1):
             lines += [f"{i:03d}  {fmt_ts(v['duration'])}  {_size(v['size']):>9}  {on_host(v['path'])}",
-                      f"     {fmt_ts(row['length'])}  "
+                      f"     {fmt_ts(length(row['parts']))}  "
                       f"{_size(os.path.getsize(in_container(row['file']))):>9}  {row['file']}"]
         lines.append("")
     out = target / f"{name}.txt"
