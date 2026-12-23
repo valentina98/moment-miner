@@ -156,14 +156,15 @@ def index_pending(
     wait on the same hung probe, and the next run retries them.
 
     A video longer than `max_duration` seconds is left pending, so a run
-    without the limit indexes it, and so is one whose path is in `kept`."""
+    without the limit indexes it, and so is one whose id is in `kept`: by id,
+    because identical files share their segments."""
     counts = {"indexed": 0, "errors": 0, "segments": 0, "too_long": 0,
               "partly_unreadable": 0}
     settings = index_settings(backend.name, win, stride, frames_per_window)
     failed = failed or {}
     videos = []
     for row in manifest.pending(settings, folder):
-        if row["path"] in kept:
+        if row["id"] in kept:
             continue
         if row["path"] in failed:
             manifest.mark_error(row["path"], failed[row["path"]])

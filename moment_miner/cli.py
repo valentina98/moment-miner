@@ -158,7 +158,10 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     _report_stale_elsewhere(manifest, settings, folder)
     pending = manifest.pending(settings, folder)
     store, axis_store = SegmentStore(data_dir, be.name), AxisStore(data_dir)
-    again = [] if yes else [r for r in pending if r["status"] == "done"
+    # The status is one for all models: a video that failed with another one
+    # can still hold segments of this one.
+    again = [] if yes else [r for r in pending
+                            if (r["status"] == "done" or manifest.settings_differ(r, settings))
                             and (max_duration is None or r["duration"] <= max_duration)]
     if again and store.count():
         # A model that holds segments of a video but no settings for them
@@ -168,9 +171,9 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
                  or manifest.recorded_settings(r["path"], be.name)]
     kept = set()
     if again and not _index_again(manifest, data_dir, be, again, settings, asr, estimate):
-        kept = {r["path"] for r in again}
-        pending = [r for r in pending if r["path"] not in kept]
-        click.echo(f"left as is: {len(kept)} video(s) indexed earlier")
+        kept = {r["id"] for r in again}
+        pending = [r for r in pending if r["id"] not in kept]
+        click.echo(f"left as is: {len(again)} video(s) indexed earlier")
     eta, segments, failed = (_estimate(data_dir, be, pending, window, stride, asr, max_duration)
                              if estimate and pending else (None, None, {}))
     started = time.time()

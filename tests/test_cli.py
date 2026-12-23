@@ -381,6 +381,56 @@ def test_index_asks_before_it_indexes_videos_again_for_another_model(tmp_path, s
 
 
 @requires_ffmpeg
+def test_a_no_leaves_the_segments_as_they_are_beside_a_new_copy_or_another_models_failure(
+        tmp_path, synthetic_video):
+    from moment_miner.manifest import Manifest
+    from moment_miner.store import SegmentStore
+
+    def index(answer, *options):
+        return CliRunner().invoke(main, ["--data-dir", str(data_dir), "index", str(folder), "--backend",
+                                         "mock", "--no-asr", "--no-estimate", *options], input=answer)
+
+    data_dir = _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    first = SegmentStore(data_dir, "mock").segments()
+
+    # Identical files share their segments, so indexing the copy would replace them.
+    shutil.copy(synthetic_video, folder / "copy.mp4")
+    no = index("n\n", "--window", "4")
+    assert "left as is: 1 video(s)" in no.output and "'indexed': 0" in no.output
+    assert SegmentStore(data_dir, "mock").segments() == first
+    (folder / "copy.mp4").unlink()
+
+    # The status is one for all models.
+    manifest = Manifest(data_dir / "manifest.db")
+    manifest.mark_error(str(synthetic_video), "another model failed")
+    no = index("n\n", "--window", "4")
+    assert "(settings differ: win 8.0 -> 4.0), which replaces the segments they have" in no.output
+    assert SegmentStore(data_dir, "mock").segments() == first
+
+
+@requires_ffmpeg
+def test_a_video_whose_segments_were_being_replaced_is_indexed_again_without_a_question(
+        tmp_path, synthetic_video, monkeypatch):
+    from moment_miner.store import SegmentStore
+
+    def index(*options):
+        return CliRunner().invoke(main, ["--data-dir", str(data_dir), "index", str(synthetic_video.parent),
+                                         "--backend", "mock", "--no-asr", "--no-estimate", *options], input="")
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    data_dir = _indexed(tmp_path, synthetic_video)
+    with monkeypatch.context() as m:
+        m.setattr(SegmentStore, "add", stop)
+        assert index("--window", "4", "--yes").exit_code == 1
+    assert SegmentStore(data_dir, "mock").count() == 0
+    resumed = index("--window", "4")
+    assert resumed.exit_code == 0 and "'indexed': 1" in resumed.output, resumed.output
+
+
+@requires_ffmpeg
 def test_an_answer_from_a_pipe_reaches_the_question_past_ffmpeg(tmp_path, synthetic_video):
     import subprocess
     import sys
