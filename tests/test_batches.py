@@ -22,6 +22,7 @@ class Api:
         self.answer = lambda n: _succeeded(CAPTION)
         self.ended = True
         self.create_status = []
+        self.poll_status = 200
 
     def handle(self, method, path, body):
         name = path.removeprefix("/v1/messages/batches").strip("/")
@@ -47,7 +48,7 @@ class Api:
             return 200, {"id": batch, "type": "message_batch_deleted"}
         if name.endswith("/results"):
             return 200, list(reversed(self.batches[batch]))
-        return 200, self.state(batch, "ended" if self.ended else "in_progress")
+        return self.poll_status, self.state(batch, "ended" if self.ended else "in_progress")
 
     def state(self, batch, status):
         return {"id": batch, "type": "message_batch", "processing_status": status,
@@ -282,12 +283,19 @@ def test_captions_of_another_window_go_once_a_batch_is_accepted(
     api.create_status = [401]
     refused = _mm(monkeypatch, tmp_path, "caption", folder, "--batch", "--force")
     assert refused.exit_code == 1 and len(CaptionCache(tmp_path / "data").rows()) == 2
+    small = _mm(monkeypatch, tmp_path, "caption", folder, "--batch", "--force",
+                "--paid-budget-usd", "0.001")
+    assert "Error: --paid-budget-usd 0.001 cannot pay for one caption" in small.output
+    assert len(CaptionCache(tmp_path / "data").rows()) == 2
     api.ended = False
     monkeypatch.setattr(batches, "MAX_BATCH_BYTES", 1)
     api.create_status = [200, 401]
     assert _mm(monkeypatch, tmp_path, "caption", folder, "--batch", "--force").exit_code == 1
     assert len(api.sent) == 3
-    api.ended = True
+    api.ended, api.poll_status = True, 409
+    odd = _mm(monkeypatch, tmp_path, "caption", folder, "--batch")
+    assert "Error: cannot ask for the state of msgbatch_2" in odd.output
+    api.poll_status = 200
     rest = _mm(monkeypatch, tmp_path, "caption", folder, "--batch")
     assert rest.exit_code == 0, rest.output
     assert "'captioned': 2, 'reused': 0" in rest.output and len(api.sent) == 4
@@ -375,7 +383,8 @@ def test_batches_need_a_claude_model(tmp_path, monkeypatch):
     assert result.exit_code == 2 and "--batch needs a Claude model" in result.output
 
 
-def test_what_is_on_the_way_is_kept_by_caption_set(tmp_path):
+def test_what_is_on_the_way_is_kept_by_caption_set(tmp_path, monkeypatch):
+    monkeypatch.setattr(batches, "POLL_S", 0)
     cache = CaptionCache(tmp_path, "a")
     b = batches.Batches(cache)
     assert b.on_the_way() == {}
@@ -390,7 +399,10 @@ def test_what_is_on_the_way_is_kept_by_caption_set(tmp_path):
         assert b._left() == 1.0
         b.sent_now = {"m"}
         assert b._left() == 0.9
-        # Another run on the same data folder may fetch the batch first.
-        backend = types.SimpleNamespace(batch_ended=lambda batch: b.forget(batch) or True)
-        b.buy(backend, [], 1.0)
-        assert b.on_the_way() == {} and not b.bought
+        # Another run on the same data folder may fetch the batch first, before
+        # this one learns that it has ended or after.
+        for ended in (True, False):
+            cache.conn.execute(
+                "INSERT OR REPLACE INTO batched VALUES ('m', '0', 'a', 'v:0.0', 0, 8, 8, 'x', 'y', 0.1)")
+            b.buy(types.SimpleNamespace(batch_ended=lambda batch: b.forget(batch) or ended), [], 1.0)
+            assert b.on_the_way() == {} and not b.bought

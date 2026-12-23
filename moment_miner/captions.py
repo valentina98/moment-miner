@@ -565,6 +565,8 @@ class ClaudeCaptionBackend(CaptionBackend):
         except (anthropic.APIConnectionError, anthropic.RateLimitError,
                 anthropic.InternalServerError):
             return False  # A lost connection now says nothing about the batch.
+        except anthropic.APIStatusError as e:
+            raise RuntimeError(f"cannot ask for the state of {batch_id} ({e})") from e
         if batch.processing_status == "ended" and not batch.results_url:
             raise BatchNotFound("its captions are no longer kept")
         return batch.processing_status == "ended"
