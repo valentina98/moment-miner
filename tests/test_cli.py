@@ -548,6 +548,15 @@ def test_a_speech_pass_that_is_stopped_or_fails_goes_on_in_the_next_run(speech):
 
 
 @requires_ffmpeg
+def test_speech_leaves_a_caption_in_search_whose_captions_db_is_gone(speech, tmp_path):
+    before = {s["id"]: s["text"] for s in speech.segments() if s["path"].endswith("words2.mp4")}
+    (tmp_path / "mm_data" / "captions.db").unlink()
+    assert "added to 1 video(s)" in speech.index("--yes").output
+    after = {s["id"]: s["text"] for s in speech.segments() if s["id"] in before}
+    assert after == {i: f"watch this {text}" for i, text in before.items()}
+
+
+@requires_ffmpeg
 def test_speech_reaches_the_segments_that_a_copy_in_another_folder_holds(tmp_path, synthetic_video,
                                                                          monkeypatch):
     import moment_miner.asr

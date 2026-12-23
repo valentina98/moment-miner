@@ -317,16 +317,16 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
     them. Returns how many segments changed."""
     if not store.count():
         return 0
-    held = defaultdict(set)
+    held = defaultdict(dict)
     for a in axis_store.all():
-        held[a["path"]].add((a["id"], a["t1"]))
+        held[a["path"]][a["id"], a["t1"]] = a
     n, axes_changed = 0, False
     for path, rows in _indexed_videos(manifest, store, folder, lambda *_: None,
                                       copies=True).items():
         changed = []
         if cache is not None:
             captioned = {(r["id"], r["t1"]) for r in rows if cache.get(r) is not None}
-            stale = bool(captioned) and captioned != held[path]
+            stale = bool(captioned) and captioned != set(held[path])
             axes_changed |= stale
             changed = _fill_captions(manifest, cache, axis_store if stale else None, path, rows)
         for r in rows:
@@ -334,7 +334,8 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
             # speech is stored, may be a caption whose captions.db is gone.
             speech = manifest.transcript_between(r["video_id"], r["t0"], r["t1"])
             if not r["text"].startswith(speech):
-                r["text"] = speech
+                caption, _ = search_fields(held[path].get((r["id"], r["t1"]), {}))
+                r["text"] = f"{speech} {caption}".strip()
                 changed.append(r)
         store.set_texts(changed)
         n += len(changed)
