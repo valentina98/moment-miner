@@ -567,12 +567,24 @@ class CaptionCache:
             (self.caption_set, segment["id"], segment["t1"], SAME_END_S)).fetchone()
         return dict(row) if row else None
 
-    def holds_other_window(self, segment: dict) -> bool:
-        """Whether this segment's place holds a caption of another time span,
+    def holds_other_window(self, segment: dict, video_end: float) -> bool:
+        """Whether this segment's place holds a caption of another --window,
         which `put` would replace."""
-        return self.get(segment) is None and self.conn.execute(
-            "SELECT 1 FROM captions WHERE caption_set = ? AND id = ?",
-            (self.caption_set, segment["id"])).fetchone() is not None
+        row = self.conn.execute(
+            "SELECT t1 FROM captions WHERE caption_set = ? AND id = ?",
+            (self.caption_set, segment["id"])).fetchone()
+        if row is None or abs(row["t1"] - segment["t1"]) < SAME_END_S:
+            return False
+        shorter, longer = sorted((row["t1"], segment["t1"]))
+        # A video's last segment is stretched to its end by up to half a stride
+        # (indexer.windows), so --stride alone moves that one's end as well.
+        return not (longer > video_end - SAME_END_S
+                    and longer - segment["t0"] < 1.5 * (shorter - segment["t0"]))
+
+    def forget(self, segments: list[dict]) -> None:
+        with self.conn:
+            self.conn.executemany("DELETE FROM captions WHERE caption_set = ? AND id = ?",
+                                  [(self.caption_set, s["id"]) for s in segments])
 
     def put(self, seg_id: str, t0: float, t1: float, axes: dict[str, str],
             model: str) -> None:
