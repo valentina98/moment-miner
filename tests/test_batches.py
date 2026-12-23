@@ -255,17 +255,18 @@ def test_new_captions_on_the_way_are_fetched_before_force_buys_others(
     _, store = _indexed(tmp_path, synthetic_video)
     assert _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch").exit_code == 0
     api.ended = False
-    api.answer = lambda n: _succeeded("wall flip, one person, gym, indoor, mat")
+    api.answer = lambda n: _succeeded("wall flip, one person, gym, indoor, mat" if n == 2
+                                      else "wall flip")
     _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent, "--force")
     api.ended = True
     forced = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch", "--force")
     assert forced.exit_code == 1 and "--batch without --force fetches them" in forced.output
     plain = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
     assert plain.exit_code == 0 and "2 captions of set 'default' are on the way" in plain.output
-    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
-        db.execute("UPDATE captions SET t1 = t1 - 4")  # as if --force replaced another --window
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert result.exit_code == 0, result.output
+    # The one that misses an axis too: with an older caption there, no run would buy it.
+    assert "'captioned': 2, 'reused': 0, 'errors': 0, 'unfilled': 1" in result.output
     assert len(_fts(store, "flip")) == 2 and len(api.sent) == 4
 
 
@@ -288,7 +289,7 @@ def test_replies_cut_off_at_the_limit_are_paid_for_and_leave_the_estimate_usable
     api.answer = lambda n: cut
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert "2 caption(s) not made: the reply was cut off" in result.output
-    # Two captions, asked for twice.
+    # Two captions, each asked for twice.
     assert "spent: $0.0080" in result.output
     again = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert "about $0.00" not in again.output and "under $0.01, mostly within an hour" in again.output
@@ -360,6 +361,12 @@ def test_what_is_on_the_way_is_kept_by_caption_set(tmp_path):
         cache.conn.execute("INSERT INTO batched VALUES ('m', '0', 'a', 'v:0.0', 0, 8, 8, 'x', 'y', 0.1)")
         assert b.on_the_way() == {"v:0.0": 8}
         assert batches.Batches(CaptionCache(tmp_path, "b")).on_the_way() == {}
+        # A batch lost now is still charged to the run that sent it.
+        b.backend, b.lost = types.SimpleNamespace(left_usd=lambda: 1.0), {"m": "gone"}
+        b.sent_now = set()
+        assert b._left() == 1.0
+        b.sent_now = {"m"}
+        assert b._left() == 0.9
         # Another run on the same data folder may fetch the batch first.
         backend = types.SimpleNamespace(batch_ended=lambda batch: b.forget(batch) or True)
         b.buy(backend, [], 1.0)

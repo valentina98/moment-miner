@@ -49,10 +49,10 @@ class Batches:
         self.no_frames: set[str] = set()
         self.errors = 0
 
-    def on_the_way(self, without: str | None = None) -> dict[str, float]:
+    def on_the_way(self, without: tuple[str, ...] = ()) -> dict[str, float]:
         """The segments whose captions are bought but not here yet: `t1` by id,
-        those of the batch `without` left out."""
-        return {r["id"]: r["t1"] for r in self.rows() if r["batch"] != without}
+        those of the batches `without` left out."""
+        return {r["id"]: r["t1"] for r in self.rows() if r["batch"] not in without}
 
     def rows(self, batch: str | None = None) -> list:
         # Made by the first purchase: a pass that buys nothing may have a
@@ -72,15 +72,17 @@ class Batches:
 
         Of `segments`, a caption that failed or misses an axis is asked for once
         more, and what misses an axis then is stored. One that an earlier run
-        sent is left to the next run, which says first what it will buy. No more
-        is sent at a time than the rest of the budget pays for if every reply
-        were as long as it may be, so a run cannot pass its budget."""
+        sent is left to the next run, which says first what it will buy, unless
+        an older caption would keep that run from buying it. No more is sent at
+        a time than the rest of the budget pays for if every reply were as long
+        as it may be, so a run cannot pass its budget."""
         self.backend, self.log, self.answered = backend, log, answered
         self.rate = stills_per_second
         self.once_more = {r["id"]: r for r in segments}
         self.again: list[dict] = []
         self.last_round = False
         self.lost: dict[str, str] = {}
+        self.sent_now: set[str] = set()
         waiting = len(self.rows())
         if waiting:
             log(f"{waiting} captions sent by an earlier run are on the way")
@@ -145,14 +147,17 @@ class Batches:
         flush()
 
     def _left(self) -> float:
-        """What the budget still holds once everything on its way is paid for."""
+        """What the budget still holds once everything on its way is paid for,
+        and what this run sent and can no longer read."""
         return self.backend.left_usd() - sum(
-            r["most_usd"] for r in self.rows() if r["batch"] not in self.lost)
+            r["most_usd"] for r in self.rows()
+            if r["batch"] not in self.lost or r["batch"] in self.sent_now)
 
     def _send_batch(self, chunk: list[tuple]) -> None:
         batch = self.backend.send_batch(
             [{"custom_id": str(i), **request} for i, (_, _, request, _) in enumerate(chunk)])
         self.log(f"sent {len(chunk)} captions as {batch}")
+        self.sent_now.add(batch)
         try:
             with self.conn:
                 self.conn.executemany(
@@ -204,13 +209,13 @@ class Batches:
                 self.answered(r["stills"])
             text = None if why else reply_text(message)
             filled = text is not None and fills_axes(text, axes)
-            if filled or (text is not None and self.last_round):
+            if not filled and why != CANCELED and r["id"] in self.once_more:
+                self.again.append(self.once_more[r["id"]])
+            elif text is not None and (filled or self.last_round or self.cache.get(r)):
                 self.backend.unfilled += not filled
                 self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes), r["model"])
                 self.bought.add(r["id"])
                 stored += 1
-            elif why != CANCELED and r["id"] in self.once_more:
-                self.again.append(self.once_more[r["id"]])
             else:
                 failed[why or "a part of it is missing"] += 1
         self.forget(batch)

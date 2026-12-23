@@ -408,9 +408,9 @@ def _frame_size(ctx, param, value):
               help="Buy the captions in Anthropic's message batches: half the "
                    "price, mostly within an hour, 24 at the latest. A run that "
                    "is stopped finds its batches when it is started again.")
-@click.option("--drop-batch", metavar="ID",
+@click.option("--drop-batch", metavar="ID", multiple=True,
               help="With --batch: give up a batch that can no longer be read at "
-                   "Anthropic, and buy its captions again.")
+                   "Anthropic, and buy its captions again. Can be repeated.")
 @_yes_option
 @click.pass_obj
 def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
