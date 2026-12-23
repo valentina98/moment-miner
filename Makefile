@@ -57,26 +57,6 @@ PROFILE  ?=
 PROFILE_OPT = $(if $(PROFILE),--profile $(PROFILE),)
 GPUS     ?=
 
-# The subscription token reaches only `caption` and `mark`, and never as
-# the credentials file itself: that file also holds refresh tokens and every MCP
-# server's OAuth token. The host copies the one value resolve_credentials()
-# reads, claudeAiOauth.accessToken, into a private temp file (or `{}` when there
-# is none, leaving the API key route to decide), mounts it read-only, and
-# deletes it however the run ends. Claude Code refreshes that token during a
-# long run and revokes the old one, so while the run lasts the host copies it
-# again every 5 s, rewriting the file in place: a file mounted on its own does
-# not follow a rename. `caption` runs docker in the background and waits on it,
-# so these traps still run: they stop the docker client, wait until it and the
-# container are gone, and remove the token file, which an exec of docker would
-# skip. ref and run start empty so the trap never kills a pid from the caller's
-# environment.
-CLAUDE_CREDS ?= $(HOME)/.claude/.credentials.json
-TOKEN_COPY = python3 -c 'import json, os, sys; p = sys.argv[1]; sys.excepthook = lambda t, v, tb: print(f"Error: cannot read the credentials file {p} ({v}). Run the command again in case Claude Code was rewriting it; if it stays so, sign in to Claude Code again", file=sys.stderr); e = (json.load(open(p)) if os.path.exists(p) else {}).get("claudeAiOauth") or {}; t = e.get("accessToken"); json.dump({"claudeAiOauth": {"accessToken": t}} if isinstance(t, str) and t else {}, sys.stdout)' "$(CLAUDE_CREDS)"
-TOKEN_FILE = ref= && run= && tok=$$(mktemp) && new=$$(mktemp) && trap 'kill $$ref $$run 2>/dev/null; [ -z "$$run" ] || wait $$run; rm -f "$$tok" "$$new"' EXIT && trap 'exit 129' HUP && trap 'exit 130' INT TERM && \
-	$(TOKEN_COPY) > "$$tok" && \
-	{ while sleep 5 && kill -0 $$$$ 2>/dev/null; do $(TOKEN_COPY) > "$$new" && { cmp -s "$$new" "$$tok" || cat "$$new" > "$$tok"; }; done </dev/null >/dev/null 2>&1 & ref=$$!; } &&
-TOKEN_MOUNT = -v "$$tok":/tmp/.claude/.credentials.json:ro
-
 # For targets that call no hosted model, so they never hold a key. Runs as you,
 # so what lands in DATA and OUT is yours rather than root's; that user has no
 # home in the image, hence HOME=/tmp and the cache at /cache. A host folder is
@@ -122,11 +102,11 @@ index: image
 
 # Captions an index that already exists; with `mark`, the only targets that can spend.
 caption: image
-	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS) & } && run=$$! && wait $$run
+	$(RUN) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
 
-# Marks the segments worth captioning, for `make caption ARGS=--only-marked`.
+# Marks the segments worth captioning, for `mm caption --only-marked`.
 mark: image
-	$(TOKEN_FILE) { $(RUN) $(TOKEN_MOUNT) $(IMAGE) mark "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(PROFILE_OPT) $(ARGS) & } && run=$$! && wait $$run
+	$(RUN) $(IMAGE) mark "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(PROFILE_OPT) $(ARGS)
 
 search: image
 	$(RUN_NO_KEYS) $(IMAGE) search "$(Q)" -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)

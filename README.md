@@ -46,7 +46,7 @@ $ mm cut ~/.mm_data/cuts/athlete-performs-a-kong-vault_<timestamp>/video_001-ath
 | `mm annotate FOLDER` | interactive ground-truth labeling (`--template`) |
 | `mm eval` | recall@k + MRR against hand labels (`--labels`, default `<data-dir>/labels.csv`) |
 | `mm caption FOLDER` | caption already-indexed segments under FOLDER, or of the one video it names, without re-embedding; spends, as `mm mark` does (`--model`, `--caption-set`, `--allow-paid --paid-budget-usd`, `--stills-per-second`, `--force`, `--only-marked`) |
-| `mm mark FOLDER` | mark which indexed segments under FOLDER, or of one video, are worth captioning, one request per video, so `mm caption --only-marked` leaves the rest out; optional (`--model`, `--force`) |
+| `mm mark FOLDER` | mark which indexed segments under FOLDER, or of one video, are worth captioning, one request per video, so `mm caption --only-marked` leaves the rest out; optional (`--model`, `--allow-paid --paid-budget-usd`, `--force`) |
 | `mm caption-compare SET SET…` | several caption sets from the cache as one blind judging page (`-o`, `--frames-dir`) |
 | `mm caption-export [SET]` | one caption set as `SET.csv`, for use outside the tool (`-o`) |
 | `mm serve` | resident HTTP search daemon (`/search`, `/health`) |
@@ -64,7 +64,7 @@ A profile holds the defaults of each command's options for one kind of footage, 
 index:
   stride: 4.0
 caption:
-  model: claude-haiku-4-5
+  model: claude-haiku-5-5
   caption-prompt: parkour
 annotate:
   template: parkour
@@ -201,7 +201,7 @@ docker run --rm moment-miner:dev     # run the test suite
 
 Footage is mounted read-only and never copied. `make` keeps its data in `~/.mm_data` and the model weights in `~/.cache/moment-miner`, and runs the container as you, so both hold ordinary files you own. `DATA` and `CACHE` take a docker volume name or an absolute path, so the index and the model weights can sit on the same drive as the footage rather than on the system disk.
 
-Day to day, the Makefile wraps all of this: `make test`, `make index VIDEOS=/path`, `make search Q="kong vault" OUT=clips`, `make cut PROJECT=clips/<file>.llc`, `make caption VIDEOS=/path` (or `SUB=<one video>`), `make annotate TEMPLATE=parkour` (or `PROFILE=parkour` on any target), `make eval`, `make probe PROMPTS=my.txt`, `make serve`, `make shell` — add `GPUS=--gpus=all` on a GPU box. API keys go in `.env`, git-ignored; copy `.env.example` and fill in what you need.
+Day to day, the Makefile wraps all of this: `make test`, `make index VIDEOS=/path`, `make search Q="kong vault" OUT=clips`, `make cut PROJECT=clips/<file>.llc`, `make caption VIDEOS=/path ARGS="--allow-paid --paid-budget-usd 2"` (or `SUB=<one video>`), `make annotate TEMPLATE=parkour` (or `PROFILE=parkour` on any target), `make eval`, `make probe PROMPTS=my.txt`, `make serve`, `make shell` — add `GPUS=--gpus=all` on a GPU box. API keys go in `.env`, git-ignored; copy `.env.example` and fill in what you need.
 
 **Vast.ai:** either push the image (`docker tag moment-miner <user>/moment-miner && docker push <user>/moment-miner`) and use it as the instance image, or launch a stock `pytorch/pytorch` template and put this in the on-start script:
 
@@ -347,7 +347,7 @@ Available templates (`moment_miner/templates/`, also listed by `mm annotate --te
 
 ### Captioning with a VLM
 
-Hand labels are ground truth for `mm eval`. Captions are the other half: `mm caption <folder> --model claude-haiku-4-5` writes one sentence per indexed segment into the searchable text, without re-embedding, so silent footage is findable by word and not only by pixel similarity. Captions are cached in the data folder, kept through a re-index, and never bought twice. `mm caption-compare a.csv b.csv --videos <folder>` renders several caption sets as one blind judging page, marking where the models disagree. Method, both routes, credentials and cost per hour: [docs/captions.md](docs/captions.md).
+Hand labels are ground truth for `mm eval`. Captions are the other half: `mm caption <folder> --allow-paid --paid-budget-usd 2` writes one sentence per indexed segment into the searchable text, without re-embedding, so silent footage is findable by word and not only by pixel similarity. Captions are cached in the data folder, kept through a re-index, and never bought twice. `mm caption-compare a.csv b.csv --videos <folder>` renders several caption sets as one blind judging page, marking where the models disagree. Method, API key and cost per hour: [docs/captions.md](docs/captions.md).
 
 ## Tests
 

@@ -37,12 +37,13 @@ def test_a_stalled_stream_raises_instead_of_ending_quietly(tmp_path, monkeypatch
 
 @requires_ffmpeg
 def test_a_slow_consumer_is_not_a_stall(synthetic_video, monkeypatch):
-    monkeypatch.setattr(ffbin, "TIMEOUT_S", 0.5)
+    # ffmpeg can take most of a second to its first frame on a busy machine.
+    monkeypatch.setattr(ffbin, "TIMEOUT_S", 2.0)
     got = 0
     for _ in frames._stream_frames(str(synthetic_video), 1.0, 32, 32):
         got += 1
         if got <= 2:
-            time.sleep(1.0)
+            time.sleep(2.5)
     assert got >= 9
 
 
