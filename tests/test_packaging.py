@@ -21,7 +21,8 @@ def test_the_speech_librarys_usage_reports_are_off_before_it_loads():
     import subprocess
     import sys
 
-    env = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
+    # onnxruntime takes an empty value for "not disabled".
+    env = {**os.environ, "ORT_DISABLE_TELEMETRY": ""}
     code = "import moment_miner.asr, os; print(os.environ['ORT_DISABLE_TELEMETRY'])"
     done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert done.stdout.strip() == "1", done.stderr

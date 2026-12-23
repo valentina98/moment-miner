@@ -37,7 +37,7 @@ Every file the tool writes passes one check, `moment_miner/guard.py`. It refuses
 
 ## What it sends
 
-Indexing and search work on your machine. Only the paid commands send anything about your videos: `mm caption` and `mm mark` send stills to Anthropic, `mm probe --ranker jev` sends captions to TypeSafe. The models are downloaded from Hugging Face, which later runs ask whether they have changed. The usage reports that the speech library, onnxruntime, sends to Microsoft by default are switched off.
+Indexing and search work on your machine. Only the paid commands send anything about your videos: `mm caption` and `mm mark` send stills to Anthropic, `mm probe --ranker jev` sends your prompts and the captions to TypeSafe. `make serve` answers anyone on your network, without a password. The models are downloaded from Hugging Face, which later runs ask whether they have changed; each request names the versions of the libraries in use. The usage reports that the speech library, onnxruntime, sends to Microsoft by default are switched off.
 
 ## Models
 
