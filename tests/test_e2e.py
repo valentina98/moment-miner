@@ -417,17 +417,19 @@ def test_a_skipped_video_takes_the_speech_and_the_axes_another_run_stored(indexa
     assert [s["text"] for s in store.segments()] == ["watch this"] * 2
 
     captions = CaptionCache(tmp_path / "data")
-    ids = {s["id"] for s in store.segments()}
     for s in store.segments():
         captions.put(s["id"], s["t0"], s["t1"], {"action": "kong vault"}, "mock")
     assert refresh(captions) == 2
     assert [s["text"] for s in store.segments()] == ["watch this kong vault"] * 2
-    # Another model with another window leaves only its own segments' axes.
-    other = {**axis_store.all()[0], "id": "v:6.0"}
-    axis_store.delete_path(video)
-    axis_store.add([other])
-    refresh(captions)
-    assert {a["id"] for a in axis_store.all()} == ids
+    # Another model with another window leaves only its own segments' axes; at
+    # the same stride they have the same ids.
+    spans = {(s["id"], s["t1"]) for s in store.segments()}
+    for others in ([{**axis_store.all()[0], "id": "v:6.0"}],
+                   [{**a, "t1": a["t1"] - 2} for a in axis_store.all()]):
+        axis_store.delete_path(video)
+        axis_store.add(others)
+        refresh(captions)
+        assert {(a["id"], a["t1"]) for a in axis_store.all()} == spans
     # Speech transcribed again, as with a larger --asr-model.
     manifest.add_transcript(manifest.video(video)["id"], [(0.0, 1.5, "watch that")])
     assert refresh(captions) == 2

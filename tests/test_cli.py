@@ -327,7 +327,7 @@ def test_going_back_to_a_model_embeds_nothing_and_takes_the_new_captions(tmp_pat
 
 @requires_ffmpeg
 def test_another_window_neither_shows_nor_replaces_the_captions_of_the_first(tmp_path, synthetic_video):
-    from moment_miner.store import SegmentStore
+    from moment_miner.store import AxisStore, SegmentStore
 
     folder = str(synthetic_video.parent)
     index = ("index", folder, "--backend", "mock", "--no-asr", "--no-estimate")
@@ -341,6 +341,8 @@ def test_another_window_neither_shows_nor_replaces_the_captions_of_the_first(tmp
     first = texts()
     assert _mm(data_dir, *index, "--window", "4", "--stride", "2").exit_code == 0
     assert set(texts()) & set(first) and set(texts().values()) == {""}
+    # What `mm probe` reads: another model may still show these segments.
+    assert {a["id"] for a in AxisStore(data_dir).all()} == set(first)
 
     refused = _mm(data_dir, *caption)
     assert refused.exit_code == 1

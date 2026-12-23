@@ -7,7 +7,7 @@ import pytest
 from .conftest import requires_ffmpeg
 from moment_miner.captions import CaptionCache, ClaudeCaptionBackend, MockCaptionBackend
 from moment_miner.marks import (COLS, THINKING_ROOM, TILE_H, TILE_W, MarkStore, grids, important,
-                                kept_numbers, sections)
+                                kept_numbers, sections, still_units)
 
 
 class Replies(MockCaptionBackend):
@@ -365,3 +365,21 @@ def test_only_marked_reads_marks_from_a_store_that_cannot_be_written(tmp_path, s
     _read_only(monkeypatch)
     assert (again()["reused"], again()["errors"]) == (2, 0)
 
+
+def test_a_still_of_a_long_prompt_counts_by_its_higher_price():
+    assert still_units("claude-haiku-5-5", 300) == 300
+    assert still_units("claude-haiku-5-5", 2400) == pytest.approx(5 * 2400)
+    assert still_units("claude-opus-5-6", 2400) == 2400
+
+
+@requires_ffmpeg
+def test_a_video_too_long_for_one_request_is_not_asked_about(tmp_path, synthetic_video, monkeypatch):
+    from moment_miner import indexer
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    monkeypatch.setattr(indexer, "MAX_GRIDS", 0)
+    asked = []
+    counts = indexer.mark_indexed(manifest, store, Replies("1"), synthetic_video.parent,
+                                  data_dir=tmp_path / "data", log=lambda *a: None,
+                                  confirm=asked.append)
+    assert asked == [] and counts["errors"] == 1

@@ -6,6 +6,7 @@ import re
 import signal
 import sqlite3
 import time
+from statistics import mode
 from importlib.resources import files as pkg_files
 from pathlib import Path
 
@@ -202,8 +203,9 @@ class _PaidRun:
         rate = load_rate(self.data_dir, name)
         if rate:
             usd, seconds = (units * rate[k] / rate["units"] for k in ("usd", "seconds"))
-            click.echo(f"estimate: {what}: about ${max(usd, 0.01):.2f} and "
-                       f"{max(seconds / 60, 1):.0f} min, by what earlier runs here cost")
+            cost = f"about ${usd:.2f}" if usd >= 0.01 else "under $0.01"
+            click.echo(f"estimate: {what}: {cost} and {max(seconds / 60, 1):.0f} min, "
+                       "by what earlier runs here cost")
             if usd > self.budget:
                 click.echo(f"that is over --paid-budget-usd {self.budget:g}: the run stops there, "
                            f"about {100 * self.budget / usd:.0f}% of the way")
@@ -221,7 +223,11 @@ class _PaidRun:
         from .calibrate import add_paid
 
         if self.done:
-            add_paid(self.data_dir, self.name, self.done, usd, time.time() - self.started)
+            try:
+                add_paid(self.data_dir, self.name, self.done, usd, time.time() - self.started)
+            except guard.WriteRefused as e:
+                # What was bought is stored; only the next estimate lacks this run.
+                click.echo(f"warning: {e.message}", err=True)
 
 
 def _estimate(data_dir, be, pending, window, stride, asr, max_duration=None):
@@ -405,10 +411,11 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             data_dir=data_dir, caption_set=caption_set,
             stills_per_second=stills_per_second,
             force=force, only_marked=only_marked, log=click.echo,
-            # A caption costs by its number of stills.
-            confirm=paid and (lambda n, stills: paid.confirm(
-                f"{n} captions by {model} from {stills} stills",
-                f"{model} captions of {stills / n:.0f} stills", n)),
+            # A caption costs by its number of stills, the same for all but a
+            # few segments of a run.
+            confirm=paid and (lambda stills: paid.confirm(
+                f"{len(stills)} captions by {model} from {sum(stills)} stills",
+                f"{model} captions of {mode(stills)} stills", len(stills))),
             progress=paid and paid.progress,
         )
     except click.Abort:
@@ -461,6 +468,7 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, f
     """
     from .captions import get_caption_backend
     from .indexer import mark_indexed
+    from .marks import still_units
 
     try:
         mark_backend = get_caption_backend(
@@ -473,10 +481,10 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, f
             Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend),
             mark_backend, folder, data_dir=data_dir, force=force, footage=footage,
             keep=keep, log=click.echo,
-            confirm=paid and (lambda n, stills: paid.confirm(
-                f"marks for {n} video(s) by {model} from {stills} stills",
-                f"{model} marks, by still", stills)),
-            progress=paid and paid.progress)
+            confirm=paid and (lambda stills: paid.confirm(
+                f"marks for {len(stills)} video(s) by {model} from {sum(stills)} stills",
+                f"{model} marks, by still", sum(still_units(model, n) for n in stills))),
+            progress=paid and (lambda n: paid.progress(still_units(model, n))))
     except click.Abort:
         raise
     except RuntimeError as e:
@@ -945,13 +953,13 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
 
     Spends only with `--ranker jev`: one request per prompt and segment.
     """
-    from .captions import CaptionCache
+    from .captions import CaptionCache, joined
     from .rankers import get_ranker
 
     if caption_set:
         rows = CaptionCache(data_dir, caption_set).rows()
     else:
-        rows = AxisStore(data_dir).all()
+        rows = [{**r, "caption": joined(r)} for r in AxisStore(data_dir).all()]
     if not rows:
         raise click.ClickException(
             f"no captions in set {caption_set!r}; `mm status` lists the sets" if caption_set
@@ -982,8 +990,6 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
                 click.echo(f"  {hit['score']:.3f}  {where} "
                            f"{fmt_ts(float(hit['t0']))} - {fmt_ts(float(hit['t1']))}  "
                            f"{hit.get(axis, '')}")
-            if paid:
-                paid.progress(len(rows))
     except click.Abort:
         raise
     except (RuntimeError, OSError) as e:
@@ -991,7 +997,9 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
         raise click.ClickException(str(e)) from e
     finally:
         if r.spent_usd:
-            click.echo(f"\nspent: ${r.spent_usd:.4f}")
+            # A request costs about a thousandth of a cent.
+            click.echo(f"\nspent: ${r.spent_usd:.6f}")
+            paid.progress(r.requests)
             paid.record(r.spent_usd)
 
 

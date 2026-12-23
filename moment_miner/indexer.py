@@ -264,7 +264,9 @@ def _fill_captions(manifest: Manifest, cache: CaptionCache, axis_store: AxisStor
             changed.append(r)
         axis_rows.append({"id": r["id"], "path": path, "t0": r["t0"], "t1": r["t1"], **axes})
     if axis_store is not None:
-        axis_store.delete_path(path)
+        # Without a caption for these spans, the video's axes belong to the
+        # segments another model shows and stay.
+        axis_store.delete_path(path, keep_video=None if axis_rows else rows[0]["video_id"])
         axis_store.add(axis_rows)
     return changed
 
@@ -289,8 +291,8 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
             axes_changed |= stale
             changed = _fill_captions(manifest, cache, axis_store if stale else None, path, rows)
         for r in rows:
-            # A text without stored speech stays as it is: it may hold a
-            # caption whose captions.db is gone.
+            # A text stays when what follows the speech, or all of it when no
+            # speech is stored, may be a caption whose captions.db is gone.
             speech = manifest.transcript_between(r["video_id"], r["t0"], r["t1"])
             if not r["text"].startswith(speech):
                 r["text"] = speech
@@ -368,8 +370,8 @@ def caption_indexed(
     With `only_marked`, a segment `mm mark` marked not important is not
     bought; one without a mark is, so a video never marked loses nothing.
 
-    `confirm(segments, stills)` is called once, before the first request, with
-    what is to be bought, and raises to buy nothing. `progress(1)` is called
+    `confirm(stills)` is called once, before the first request, with the number
+    of stills of each caption to be bought, and raises to buy nothing. `progress(1)` is called
     for each caption bought.
     """
     by_path = _indexed_videos(manifest, store, folder, log)
@@ -390,8 +392,7 @@ def caption_indexed(
         caption_backend.preflight()
         cache.check_writable()
         if confirm:
-            confirm(len(to_buy), sum(len(still_times(r["t0"], r["t1"], stills_per_second))
-                                     for r in to_buy))
+            confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
     feeds_search = caption_set == DEFAULT_SET
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
     if only_marked:
@@ -476,8 +477,8 @@ def mark_indexed(
     falls in it. A video marked before is not asked again unless `force`,
     whatever window it is indexed with.
 
-    `confirm(videos, stills)` is called once, before the first request, with
-    what is to be asked about, and raises to ask nothing. `progress(n)` is
+    `confirm(stills)` is called once, before the first request, with the number
+    of stills of each video to be asked about, and raises to ask nothing. `progress(n)` is
     called for each video marked, with its number of stills.
     """
     by_path = _indexed_videos(manifest, store, folder, log)
@@ -488,10 +489,10 @@ def mark_indexed(
     def marked(rows):
         return not force and all(marks.get(r) is not None for r in rows)
 
-    to_ask = [len(mark_times(max(r["t1"] for r in rows)))
-              for rows in by_path.values() if not marked(rows)]
+    to_ask = [n for rows in by_path.values() if not marked(rows)
+              and (n := len(mark_times(max(r["t1"] for r in rows)))) <= MAX_GRIDS * COLS * COLS]
     if confirm and to_ask:
-        confirm(len(to_ask), sum(to_ask))
+        confirm(to_ask)
     counts = {"videos": 0, "reused": 0, "segments": 0, "important": 0, "errors": 0}
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
         if marked(rows):

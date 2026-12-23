@@ -629,7 +629,7 @@ def test_a_paid_run_asks_first_and_the_next_one_knows_what_it_costs(
         again = _mm(monkeypatch, tmp_path, command, folder)
         assert "estimate" not in again.output, "nothing is left to buy"
         known = _mm(monkeypatch, tmp_path, command, folder, "--force")
-    assert f"estimate: {what}: about $0.01 and 1 min, by what earlier runs here cost" in known.output
+    assert f"estimate: {what}: under $0.01 and 1 min, by what earlier runs here cost" in known.output
     assert "Spend up to" not in known.output
 
 
@@ -643,6 +643,22 @@ def test_the_estimate_is_the_price_of_earlier_runs_and_warns_over_the_budget(tmp
     assert capsys.readouterr().out == (
         "estimate: 100 captions: about $20.00 and 200 min, by what earlier runs here cost\n"
         "that is over --paid-budget-usd 5: the run stops there, about 25% of the way\n")
+
+
+def test_a_run_whose_cost_cannot_be_kept_still_ends_as_it_did(tmp_path, monkeypatch, capsys):
+    from moment_miner import calibrate, guard
+    from moment_miner.cli import _PaidRun
+
+    def refuse(*_):
+        raise guard.WriteRefused("cannot write calibration.json: No space left on device")
+
+    paid = _PaidRun(tmp_path, 1.0, yes=True)
+    paid.confirm("1 captions", "m captions", 1)
+    paid.progress(1)
+    monkeypatch.setattr(calibrate, "add_paid", refuse)
+    paid.record(0.5)
+    assert capsys.readouterr().err == (
+        "warning: cannot write calibration.json: No space left on device\n")
 
 
 @requires_ffmpeg

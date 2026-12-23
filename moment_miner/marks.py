@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .captions import CAPTIONS_DB, CaptionBackend
+from .captions import CAPTIONS_DB, CaptionBackend, model_price
 from .frames import extract_stills
 from .guard import check_database, writable
 from .hostpaths import on_host
@@ -134,6 +134,13 @@ def still_times(dur: float) -> list[float]:
     second under TAIL_MIN_S gets none."""
     n = max(1, math.ceil((dur - TAIL_MIN_S) / STEP_S))
     return [(k + min(k + STEP_S, dur)) / 2 for k in (i * STEP_S for i in range(n))]
+
+
+def still_units(model: str, n: int) -> float:
+    """What `n` stills in one request cost, counted in stills of a short
+    request: some models charge more for each token of a long prompt."""
+    tokens = n * TILE_W * TILE_H / 750  # an image's tokens are about its pixels / 750
+    return n * model_price(model, tokens)[0] / model_price(model)[0]
 
 
 def kept_numbers(reply: str, n: int) -> set[int]:
