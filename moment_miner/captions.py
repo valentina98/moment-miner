@@ -291,8 +291,10 @@ class CaptionBackend(ABC):
     name: str
     # Replies that still missed an axis after a retry, over the backend's life.
     unfilled: int = 0
-    # What the replies cost, over the backend's life.
+    # What the replies cost, over the backend's life, and the tokens they counted.
     spent_usd: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
 
     @abstractmethod
     def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
@@ -435,6 +437,8 @@ class ClaudeCaptionBackend(CaptionBackend):
             self._spend(0, max_tokens * (1 + self.client.max_retries))
             raise
         self._spend(response.usage.input_tokens, response.usage.output_tokens)
+        self.input_tokens += response.usage.input_tokens
+        self.output_tokens += response.usage.output_tokens
         return response
 
     def _spend(self, input_tokens: int, output_tokens: int) -> None:

@@ -349,7 +349,7 @@ def caption_indexed(
     only_marked: bool = False,
     log=print,
     confirm=None,
-    progress=None,
+    sending=None,
 ) -> dict:
     """Caption segments already in the store, without touching their vectors:
     those of the videos under `folder`, or of the one video it names.
@@ -371,8 +371,8 @@ def caption_indexed(
     bought; one without a mark is, so a video never marked loses nothing.
 
     `confirm(stills)` is called once, before the first request, with the number
-    of stills of each caption to be bought, and raises to buy nothing. `progress(1)` is called
-    for each caption bought.
+    of stills of each caption to be bought, and raises to buy nothing.
+    `sending(n)` is called before each request, with its number of stills.
     """
     by_path = _indexed_videos(manifest, store, folder, log)
     cache = CaptionCache(data_dir, caption_set)
@@ -422,11 +422,12 @@ def caption_indexed(
                     if len(stills) == 0:
                         log(f"    {r['id']}: no frames decoded, skipped")
                         continue
+                    caption_backend.preflight()
+                    if sending:
+                        sending(len(stills))
                     axes = caption_backend.caption(stills, t1 - t0)
                     cache.put(r["id"], t0, t1, axes, caption_backend.name)
                     counts["captioned"] += 1
-                    if progress:
-                        progress(1)
                 else:
                     counts["reused"] += 1
             cut_short = False
@@ -469,7 +470,7 @@ def mark_indexed(
     keep: str = "",
     log=print,
     confirm=None,
-    progress=None,
+    sending=None,
 ) -> dict:
     """Mark which segments are worth captioning, one request per video: the
     model sees the whole video as numbered grids of one still a second and
@@ -478,8 +479,8 @@ def mark_indexed(
     whatever window it is indexed with.
 
     `confirm(stills)` is called once, before the first request, with the number
-    of stills of each video to be asked about, and raises to ask nothing. `progress(n)` is
-    called for each video marked, with its number of stills.
+    of stills of each video to be asked about, and raises to ask nothing.
+    `sending(n)` is called before each request, with its number of stills.
     """
     by_path = _indexed_videos(manifest, store, folder, log)
     backend.preflight()
@@ -515,6 +516,8 @@ def mark_indexed(
             # later number onto the wrong second.
             if len(stills) != n:
                 raise RuntimeError(f"{len(stills)} of {n} stills decoded")
+            if sending:
+                sending(n)
             # A refusal or a cut-off reply is no judgment that nothing is worth
             # keeping, so it raises and the video keeps the marks it had.
             kept = sections(kept_numbers(ask(backend, stills, dur, footage, keep), n))
@@ -524,8 +527,6 @@ def mark_indexed(
             counts["videos"] += 1
             counts["segments"] += len(rows)
             counts["important"] += important
-            if progress:
-                progress(n)
         except MissingCaptionCredentials:
             raise
         except Exception as e:

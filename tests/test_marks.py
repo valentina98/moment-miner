@@ -7,7 +7,7 @@ import pytest
 from .conftest import requires_ffmpeg
 from moment_miner.captions import CaptionCache, ClaudeCaptionBackend, MockCaptionBackend
 from moment_miner.marks import (COLS, THINKING_ROOM, TILE_H, TILE_W, MarkStore, grids, important,
-                                kept_numbers, sections, still_units)
+                                kept_numbers, sections)
 
 
 class Replies(MockCaptionBackend):
@@ -364,12 +364,6 @@ def test_only_marked_reads_marks_from_a_store_that_cannot_be_written(tmp_path, s
     assert again()["captioned"] == 2
     _read_only(monkeypatch)
     assert (again()["reused"], again()["errors"]) == (2, 0)
-
-
-def test_a_still_of_a_long_prompt_counts_by_its_higher_price():
-    assert still_units("claude-haiku-5-5", 300) == 300
-    assert still_units("claude-haiku-5-5", 2400) == pytest.approx(5 * 2400)
-    assert still_units("claude-opus-5-6", 2400) == 2400
 
 
 @requires_ffmpeg

@@ -629,34 +629,53 @@ def test_a_paid_run_asks_first_and_the_next_one_knows_what_it_costs(
         again = _mm(monkeypatch, tmp_path, command, folder)
         assert "estimate" not in again.output, "nothing is left to buy"
         known = _mm(monkeypatch, tmp_path, command, folder, "--force")
-    assert f"estimate: {what}: under $0.01 and 1 min, by what earlier runs here cost" in known.output
+    assert f"estimate: {what}: under $0.01 and 1 min, by what earlier runs here used" in known.output
     assert "Spend up to" not in known.output
 
 
-def test_the_estimate_is_the_price_of_earlier_runs_and_warns_over_the_budget(tmp_path, capsys):
+def _paid_run(tmp_path, budget=5.0):
+    from moment_miner.captions import model_price
+    from moment_miner.cli import _PaidRun
+
+    return _PaidRun(tmp_path, "m marks", budget, True, lambda n: model_price("claude-haiku-5-5", n))
+
+
+def test_the_estimate_counts_the_stills_and_the_replies_at_the_price_of_their_length(
+        tmp_path, capsys):
     from moment_miner.calibrate import add_paid
-    from moment_miner.cli import _PaidRun
 
-    add_paid(tmp_path, "m captions", 10, 1.0, 1200)
-    add_paid(tmp_path, "m captions", 30, 7.0, 3600)
-    _PaidRun(tmp_path, 5.0, yes=True).confirm("100 captions", "m captions", 100)
-    assert capsys.readouterr().out == (
-        "estimate: 100 captions: about $20.00 and 200 min, by what earlier runs here cost\n"
-        "that is over --paid-budget-usd 5: the run stops there, about 25% of the way\n")
+    # Two runs: 60 tokens a still, 1,000 a reply, half a second a still.
+    add_paid(tmp_path, "m marks", requests=1, stills=100, input_tokens=6000,
+             output_tokens=1000, seconds=50)
+    add_paid(tmp_path, "m marks", requests=3, stills=300, input_tokens=18000,
+             output_tokens=3000, seconds=150)
+
+    def estimate(stills, **kwargs):
+        _paid_run(tmp_path, **kwargs).confirm("X", stills)
+        return capsys.readouterr().out
+
+    # 1,000 short clips: 10 stills at $0.10 and a reply at $0.50 a million tokens.
+    assert estimate([10] * 1000).startswith("estimate: X: about $0.56 and 83 min, by what")
+    # A prompt over 100,000 tokens costs five times as much for each token.
+    assert estimate([2000] * 10) == (
+        "estimate: X: about $0.62 and 167 min, by what earlier runs here used\n")
+    assert estimate([2000] * 10, budget=0.25).endswith(
+        "that is over --paid-budget-usd 0.25: the run stops there, about 40% of the way\n")
 
 
-def test_a_run_whose_cost_cannot_be_kept_still_ends_as_it_did(tmp_path, monkeypatch, capsys):
+def test_a_run_whose_use_cannot_be_kept_still_ends_as_it_did(tmp_path, monkeypatch, capsys):
     from moment_miner import calibrate, guard
-    from moment_miner.cli import _PaidRun
 
-    def refuse(*_):
+    def refuse(*_, **__):
         raise guard.WriteRefused("cannot write calibration.json: No space left on device")
 
-    paid = _PaidRun(tmp_path, 1.0, yes=True)
-    paid.confirm("1 captions", "m captions", 1)
-    paid.progress(1)
+    paid = _paid_run(tmp_path)
+    paid.confirm("X", [8])
+    paid.sent.append(8)
     monkeypatch.setattr(calibrate, "add_paid", refuse)
-    paid.record(0.5)
+    backend = MockCaptionBackend()
+    backend.output_tokens = 5
+    paid.record(backend)
     assert capsys.readouterr().err == (
         "warning: cannot write calibration.json: No space left on device\n")
 

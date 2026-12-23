@@ -74,14 +74,12 @@ def load_rate(data_dir, backend_name: str) -> dict | None:
     return _entries(data_dir).get(f"{machine_key()} / {backend_name}")
 
 
-def add_paid(data_dir, name: str, units: int, usd: float, seconds: float) -> None:
-    """Add one run's requests to the totals of `name`, which `load_rate`
+def add_paid(data_dir, name: str, **run) -> None:
+    """Add one run's counts to the totals of `name`, which `load_rate`
     returns: totals, so that a short run does not replace a long one."""
-    before = load_rate(data_dir, name) or {"units": 0, "usd": 0.0, "seconds": 0.0}
+    before = load_rate(data_dir, name) or {}
     _store(data_dir, name, {
-        "units": before["units"] + units,
-        "usd": round(before["usd"] + usd, 6),
-        "seconds": round(before["seconds"] + seconds, 1),
+        **{k: round(before.get(k, 0) + v, 1) for k, v in run.items()},
         "measured_at": time.strftime("%Y-%m-%d %H:%M"),
     })
 
