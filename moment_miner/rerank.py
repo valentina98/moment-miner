@@ -6,6 +6,8 @@ import re
 from .captions import THINKING_ROOM, CaptionBackend
 
 MODEL = "claude-haiku-5-5"
+# The search's own hits wait for the answer, which takes about 3 s.
+TIMEOUT_S = 15.0
 FIRST = 20
 # The constant of the reciprocal-rank fusion in `store.py`, so a hit's score
 # stays on the same scale.
@@ -31,9 +33,11 @@ def rerank(query: str, hits: list[dict], backend: CaptionBackend) -> list[dict]:
     clips = "\n".join(f"Clip {n}: {h['text']}" for n, h in enumerate(first, 1))
     backend.preflight()
     reply = backend.ask([], PROMPT.format(n=len(first), clips=clips, query=query), THINKING_ROOM)
-    # An explanation below the answer can name clips it rejects.
+    # Only a bare list counts: a sentence can hold other numbers, and an
+    # explanation below the list can name clips it rejects.
     answer = reply.strip().partition("\n")[0]
-    named = [n for n in dict.fromkeys(map(int, re.findall(r"\d+", answer))) if 0 < n <= len(first)]
+    numbers = re.findall(r"\d+", answer) if re.fullmatch(r"[\d\s,.*]+", answer) else []
+    named = [n for n in dict.fromkeys(map(int, numbers)) if 0 < n <= len(first)]
     rank = {first[n - 1]["id"]: r for r, n in enumerate(named)}
     scored = [dict(h, score=1 / (K + i) + (1 / (K + rank[h["id"]]) if h["id"] in rank else 0))
               for i, h in enumerate(hits)]

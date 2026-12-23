@@ -693,7 +693,8 @@ def caption_export(data_dir, caption_set, output):
               help="Permit --rerank to spend money on ANTHROPIC_API_KEY. "
                    "Refused without --paid-budget-usd.")
 @click.option("--paid-budget-usd", type=float, default=None,
-              help="Needed by --allow-paid. A search sends one request.")
+              help="Needed by --allow-paid. A search sends one request, "
+                   "which can pass a very small limit.")
 @click.pass_obj
 def search(data_dir, query, k, backend, as_json, output, pad, static, static_max,
            reranks, allow_paid, paid_budget_usd):
@@ -709,16 +710,17 @@ def search(data_dir, query, k, backend, as_json, output, pad, static, static_max
 
     def rerank(query, hits):
         from .captions import get_caption_backend
-        from .rerank import MODEL
+        from .rerank import MODEL, TIMEOUT_S
         from .rerank import rerank as run_rerank
 
+        model = get_caption_backend(MODEL, allow_paid=allow_paid,
+                                    paid_budget_usd=paid_budget_usd, timeout=TIMEOUT_S)
         try:
-            model = get_caption_backend(MODEL, allow_paid=allow_paid,
-                                        paid_budget_usd=paid_budget_usd)
             reranked = run_rerank(query, hits, model)
         except Exception as e:
             # The search itself is done, so nothing here may lose it.
-            click.echo(f"not reranked: {e}", err=True)
+            cost = f" (cost up to ${model.spent_usd:.4f})" if model.spent_usd else ""
+            click.echo(f"not reranked: {e}{cost}", err=True)
             return hits
         click.echo(f"reranked by {MODEL} for ${model.spent_usd:.4f}", err=True)
         return reranked

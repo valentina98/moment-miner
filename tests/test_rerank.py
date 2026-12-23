@@ -44,7 +44,8 @@ def test_the_clips_the_model_names_move_up_best_first():
     assert _order("{flour}", "oven", "bowl", "sugar", "flour") == ["flour", "oven", "bowl", "sugar"]
 
 
-@pytest.mark.parametrize("answer", ["none", "none\n\nClip {flour} is close, but no.", "0, 99", ""])
+@pytest.mark.parametrize("answer", [
+    "none", "none\n\nClip {flour} is close, but no.", "None of the {flour} clips.", "0, 99", ""])
 def test_an_answer_that_names_no_clip_keeps_the_order(answer):
     assert _order(answer, "oven", "bowl", "flour") == ["oven", "bowl", "flour"]
 
@@ -102,3 +103,10 @@ def test_a_search_reranks_the_stored_captions(world, monkeypatch):
     assert "mock caption" in model.prompts[0] and '"test pattern"' in model.prompts[0]
     _search(data)
     assert len(model.prompts) == 1
+
+    def cut_off(*_):
+        raise RuntimeError("the reply was cut off")
+
+    model.ask = cut_off
+    _, notice = _search(data, "--rerank")
+    assert "not reranked: the reply was cut off (cost up to $0.0005)" in notice

@@ -414,7 +414,7 @@ class ClaudeCaptionBackend(CaptionBackend):
 
     def __init__(self, model: str, max_tokens: int = 200 + THINKING_ROOM, client=None, env=None,
                  allow_paid: bool = False, paid_budget_usd: float | None = None,
-                 prompt: str = DEFAULT_PROMPT):
+                 prompt: str = DEFAULT_PROMPT, timeout: float = REQUEST_TIMEOUT_S):
         self.name = model
         self.model = model
         self.prompt = load_prompt(prompt)
@@ -424,6 +424,7 @@ class ClaudeCaptionBackend(CaptionBackend):
         self._env = env
         self._allow_paid = allow_paid
         self._paid_budget_usd = paid_budget_usd
+        self._timeout = timeout
 
     @property
     def client(self):
@@ -432,7 +433,7 @@ class ClaudeCaptionBackend(CaptionBackend):
 
             key = resolve_api_key(self._env, allow_paid=self._allow_paid,
                                   paid_budget_usd=self._paid_budget_usd)
-            self._client = anthropic.Anthropic(api_key=key, timeout=REQUEST_TIMEOUT_S)
+            self._client = anthropic.Anthropic(api_key=key, timeout=self._timeout)
         return self._client
 
     def preflight(self) -> None:
