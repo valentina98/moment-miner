@@ -385,9 +385,6 @@ def caption_indexed(
     if any(force or cache.get(r) is None for r in wanted):
         caption_backend.preflight()
         cache.check_writable()
-        # Not one by one as they are replaced: a run that stops then goes on
-        # without --force, which would buy everything again.
-        cache.forget(replaced)
     feeds_search = caption_set == DEFAULT_SET
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
     if only_marked:
@@ -418,6 +415,10 @@ def caption_indexed(
                         log(f"    {r['id']}: no frames decoded, skipped")
                         continue
                     axes = caption_backend.caption(stills, t1 - t0)
+                    # All at once, so that a run which stops goes on without
+                    # --force, and only now, when a request has been answered.
+                    cache.forget(replaced)
+                    replaced = []
                     cache.put(r["id"], t0, t1, axes, caption_backend.name)
                     counts["captioned"] += 1
                 else:
