@@ -16,9 +16,9 @@ class Model:
     option: str  # what picks it
     purpose: str
     modules: tuple[str, ...]  # what it imports
-    # Local ones: the peak of `mm index` with it over a folder of 4K videos,
-    # measured and rounded up, and its download, as (Hugging Face repo, its
-    # weights, GB). A short video runs in half of that memory.
+    # Local ones: the memory `mm index` with it used on a folder of mostly 4K
+    # videos, rounded up, and its download, as (Hugging Face repo, its weights,
+    # GB). A short video runs in half of that memory.
     ram_gb: int = 0
     download: tuple[str, str, float] | None = None
     # Hosted ones: the environment variable that holds the key.
