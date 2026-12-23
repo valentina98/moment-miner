@@ -159,14 +159,14 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     for parent, n in sorted(Counter(str(Path(p).parent) for p in skipped).items()):
         click.echo(f"skipped: {n} video(s) matching --skip in {on_host(parent)}")
     settings = index_settings(be.name, window, stride)
-    _report_stale_elsewhere(manifest, settings, folder)
     pending = manifest.pending(settings, folder)
     store, axis_store = SegmentStore(data_dir, be.name), AxisStore(data_dir)
     # The status is one for all models: a video that failed with another one
-    # can still hold segments of this one.
-    again = [] if yes else [r for r in pending
-                            if (r["status"] == "done" or manifest.settings_differ(r, settings))
-                            and (max_duration is None or r["duration"] <= max_duration)]
+    # can still hold segments of this one, and so can a new copy of a video.
+    again = [] if yes or reindex else [
+        r for r in pending
+        if (r["status"] == "done" or manifest.settings_differ(r, settings))
+        and (max_duration is None or r["duration"] <= max_duration)]
     if again and store.count():
         # A model that holds segments of a video but no settings for them
         # indexed the file as it was before: they are wrong, so no question.
@@ -222,6 +222,8 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     if refreshed:
         click.echo(f"refreshed: {refreshed} segment(s) indexed earlier took the captions and "
                    "speech stored since")
+    # At the end, because a copy elsewhere takes over what this run indexed.
+    _report_stale_elsewhere(manifest, settings, folder)
     took = f"; took {minutes:.1f} min"
     if eta is not None:
         took += f", estimated {eta / 60:.1f}"
@@ -443,10 +445,9 @@ def _drop_videos(manifest, data_dir, paths):
 
 
 def _report_stale_elsewhere(manifest, settings, folder):
-    # By id: a copy of a video in this run shares the segments it gets.
-    inside = {r["id"] for r in manifest.pending(settings, folder)}
+    inside = {r["path"] for r in manifest.pending(settings, folder)}
     reasons = Counter(manifest.why_pending(r, settings)
-                      for r in manifest.pending(settings) if r["id"] not in inside)
+                      for r in manifest.pending(settings) if r["path"] not in inside)
     for reason, n in reasons.items():
         click.echo(f"left as is: {n} video(s) outside {on_host(folder)} need re-indexing "
                    f"({reason}); `mm index` on their folder updates them")
