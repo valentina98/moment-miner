@@ -93,7 +93,9 @@ def help_cmd(ctx, command):
 @click.option("--backend", default="siglip", show_default=True)
 @click.option("--window", default=8.0, show_default=True, help="Segment length (s).")
 @click.option("--stride", default=4.0, show_default=True, help="Segment stride (s).")
-@click.option("--asr/--no-asr", default=True, show_default=True)
+@click.option("--asr/--no-asr", default=True, show_default=True,
+              help="Recognize speech, also in videos indexed without it; their "
+                   "vectors are not computed again.")
 @click.option("--asr-model", default="small", show_default=True)
 @click.option("--reindex", is_flag=True,
               help="Re-process videos even if already indexed.")
@@ -111,7 +113,8 @@ def help_cmd(ctx, command):
                    "already indexed stays in the index.")
 @click.option("--yes", is_flag=True,
               help="Do not ask before indexing videos again for another model, "
-                   "segment length or stride.")
+                   "segment length or stride, or before adding speech to videos "
+                   "indexed without it.")
 @click.pass_obj
 def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, estimate, skip,
           max_duration, yes):
@@ -119,7 +122,8 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
 
     Skips the clips this tool exported, videos matching --skip, and videos
     longer than --max-duration. Asks before it indexes videos again for another
-    model, segment length or stride.
+    model, segment length or stride, and before it adds speech to videos indexed
+    without it.
 
     Never captions and never spends: `mm caption` does that. A segment captioned
     before keeps its caption, also when its video was renamed or moved.
@@ -128,7 +132,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
 
     from .captions import CAPTIONS_DB, CaptionCache
     from .embeddings import get_backend
-    from .indexer import index_pending, index_settings, refresh_segments
+    from .indexer import add_speech, index_pending, index_settings, refresh_segments
 
     try:
         captions = CaptionCache(data_dir) if (data_dir / CAPTIONS_DB).exists() else None
@@ -174,6 +178,17 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
         kept = {r["id"] for r in again}
         pending = [r for r in pending if r["id"] not in kept]
         click.echo(f"left as is: {len(again)} video(s) indexed earlier")
+    speechless = []
+    if asr:
+        indexing = {r["id"] for r in pending}
+        # By id, because identical files share their speech.
+        speechless = list({
+            r["id"]: r for r in manifest.not_transcribed(folder)
+            if r["id"] not in indexing and Path(r["path"]).exists()
+            and (max_duration is None or r["duration"] <= max_duration)}.values())
+    if speechless and not yes and not _add_speech_too(speechless):
+        click.echo(f"left without speech: {len(speechless)} video(s) indexed earlier")
+        speechless = []
     eta, segments, failed = (_estimate(data_dir, be, pending, window, stride, asr, max_duration)
                              if estimate and pending else (None, None, {}))
     started = time.time()
@@ -196,11 +211,18 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
             max_duration=max_duration,
             kept=kept,
         )
+    minutes = (time.time() - started) / 60
+    if speechless:
+        started = time.time()
+        speech = add_speech(manifest, speechless, asr_model, log=click.echo)
+        click.echo(f"speech: added to {speech['spoken']} video(s) indexed earlier, "
+                   f"{speech['wordless']} without a spoken word, {speech['errors']} failed; "
+                   f"took {(time.time() - started) / 60:.1f} min, no vector was computed again")
     refreshed = refresh_segments(manifest, store, captions, axis_store, folder)
     if refreshed:
         click.echo(f"refreshed: {refreshed} segment(s) indexed earlier took the captions and "
                    "speech stored since")
-    took = f"; took {(time.time() - started) / 60:.1f} min"
+    took = f"; took {minutes:.1f} min"
     if eta is not None:
         took += f", estimated {eta / 60:.1f}"
     click.echo(f"done: {result}{took if pending else ''}")
@@ -312,13 +334,27 @@ def _index_again(manifest, data_dir, be, again, settings, asr, estimate) -> bool
                      + (" plus speech recognition" if asr else ""))
         except Exception as e:
             click.echo(f"estimate: unavailable ({e})")
+    return _confirm(f"Index these {len(again)} video(s) again{takes}? "
+                    "No leaves them as they are and goes on with the others",
+                    "--yes indexes them again without asking")
+
+
+def _add_speech_too(videos) -> bool:
+    """Ask whether to transcribe `videos`, all indexed without speech: speech
+    recognition is on by default, and on an archive it takes hours."""
+    minutes = sum(r["duration"] for r in videos) / 60
+    click.echo(f"indexed without speech: {len(videos)} video(s), {minutes:.1f} min of video")
+    return _confirm("Add their speech, at about a minute per minute of video on a laptop's CPU? "
+                    "No leaves them as they are and goes on with the others",
+                    "--yes adds the speech without asking, --no-asr leaves it out")
+
+
+def _confirm(question, unanswered) -> bool:
     try:
-        return click.confirm(f"Index these {len(again)} video(s) again{takes}? "
-                             "No leaves them as they are and goes on with the others")
+        return click.confirm(question)
     except click.Abort:
         click.echo()  # the question has not ended its line
-        raise click.ClickException("no answer, so nothing was indexed; --yes indexes them "
-                                   "again without asking") from None
+        raise click.ClickException(f"no answer, so nothing was indexed; {unanswered}") from None
 
 
 def _estimate(data_dir, be, pending, window, stride, asr, max_duration=None):
@@ -1089,6 +1125,9 @@ def status(data_dir, show_errors):
     partly = manifest.partly_unreadable()
     if partly:
         click.echo(f"partly unreadable: {len(partly)} of the done videos")
+    speechless = manifest.not_transcribed()
+    if speechless:
+        click.echo(f"indexed without speech: {len(speechless)} of the done videos")
     if (data_dir / CAPTIONS_DB).exists():
         for name, n in CaptionCache(data_dir).sets():
             click.echo(f"captions: {n} in set {name!r}")
