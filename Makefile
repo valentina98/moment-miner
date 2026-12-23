@@ -124,7 +124,7 @@ shorten: image
 	$(RUN_NO_KEYS) $(IMAGE) shorten "/videos/$(SUB)" $(OUT_OPT) $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
 
 search: image
-	$(RUN_NO_KEYS) $(IMAGE) search "$(Q)" -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
+	$(if $(findstring --rerank,$(ARGS)),$(RUN),$(RUN_NO_KEYS)) $(IMAGE) search "$(Q)" -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
 
 cut: image
 	@test -n "$(PROJECT)" || { echo "name the project: make cut PROJECT=<path to a .llc file>"; exit 1; }

@@ -398,8 +398,8 @@ def resolve_api_key(env=None, *, allow_paid: bool = False,
     key = (os.environ if env is None else env).get("ANTHROPIC_API_KEY", "").strip()
     if not key:
         raise MissingCaptionCredentials(
-            "no ANTHROPIC_API_KEY: export it, or put it in .env for `make`. Only `mm caption` "
-            "and `mm mark` need it; indexing does not.")
+            "no ANTHROPIC_API_KEY: export it, or put it in .env for `make`. Only the paid "
+            "commands need it; indexing and a plain search do not.")
     if not spending_allowed(allow_paid, paid_budget_usd):
         raise MissingCaptionCredentials(
             "a Claude model spends money on ANTHROPIC_API_KEY, so it needs --allow-paid "
