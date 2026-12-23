@@ -637,8 +637,8 @@ def _paid_run(tmp_path, budget=5.0, **kwargs):
     from moment_miner.captions import model_price
     from moment_miner.cli import _PaidRun
 
-    return _PaidRun(tmp_path, "m marks", budget, True, lambda n: model_price("claude-haiku-5-5", n),
-                    **kwargs)
+    return _PaidRun(tmp_path, MockCaptionBackend(), lambda _: "m marks", budget, True,
+                    lambda n: model_price("claude-haiku-5-5", n), **kwargs)
 
 
 def test_the_estimate_counts_the_stills_and_the_replies_at_the_price_of_their_length(
@@ -667,11 +667,10 @@ def test_the_estimate_counts_the_stills_and_the_replies_at_the_price_of_their_le
 
 
 def test_a_batch_says_nothing_about_how_long_single_requests_take(tmp_path, capsys):
-    backend = MockCaptionBackend()
-    backend.input_tokens, backend.output_tokens = 600, 1000
     paid = _paid_run(tmp_path, takes="mostly within an hour")
-    paid.sent.append(10)
-    paid.record(backend)
+    paid.backend.input_tokens, paid.backend.output_tokens = 600, 1000
+    paid.answered(10)
+    paid.record()
     _paid_run(tmp_path).confirm("X", [10])
     assert capsys.readouterr().out == (
         "estimate: X: under $0.01, time not known, by what earlier runs here used\n")
@@ -685,13 +684,26 @@ def test_a_run_whose_use_cannot_be_kept_still_ends_as_it_did(tmp_path, monkeypat
 
     paid = _paid_run(tmp_path)
     paid.confirm("X", [8])
-    paid.sent.append(8)
+    paid.backend.output_tokens = 5
+    paid.answered(8)
     monkeypatch.setattr(calibrate, "add_paid", refuse)
-    backend = MockCaptionBackend()
-    backend.output_tokens = 5
-    paid.record(backend)
+    paid.record()
     assert capsys.readouterr().err == (
         "warning: cannot write calibration.json: No space left on device\n")
+
+
+def test_a_request_without_a_reply_does_not_make_the_next_estimate_lower(tmp_path):
+    from moment_miner.calibrate import load_rate
+
+    paid = _paid_run(tmp_path)
+    paid.confirm("X", [8, 8, 8])
+    paid.answered(8)
+    paid.backend.input_tokens, paid.backend.output_tokens = 500, 100
+    paid.answered(8)
+    paid.answered(8)
+    paid.record()
+    rate = load_rate(tmp_path, "m marks")
+    assert (rate["requests"], rate["stills"], rate["input_tokens"]) == (1, 8, 500)
 
 
 @requires_ffmpeg

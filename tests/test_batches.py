@@ -128,12 +128,10 @@ def test_a_stopped_run_finds_its_batch_again_and_buys_nothing_twice(
         tmp_path, synthetic_video, monkeypatch, api):
     _indexed(tmp_path, synthetic_video)
     api.ended = False
-    with monkeypatch.context() as m:
-        _stopped(m)
-        stopped = _mm(m, tmp_path, "caption", synthetic_video.parent, "--batch")
+    stopped = _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
     assert stopped.exit_code == 1
-    assert ("2 captions are on the way in 1 batch(es) and will be paid for: the same command "
-            "fetches them") in stopped.output
+    assert ("2 captions are on the way in 1 batch(es) and will be paid for: --batch without "
+            "--force fetches them") in stopped.output
     with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
         db.execute("UPDATE batched SET t1 = t1 - 4")
         db.commit()
@@ -143,7 +141,7 @@ def test_a_stopped_run_finds_its_batch_again_and_buys_nothing_twice(
     plain = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
     assert plain.exit_code == 1
     assert plain.output.endswith("Error: 2 captions of set 'default' are on the way and will be "
-                                 "paid for: --batch fetches them.\n")
+                                 "paid for: --batch without --force fetches them.\n")
     api.ended = True
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert result.exit_code == 0, result.output
@@ -219,22 +217,86 @@ def test_a_busy_api_is_asked_again_and_a_lost_answer_is_not(
     assert len(api.sent) == 2
 
 
-@requires_ffmpeg
-def test_a_batch_the_key_cannot_see_is_given_up_only_with_force(
-        tmp_path, synthetic_video, monkeypatch, api):
-    _indexed(tmp_path, synthetic_video)
-    api.ended = False
+def _left_on_the_way(monkeypatch, tmp_path, folder, *args):
     with monkeypatch.context() as m:
         _stopped(m)
-        _mm(m, tmp_path, "caption", synthetic_video.parent, "--batch")
-    api.batches.clear()
+        return _mm(m, tmp_path, "caption", folder, "--batch", *args)
+
+
+@requires_ffmpeg
+def test_a_batch_that_cannot_be_read_holds_up_no_other_and_can_be_dropped(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _, store = _indexed(tmp_path, synthetic_video)
+    api.ended = False
+    monkeypatch.setattr(batches, "MAX_BATCH_BYTES", 1)
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
+    assert list(api.batches) == ["msgbatch_1", "msgbatch_2"]
+    del api.batches["msgbatch_1"]
     api.ended = True
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert result.exit_code == 1
-    assert "Error: msgbatch_1 cannot be read (this API key cannot see it)" in result.output
+    assert "Error: msgbatch_1 cannot be read: this API key cannot see it. Use" in result.output
+    assert len(_fts(store, "vault")) == 1 and len(api.sent) == 2
+    wrong = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+                "--drop-batch", "msgbatch_9")
+    assert "Error: no batch msgbatch_9 is on the way for set 'default'" in wrong.output
+    dropped = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+                  "--drop-batch", "msgbatch_1")
+    assert dropped.exit_code == 0, dropped.output
+    assert len(_fts(store, "vault")) == 2 and len(api.sent) == 3
+
+
+@requires_ffmpeg
+def test_new_captions_on_the_way_are_fetched_before_force_buys_others(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _, store = _indexed(tmp_path, synthetic_video)
+    assert _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch").exit_code == 0
+    api.ended = False
+    api.answer = lambda n: _succeeded("wall flip, one person, gym, indoor, mat")
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent, "--force")
+    api.ended = True
     forced = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch", "--force")
-    assert "msgbatch_1 cannot be read (this API key cannot see it): given up" in forced.output
-    assert forced.exit_code == 0, forced.output
+    assert forced.exit_code == 1 and "--batch without --force fetches them" in forced.output
+    plain = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
+    assert plain.exit_code == 0 and "2 captions of set 'default' are on the way" in plain.output
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 0, result.output
+    assert len(_fts(store, "flip")) == 2 and len(api.sent) == 4
+
+
+@requires_ffmpeg
+def test_a_batch_canceled_in_the_console_is_not_sent_again(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    api.answer = lambda n: {"type": "canceled"}
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert "ERROR: 2 caption(s) not made: canceled" in result.output
+    assert len(api.sent) == 2
+
+
+@requires_ffmpeg
+def test_replies_cut_off_at_the_limit_are_paid_for_and_leave_the_estimate_usable(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    cut = _succeeded("one", 8000)
+    cut["message"]["stop_reason"] = "max_tokens"
+    api.answer = lambda n: cut
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert "2 caption(s) not made: the reply was cut off" in result.output
+    # Two captions, asked for twice.
+    assert "spent: $0.0080" in result.output
+    again = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert "about $0.00" not in again.output and "under $0.01, mostly within an hour" in again.output
+
+
+@requires_ffmpeg
+def test_a_batch_that_cannot_be_noted_is_named(tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    monkeypatch.setattr(batches, "_SCHEMA", batches._SCHEMA.replace("most_usd", "other"
+                                                                   ).replace("other REAL NOT NULL,", ""))
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 1
+    assert "Error: msgbatch_1 is sent, but captions.db cannot take it in" in result.output
 
 
 @requires_ffmpeg
@@ -256,6 +318,8 @@ def test_batches_need_a_claude_model(tmp_path, monkeypatch):
 def test_what_is_on_the_way_is_kept_by_caption_set(tmp_path):
     cache = CaptionCache(tmp_path, "a")
     b = batches.Batches(cache)
+    assert b.on_the_way() == {}
+    cache.conn.executescript(batches._SCHEMA)
     with contextlib.closing(cache.conn), cache.conn:
         cache.conn.execute("INSERT INTO batched VALUES ('m', '0', 'a', 'v:0.0', 0, 8, 8, 'x', 'y', 0.1)")
         assert b.on_the_way() == {"v:0.0": 8}

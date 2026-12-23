@@ -41,9 +41,11 @@ class Ranker(ABC):
 
         The axis is the whole point: a query constrains what it names, and the
         clip-level axes repeat across every window of a clip, so scoring the
-        joined caption drowns the one part that varies.
+        joined caption drowns the one part that varies. A row without that axis
+        has nothing to match, so no request is spent on it.
         """
-        scores = self.score(query, [r.get(axis) or "" for r in rows])
+        rows = [r for r in rows if r.get(axis)]
+        scores = self.score(query, [r[axis] for r in rows])
         ranked = sorted(zip(rows, scores), key=lambda p: p[1], reverse=True)
         return [dict(r, score=s) for r, s in ranked[:k]]
 
