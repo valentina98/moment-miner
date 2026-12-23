@@ -262,8 +262,11 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     # whose sound is left out. They count from `offset`, but the seek from 0.
     offset = source["start_time"]
     seek = max(0.0, keyframe_before(path, start + offset) - offset - 1)
-    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-copyts", "-ss", f"{seek:.6f}", "-i", path,
-           "-ss", f"{start + offset:.6f}", "-t", f"{end - start:.6f}", "-map", "0:v:0"]
+    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-progress", "pipe:1", "-copyts"]
+    # Without a seek to 0, after which an FLV gives no picture.
+    cmd += ["-ss", f"{seek:.6f}"] if seek else []
+    cmd += ["-i", path, "-ss", f"{start + offset:.6f}", "-t", f"{end - start:.6f}",
+            "-map", "0:v:0"]
     cmd += ["-map", "0:a?", "-c:a", "copy"] if encode.audio else ["-an"]
     cmd += ["-c:v", ENCODERS[codec]]
     if codec == "prores":
@@ -282,13 +285,16 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     else:
         # Every frame at its own time. ffmpeg otherwise moves them to a constant
         # rate, which repeats or drops one when `start` is between two frames.
-        cmd += ["-fps_mode", "vfr", "-enc_time_base", "demux"]
+        cmd += ["-fps_mode", "vfr", "-enc_time_base", "1:90000"]
     cmd += ["-map_metadata", "0"]
     if source.get("timecode") and source.get("fps"):
         cmd += ["-timecode", shift_timecode(source["timecode"], source["fps"], start)]
     result = ffbin.run_while_growing(cmd + [out], out, text=True)
     if result.returncode != 0 or not os.path.isfile(out):
         raise RuntimeError(f"ffmpeg re-encode failed: {result.stderr.strip()}")
+    # ffmpeg calls a clip without a picture a success.
+    if not re.search(r"^frame=\s*[1-9]", result.stdout, re.MULTILINE):
+        raise RuntimeError(f"no picture between {start:.3f} and {end:.3f} s")
 
 
 def shift_timecode(timecode: str, fps: float, seconds: float) -> str:
