@@ -1,5 +1,6 @@
 import csv
 import json
+import re
 import shutil
 
 from click.testing import CliRunner
@@ -313,7 +314,7 @@ def test_going_back_to_a_model_embeds_nothing_and_takes_the_new_captions(tmp_pat
     data_dir = _indexed(tmp_path, synthetic_video)
     with monkeypatch.context() as other:
         other.setattr(MockBackend, "name", "other")
-        assert "'indexed': 1" in _mm(data_dir, *index).output
+        assert "'indexed': 1" in _mm(data_dir, *index, "--yes").output
     result = _mm(data_dir, "caption", str(synthetic_video.parent), "--model", "mock",
                  "--backend", "other")
     assert result.exit_code == 0, result.output
@@ -324,6 +325,47 @@ def test_going_back_to_a_model_embeds_nothing_and_takes_the_new_captions(tmp_pat
     assert "refreshed: 2 segment(s) indexed earlier" in result.output
     assert all("mock caption" in s["text"] for s in SegmentStore(data_dir, "mock").segments())
     assert "refreshed:" not in _mm(data_dir, *index).output
+
+
+@requires_ffmpeg
+def test_index_asks_before_it_indexes_videos_again_for_another_model(tmp_path, synthetic_video,
+                                                                      monkeypatch):
+    from moment_miner.embeddings.mock import MockBackend
+    from moment_miner.store import SegmentStore
+
+    def index(answer, *options):
+        return CliRunner().invoke(main, ["--data-dir", str(data_dir), "index", str(folder), "--backend",
+                                         "mock", "--no-asr", *options], input=answer)
+
+    data_dir = _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    first = SegmentStore(data_dir, "mock").segments()
+    monkeypatch.setattr(MockBackend, "name", "other")
+
+    unanswered = index("")
+    assert unanswered.exit_code == 1
+    assert "1 video(s) need indexing again (not indexed with other yet)" in unanswered.output
+    assert re.search(r"Index these 1 video\(s\) again, ~\d+\.\d min\?", unanswered.output)
+    assert SegmentStore(data_dir, "other").count() == 0
+
+    # A new video needs no question.
+    shutil.copy(synthetic_video, folder / "new.mp4")
+    with open(folder / "new.mp4", "ab") as f:
+        f.write(b"other content")
+    no = index("n\n")
+    assert no.exit_code == 0, no.output
+    assert "'indexed': 1" in no.output
+    assert {s["path"] for s in SegmentStore(data_dir, "other").segments()} == {str(folder / "new.mp4")}
+
+    # Left out of the run by --max-duration, so there is nothing to ask.
+    assert "Index these" not in index("", "--max-duration", "1").output
+
+    yes = index("y\n", "--no-estimate")
+    assert "Index these 1 video(s) again? No" in yes.output
+    assert "'indexed': 1" in yes.output
+    assert len(SegmentStore(data_dir, "other").segments()) == 2 * len(first)
+    assert SegmentStore(data_dir, "mock").segments() == first
+    assert "Index these" not in index("").output
 
 
 @requires_ffmpeg
@@ -340,7 +382,7 @@ def test_another_window_neither_shows_nor_replaces_the_captions_of_the_first(tmp
 
     assert "'captioned': 2" in _mm(data_dir, *caption).output
     first = texts()
-    assert _mm(data_dir, *index, "--window", "4", "--stride", "2").exit_code == 0
+    assert _mm(data_dir, *index, "--window", "4", "--stride", "2", "--yes").exit_code == 0
     assert set(texts()) & set(first) and set(texts().values()) == {""}
     # What `mm probe` reads: another model may still show these segments.
     assert {a["id"] for a in AxisStore(data_dir).all()} == set(first)
@@ -353,7 +395,7 @@ def test_another_window_neither_shows_nor_replaces_the_captions_of_the_first(tmp
     assert "no segment is captioned in every set" in _mm(
         data_dir, "caption-compare", "default", "short", "-o", str(tmp_path / "page")).output
 
-    assert _mm(data_dir, *index).exit_code == 0
+    assert _mm(data_dir, *index, "--yes").exit_code == 0
     assert texts() == first
 
 

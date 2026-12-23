@@ -109,13 +109,17 @@ def help_cmd(ctx, command):
               help="Leave out videos longer than SECONDS in this run. They stay "
                    "pending, so a run without the limit indexes them; a video "
                    "already indexed stays in the index.")
+@click.option("--yes", is_flag=True,
+              help="Do not ask before indexing videos again for another model, "
+                   "segment length or stride.")
 @click.pass_obj
 def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, estimate, skip,
-          max_duration):
+          max_duration, yes):
     """Scan FOLDER recursively and index new, changed and failed videos.
 
     Skips the clips this tool exported, videos matching --skip, and videos
-    longer than --max-duration.
+    longer than --max-duration. Asks before it indexes videos again for another
+    model, segment length or stride.
 
     Never captions and never spends: `mm caption` does that. A segment captioned
     before keeps its caption, also when its video was renamed or moved.
@@ -153,6 +157,13 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     settings = index_settings(be.name, window, stride)
     _report_stale_elsewhere(manifest, settings, folder)
     pending = manifest.pending(settings, folder)
+    again = [r for r in pending if r["status"] == "done"
+             and (max_duration is None or r["duration"] <= max_duration)]
+    kept = set()
+    if again and not yes and not _index_again(manifest, data_dir, be, again, settings, estimate):
+        kept = {r["path"] for r in again}
+        pending = [r for r in pending if r["path"] not in kept]
+        click.echo(f"left as is: {len(kept)} video(s) indexed earlier")
     eta, segments, failed = (_estimate(data_dir, be, pending, window, stride, asr, max_duration)
                              if estimate and pending else (None, None, {}))
     store, axis_store = SegmentStore(data_dir, be.name), AxisStore(data_dir)
@@ -174,6 +185,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
             folder=folder,
             failed=failed,
             max_duration=max_duration,
+            kept=kept,
         )
     refreshed = refresh_segments(manifest, store, captions, axis_store, folder)
     if refreshed:
@@ -259,18 +271,46 @@ class _PaidRun:
                 click.echo(f"warning: {e.message}", err=True)
 
 
+def _rate(data_dir, be, video):
+    """This machine's index speed with `be`, measured on `video` the first time."""
+    from .calibrate import calibrate, load_rate
+
+    rate = load_rate(data_dir, be.name)
+    if rate is None:
+        click.echo("calibrating: first index on this machine, measuring its "
+                   "speed once (about a minute)...")
+        rate = calibrate(data_dir, be, video, log=click.echo)
+    return rate
+
+
+def _index_again(manifest, data_dir, be, again, settings, estimate) -> bool:
+    """Ask whether the videos in `again`, all indexed earlier, are to be
+    indexed under `settings` too: on an archive that takes hours."""
+    from .indexer import windows
+
+    for reason, n in Counter(manifest.why_pending(r, settings) for r in again).items():
+        click.echo(f"indexed earlier: {n} video(s) need indexing again ({reason})")
+    takes = ""
+    if estimate:
+        try:
+            rate = _rate(data_dir, be, again[0]["path"])
+            segments = sum(len(list(windows(r["duration"], settings["win"], settings["stride"])))
+                           for r in again)
+            takes = f", ~{segments * rate['s_per_segment'] / 60:.1f} min"
+        except Exception as e:
+            takes = f", time unknown ({e})"
+    return click.confirm(f"Index these {len(again)} video(s) again{takes}? "
+                         "No leaves them as they are and goes on with the others")
+
+
 def _estimate(data_dir, be, pending, window, stride, asr, max_duration=None):
     """The ETA line, the segment count the progress bar fills, and the files
     whose probe failed here, which the index pass marks failed without waiting
     on the same hung probe a second time."""
-    from .calibrate import calibrate, estimate, load_rate
+    from .calibrate import estimate
 
-    rate = load_rate(data_dir, be.name)
     try:
-        if rate is None:
-            click.echo("calibrating: first index on this machine, measuring its "
-                       "speed once (about a minute)...")
-            rate = calibrate(data_dir, be, pending[0]["path"], log=click.echo)
+        rate = _rate(data_dir, be, pending[0]["path"])
         segments, seconds, eta, failed, too_long = estimate(pending, rate, window, stride,
                                                             max_duration)
     except Exception as e:

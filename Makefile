@@ -97,12 +97,12 @@ test: dev-image
 calibrate: image
 	$(RUN_NO_KEYS) $(IMAGE) calibrate "/videos/$(SUB)" $(PROFILE_OPT) $(ARGS)
 
-index: image
-	$(RUN_NO_KEYS) $(IMAGE) index "/videos/$(SUB)" $(PROFILE_OPT) $(ARGS)
-
-# A command that can spend asks first, which needs the terminal's input. With --yes it
-# does not, and leaves the input alone, so that a shell loop can call it.
+# A command that can take hours or spend asks first, which needs the terminal's input.
+# With --yes it does not, and leaves the input alone, so that a shell loop can call it.
 ASK = $(if $(filter --yes,$(ARGS)),,-i)
+
+index: image
+	$(RUN_NO_KEYS) $(ASK) $(IMAGE) index "/videos/$(SUB)" $(PROFILE_OPT) $(ARGS)
 
 # Captions an index that already exists. Can spend, as `mark` and `probe RANKER=jev` can;
 # ARGS=--yes spends without asking.
