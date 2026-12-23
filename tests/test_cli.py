@@ -400,7 +400,7 @@ def test_a_no_leaves_the_segments_as_they_are_beside_a_new_copy_or_another_model
     # Identical files share their segments, so indexing the copy would replace them.
     shutil.copy(synthetic_video, folder / "copy.mp4")
     no = index("n\n", "--window", "4")
-    assert "left as is: 1 video(s)" in no.output and "'indexed': 0" in no.output
+    assert "left as is: 2 video(s)" in no.output and "'indexed': 0" in no.output
     assert SegmentStore(data_dir, "mock").segments() == first
     (folder / "copy.mp4").unlink()
 
@@ -911,15 +911,13 @@ def test_a_copy_that_leaves_takes_no_segments_from_the_other(tmp_path, synthetic
 
 
 @requires_ffmpeg
-def test_a_copy_indexed_with_another_length_does_not_replace_the_segments_unnoticed(
-        tmp_path, synthetic_video):
+def test_a_copy_does_not_change_the_length_of_the_segments_unasked(tmp_path, synthetic_video,
+                                                                   monkeypatch):
     from moment_miner.store import SegmentStore
 
     def index(folder, *options, answer=""):
-        result = CliRunner().invoke(main, ["--data-dir", str(data_dir), "index", str(folder), "--backend",
-                                           "mock", "--no-asr", "--no-estimate", *options], input=answer)
-        assert result.exit_code == 0, result.output
-        return result.output
+        return CliRunner().invoke(main, ["--data-dir", str(data_dir), "index", str(folder), "--backend",
+                                         "mock", "--no-asr", *options], input=answer).output
 
     def segments():
         return sorted((s["path"], s["t0"], s["t1"]) for s in SegmentStore(data_dir, "mock").segments())
@@ -929,20 +927,28 @@ def test_a_copy_indexed_with_another_length_does_not_replace_the_segments_unnoti
     copy = tmp_path / "other" / "copy.mp4"
     copy.parent.mkdir()
     shutil.copy(synthetic_video, copy)
-    replacing = index(copy.parent, *short)
-    assert "'indexed': 1" in replacing and "left as is" not in replacing
+    no = index(copy.parent, *short, "--max-duration", "60", answer="n\n")
+    assert ("1 video(s) need indexing again (settings differ: win 8.0 -> 4.0, stride 4.0 -> 3.0), "
+            "which replaces the segments they have") in no
+    assert re.search(r"Index these 1 video\(s\) again, ~\d+\.\d min\?", no)
+    assert "left as is: 1 video(s) outside" in no and segments() == first
+
+    yes = index(copy.parent, *short, answer="y\n")
+    assert "'indexed': 1" in yes and "outside" not in yes
     replaced = segments()
     assert {(path, round(t1 - t0)) for path, t0, t1 in replaced} == {(str(copy), 4)}
 
-    no = index(folder, answer="n\n")
-    assert ("1 video(s) need indexing again (settings differ: win 4.0 -> 8.0, stride 3.0 -> 4.0), "
-            "which replaces the segments they have") in no
+    assert "(settings differ: win 4.0 -> 8.0, stride 3.0 -> 4.0)" in index(folder, answer="n\n")
     assert segments() == replaced
-    assert "'indexed': 1" in index(folder, answer="y\n")
-    assert segments() == first
-    assert "win 8.0 -> 4.0, stride 4.0 -> 3.0" in index(copy.parent, *short, answer="n\n")
+    assert "'indexed': 1" in index(folder, answer="y\n") and segments() == first
     # The segments it shares have the length asked for.
     assert "'indexed': 0" in index(copy.parent)
+
+    # Stopped before the other length is complete, neither folder counts as indexed.
+    with monkeypatch.context() as m:
+        m.setattr(SegmentStore, "delete_copies", lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+        index(copy.parent, *short, "--yes")
+    assert "'indexed': 1" in index(folder) and segments() == first
 
 
 @requires_ffmpeg
