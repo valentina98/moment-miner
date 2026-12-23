@@ -273,7 +273,7 @@ def test_join_goes_with_no_other_way_to_cut(tmp_path, option):
 
 
 @pytest.mark.parametrize("segments, message", [
-    ([], "no segment to join"), ([(4.0, None)], "no segment to join"),
+    ([], "no segment to cut"), ([(4.0, None)], "no segment to cut"),
     ([(1.0, 2.0), (4.0, 4.0)], "nothing to cut from 4.000 to 4.000 s"),
     ([(1.0, 2.0), (25.0, 30.0)], "nothing to cut from 25.000 to 10.000 s")])
 def test_a_project_that_cannot_be_joined_whole_is_not_joined(tmp_path, monkeypatch, segments, message):

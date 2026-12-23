@@ -107,13 +107,13 @@ LOSSLESSCUT_PROJECT = """{
 """
 
 
-def test_a_losslesscut_project_reads_as_its_video_and_the_segments_it_would_export(tmp_path):
+def test_a_losslesscut_project_reads_as_its_video_and_selected_segments(tmp_path):
     (tmp_path / "a.mp4").write_bytes(b"x")
     project = tmp_path / "a-proj.llc"
     project.write_text(LOSSLESSCUT_PROJECT)
     video, segments = read_project(project)
     assert video == str(tmp_path / "a.mp4")
-    assert segments == [(1.5, 2.5, "kong vault? #2"), (7.25, 9.0, "")]
+    assert segments == [(1.5, 2.5, "kong vault? #2"), (7.25, 9.0, ""), (8.0, None, "look here again")]
 
 
 def test_a_project_naming_no_video_is_refused(tmp_path):
@@ -200,6 +200,16 @@ def test_cut_records_a_taken_name_and_goes_on(tmp_path, monkeypatch):
     project.write_text(LOSSLESSCUT_PROJECT)
     written, taken, failed = cut_project(project, tmp_path / "out")
     assert (len(written), taken, failed) == (1, [str(tmp_path / "out" / "02_taken.mp4")], [])
+
+
+def test_cut_says_when_a_project_holds_only_markers(tmp_path, monkeypatch):
+    calls = _fake_cuts(monkeypatch)
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    project = tmp_path / "a-proj.llc"
+    project.write_text("{version: 2, mediaFileName: 'a.mp4', cutSegments: [{start: 3, name: ''}]}")
+    with pytest.raises(click.ClickException, match="has no segment to cut"):
+        cut_project(project, tmp_path / "out")
+    assert calls == []
 
 
 def test_cut_refuses_a_project_whose_video_is_gone(tmp_path):

@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 from collections import defaultdict
@@ -368,9 +369,10 @@ RANK = re.compile(r"#(\d+)\s*$")
 def read_project(project: str | Path) -> tuple[str, list[tuple[float, float | None, str]]]:
     """A LosslessCut project's video and its segments as (start, end, name).
 
-    LosslessCut saves JSON5. What it would not export is left out here too:
-    segments with `selected: false`, and markers, which have no end. In a
-    version 1 project, older than markers, no end means the video's end.
+    LosslessCut saves JSON5; segments it would not export (`selected: false`)
+    are left out here too. An end of None is a marker, a point that LosslessCut
+    never exports. In a version 1 project, older than markers, a missing end
+    means the video's end and is returned as infinity.
     The video is resolved the way LosslessCut does, from the project's folder
     on the host, then mapped back into the container.
     """
@@ -380,10 +382,10 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float | No
             raise click.ClickException(f"{on_host(project)}: names no video (mediaFileName)")
         video = in_container(os.path.normpath(
             os.path.join(os.path.dirname(on_host(project)), data["mediaFileName"])))
+        no_end = math.inf if data.get("version") == 1 else None
         segments = [(float(s.get("start", 0.0)),
-                     None if s.get("end") is None else float(s["end"]), str(s.get("name") or ""))
-                    for s in data.get("cutSegments", []) if s.get("selected", True)
-                    and (s.get("end") is not None or data.get("version") == 1)]
+                     no_end if s.get("end") is None else float(s["end"]), str(s.get("name") or ""))
+                    for s in data.get("cutSegments", []) if s.get("selected", True)]
     except (ValueError, TypeError, AttributeError, RecursionError) as e:
         # Not JSON5, or JSON5 of another shape or nested without end.
         raise click.ClickException(
@@ -408,8 +410,11 @@ def _open_project(project: str | Path, find: Callable[[str | Path, str], str | N
     except Exception as e:
         raise click.ClickException(
             f"{on_host(project)}: its video {on_host(video)} cannot be read ({e})") from e
-    return video, [(start, duration if end is None else min(end, duration), name)
-                   for start, end, name in segments]
+    segments = [(start, min(end, duration), name) for start, end, name in segments
+                if end is not None]
+    if not segments:
+        raise click.ClickException(f"{on_host(project)}: has no segment to cut")
+    return video, segments
 
 
 def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
@@ -455,8 +460,6 @@ def join_project(project: str | Path, out_dir: str | Path,
             raise click.ClickException(
                 f"{on_host(project)}: nothing to cut from {start:.3f} to {end:.3f} s")
     parts = merge_spans((start, end) for start, end, _ in segments)
-    if not parts:
-        raise click.ClickException(f"{on_host(project)}: has no segment to join")
     out = str(output_folder(out_dir) / (Path(project).stem + Path(video).suffix))
     with _new_clip(out) as part:
         try:

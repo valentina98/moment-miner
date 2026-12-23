@@ -59,9 +59,7 @@ def world(tmp_path, synthetic_video):
 
 
 def _llc(path, video, *segments):
-    # Only in version 1 does a segment without an end run to the video's end.
-    version = 2 if all(b for _, b in segments) else 1
-    path.write_text(json.dumps({"version": version, "mediaFileName": str(video), "cutSegments": [
+    path.write_text(json.dumps({"version": 2, "mediaFileName": str(video), "cutSegments": [
         {"start": a, "end": b} if b else {"start": a} for a, b in segments]}))
 
 
