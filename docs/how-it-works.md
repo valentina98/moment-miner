@@ -35,6 +35,10 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 Every file the tool writes passes one check, `moment_miner/guard.py`. It refuses to replace a video, and it refuses any path outside the data folder and the output folders you named. A clip, a project, a CSV file or a page is written under a name that starts with `.partial-` and renamed when it is complete. A `.partial-` file left by a crash is never indexed and can be deleted.
 
+## What it sends
+
+Indexing and search work on your machine. Only the paid commands send anything about your videos: `mm caption` and `mm mark` send stills to Anthropic, `mm probe --ranker jev` sends captions to TypeSafe. The models are downloaded from Hugging Face, which later runs ask whether they have changed. The usage reports that the speech library, onnxruntime, sends to Microsoft by default are switched off.
+
 ## Models
 
 The embedding model is behind one interface, `moment_miner/embeddings/base.py`. `siglip` is the one in use; `mock` is for the tests. A new one must return vectors of length 1, because search relies on it.
