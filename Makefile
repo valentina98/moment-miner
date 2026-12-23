@@ -133,9 +133,9 @@ eval: image
 status: image
 	$(RUN_NO_KEYS) $(IMAGE) status $(PROFILE_OPT) $(ARGS)
 
-# Gets the keys, to say whether each one is set.
+# Gets the keys, to say whether the one for captions is set.
 models: image
-	$(RUN) $(IMAGE) models $(ARGS)
+	$(RUN) $(IMAGE) models $(PROFILE_OPT) $(ARGS)
 
 # Asks before removing (-i for the answer); ARGS=--yes removes without asking. VIDEOS
 # must be the folder the index was built from, or every video looks missing.

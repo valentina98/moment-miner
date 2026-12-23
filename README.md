@@ -44,7 +44,7 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 | `mm status` | show what is indexed; `--errors` lists the videos that failed or break off |
 | `mm prune [FOLDER]` | remove videos from the index whose file is gone |
 | `mm calibrate VIDEO` | measure this machine's speed, for the time estimate of `mm index` |
-| `mm models` | show the model behind each step, what it needs, and whether it runs on this machine |
+| `mm models` | show the default model of each step, what it needs, and whether it runs on this machine |
 
 `mm` lives in the container. Most commands have a `make` target of the same name, which takes:
 

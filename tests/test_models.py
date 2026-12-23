@@ -13,14 +13,15 @@ def _models(monkeypatch, gb):
     return dict(part.split(": ", 1) for part in result.output.split("\n\n"))
 
 
-def test_a_model_above_the_machines_memory_cannot_run_and_says_what_it_needs(monkeypatch):
+def test_too_little_memory_is_said_but_does_not_rule_a_model_out(monkeypatch):
     monkeypatch.setattr(models, "find_spec", lambda name: name)
     small = _models(monkeypatch, 2.0)
     for m in models.MODELS:
         if m.ram_gb:
-            assert (f"runs here: no, less memory than recommended (2.0 of {m.ram_gb} GB)"
-                    in small[m.step])
-    assert all("runs here: yes" in _models(monkeypatch, 16.0)[m.step]
+            assert f"{m.ram_gb} GB of memory recommended" in small[m.step]
+            assert "runs here: yes, with less memory than recommended" in small[m.step]
+    large = _models(monkeypatch, 16.0)
+    assert all(large[m.step].rstrip().endswith("runs here: yes")
                for m in models.MODELS if m.ram_gb)
 
 

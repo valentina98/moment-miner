@@ -1,4 +1,4 @@
-"""The model behind each step, and whether this machine can run it."""
+"""The default model of each step, and whether this machine can run it."""
 
 import os
 from dataclasses import dataclass
@@ -18,7 +18,7 @@ class Model:
     modules: tuple[str, ...]  # what it imports
     # Local ones: the memory `mm index` with it used on a folder of mostly 4K
     # videos, rounded up, and its download, as (Hugging Face repo, its weights,
-    # GB). A short video runs in half of that memory.
+    # GB). Less is no obstacle: a short video was indexed with 1 GB.
     ram_gb: int = 0
     download: tuple[str, str, float] | None = None
     # Hosted ones: the environment variable that holds the key.
@@ -66,6 +66,4 @@ def missing(model: Model) -> list[str]:
         lacks.append(f"{model.key} is not set")
     lacks += [f"the Python module {m} is not installed" for m in model.modules
               if find_spec(m) is None]
-    if model.ram_gb > memory_gb():
-        lacks.append(f"less memory than recommended ({memory_gb():.1f} of {model.ram_gb} GB)")
     return lacks
