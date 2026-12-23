@@ -57,7 +57,11 @@ Three things are left out on purpose. **Outcome** — clean landing, bail, slip 
 
 `mm caption` and `mm mark` use `ANTHROPIC_API_KEY`, from the environment or, through `make`, from `.env`. It spends money, so it is used only with `--allow-paid` and `--paid-budget-usd` above zero: a key alone may be there for another tool and is not consent. Without a key, or without both options, the command stops with one error before any frame is sent. A key the API refuses stops the run at the first request, and the captions bought so far are kept. So does running out of API credits or reaching a spend limit: the error line gives the API's reason, and the same command run again later buys only what is missing. With `--force` it buys everything again.
 
-The budget is a gate, not a meter: it is checked before the first request and nothing counts dollars as the pass runs.
+**The budget stops the run.** Each reply says how many tokens it used; `mm` prices them and adds them up, a second request for the same segment and a reply it then rejects included. Once the sum reaches `--paid-budget-usd`, no further request is sent: the command ends with one error line that gives the amount spent, and what was bought is kept. The same command run again starts a new budget and buys only what is missing. That includes a segment whose first reply lacked an axis just as the budget ran out: it is stored only after its second request, so its first is paid for twice. With `--force` every run starts again at the first video, so its budget has to cover the whole folder. A run that ends normally prints `spent: $…` as well.
+
+**A run can pass the budget by the cost of one request**, because a request's cost is known only after its reply. For a default caption (an 8 s segment, eight 16:9 stills) that is at most $0.005 on Haiku 5.5 and $0.45 on Fable 5; nearly all of it is the 8,392-token reply limit, which an ordinary caption stays far under. For `mm mark` it grows with the video: the longest one request can hold, 81 minutes, costs at most about $0.21 on Haiku 5.5 and $4.30 on Fable 5. A request that times out reports no tokens, so each of its three tries is counted as a reply of full length, without its prompt. That covers a caption, whose prompt costs far less than such a reply, but not `mm mark` on a long video, whose prompt is most of the cost. A try that is followed by an answer, and a request whose connection drops, are not counted; the Console shows the exact bill.
+
+The prices are a table in `moment_miner/captions.py` (`PRICES`). A model that is not in it is refused before the first request, with an error that names the models that are.
 
 `mm index` needs no key, and never spends.
 
@@ -86,7 +90,7 @@ Thinking stays at the model's default, because less of it loses fields. Haiku 5.
 | Effort `low` | 13 of 30 | 112 | 1.4 |
 | Thinking off | 6 of 30 | 56 | 1.2 |
 
-Prices read from Anthropic's model pricing 2026-06-24 (Haiku 5.5: 2026-12-10); re-check before a bulk run. Prompt caching does not help — every image is unique. The Batch API's 50% does; `mm` does not use it yet.
+Prices read from [Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing) 2026-12-22; re-check before a bulk run, and correct `PRICES` when one has changed, because the budget is counted with it. Prompt caching does not help — every image is unique. The Batch API's 50% does; `mm` does not use it yet.
 
 ## Running it
 

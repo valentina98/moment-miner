@@ -302,6 +302,7 @@ def caption_indexed(
                       for r in rows if cached.get(r["id"]) is None and r["id"] not in skip)
         log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, "
             f"{to_send} stills to send)")
+        cut_short = True
         try:
             for r in sorted(rows, key=lambda r: r["t0"]):
                 if r["id"] in skip:
@@ -322,6 +323,7 @@ def caption_indexed(
                 if not feeds_search:
                     continue
                 _write_caption(manifest, store, r, axes)
+            cut_short = False
             counts["videos"] += 1
         except MissingCaptionCredentials as e:
             # Every later request would be refused too, so the run stops here,
@@ -332,7 +334,11 @@ def caption_indexed(
             counts["errors"] += 1
             log(f"    ERROR: {e}")
         finally:
-            cache.vote(rows[0]["video_id"])
+            # The vote replaces each segment's own value, so a vote over half a
+            # video would weigh as that many equal votes in the run that buys
+            # the rest. That run votes over all of it.
+            if not cut_short:
+                cache.vote(rows[0]["video_id"])
             # The vote can change rows already written, so the store is
             # refreshed from the cache rather than from the per-segment pass.
             if feeds_search:
@@ -390,6 +396,9 @@ def mark_indexed(
             if n > MAX_GRIDS * COLS * COLS:
                 raise RuntimeError(f"{n} stills do not fit one request "
                                    f"({MAX_GRIDS} grids of {COLS * COLS})")
+            # Asked per video too, so that a spent budget ends the run before a
+            # whole video is decoded for a request that will not be sent.
+            backend.preflight()
             stills = extract_stills(path, times, TILE_W)
             # Tiles are numbered in order, so a missing still would move every
             # later number onto the wrong second.

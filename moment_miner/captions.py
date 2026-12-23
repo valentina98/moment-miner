@@ -84,6 +84,40 @@ OUT_OF_FUNDS = ("You have reached your specified API usage limits",
                 "You have reached your specified workspace API usage limits",
                 "Your credit balance is too low",
                 "enforced_spend_limit_reached", "contract_spend_limit_reached")
+# Dollars per million input and output tokens, read 2026-12-22 from
+# https://platform.claude.com/docs/en/about-claude/pricing
+# A model missing here is refused: its spending could not be held to a budget.
+# revisit: Anthropic changes a price or releases a model
+PRICES = {
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-haiku-4-5": (1, 5),
+    "claude-sonnet-5-6": (2, 10),
+    "claude-sonnet-5-5": (2, 10),
+    "claude-sonnet-5": (2, 10),
+    "claude-sonnet-4-6": (3, 15),
+    "claude-opus-5-6": (4, 20),
+    "claude-opus-5-5": (4, 20),
+    "claude-opus-5": (5, 25),
+    "claude-opus-4-8": (5, 25),
+    "claude-opus-4-7": (5, 25),
+    "claude-opus-4-6": (5, 25),
+    "claude-opus-4-5": (5, 25),
+    "claude-fable-5-2": (8, 40),
+    "claude-fable-5-1": (10, 50),
+    "claude-fable-5": (10, 50),
+}
+# What a request costs, reply included, when its prompt is over this length.
+LONG_PROMPT_TOKENS = 100_000
+LONG_PROMPT_PRICES = {"claude-haiku-5-5": (0.50, 2.50)}
+
+
+def model_price(model: str, input_tokens: int = 0) -> tuple[float, float] | None:
+    """Dollars per million input and output tokens for a request of this
+    length, or None for a model whose price is not known."""
+    name = re.sub(r"-\d{8}$", "", model)  # a dated id is the same model
+    if input_tokens > LONG_PROMPT_TOKENS and name in LONG_PROMPT_PRICES:
+        return LONG_PROMPT_PRICES[name]
+    return PRICES.get(name)
 
 
 def prompt_axes(prompt: str) -> tuple[str, ...]:
@@ -248,7 +282,8 @@ def load_prompt(name_or_path: str = DEFAULT_PROMPT) -> str:
 
 class MissingCaptionCredentials(RuntimeError):
     """No request can be paid for: no key is set, spending was not allowed, the
-    API refused the key, or its credits or a spend limit ran out."""
+    model's price is not known, the budget is spent, the API refused the key,
+    or its credits or a spend limit ran out."""
 
 
 class CaptionBackend(ABC):
@@ -257,6 +292,8 @@ class CaptionBackend(ABC):
     name: str
     # Replies that still missed an axis after a retry, over the backend's life.
     unfilled: int = 0
+    # What the replies cost, over the backend's life.
+    spent_usd: float = 0.0
 
     @abstractmethod
     def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
@@ -268,12 +305,8 @@ class CaptionBackend(ABC):
         raise NotImplementedError(f"{self.name} cannot answer a question about images")
 
     def preflight(self) -> None:
-        """Resolve credentials before indexing starts.
-
-        Without this a missing key surfaces on the first segment, inside the
-        per-video error handler, which marks every video `error` in the
-        manifest for what is a config mistake.
-        """
+        """Raise MissingCaptionCredentials when the next request could not be
+        paid for, so a pass can ask before it decodes any still."""
 
 
 class MockCaptionBackend(CaptionBackend):
@@ -317,8 +350,8 @@ def resolve_api_key(env=None, *, allow_paid: bool = False,
     A key alone is not consent: it may be exported for another tool, and the
     Makefile passes it into the container.
 
-    The budget is a gate, not a meter: nothing here counts dollars as the pass
-    runs.
+    This only checks that a budget was given; ClaudeCaptionBackend counts what
+    the replies cost and stops at it.
     """
     key = (os.environ if env is None else env).get("ANTHROPIC_API_KEY", "").strip()
     if not key:
@@ -361,13 +394,23 @@ class ClaudeCaptionBackend(CaptionBackend):
         return self._client
 
     def preflight(self) -> None:
+        if model_price(self.model) is None:
+            raise MissingCaptionCredentials(
+                f"the price of {self.model!r} is not known, so its spending cannot be held "
+                f"to --paid-budget-usd. Models with a known price: {', '.join(PRICES)}.")
         self.client
+        if self._paid_budget_usd is not None and self.spent_usd >= self._paid_budget_usd:
+            raise MissingCaptionCredentials(
+                f"--paid-budget-usd {self._paid_budget_usd:g} is reached: this run spent "
+                f"${self.spent_usd:.4f}. Run the command again to buy what is missing; what "
+                "was bought so far is kept, and --force would buy it again.")
 
     def _create(self, messages: list, max_tokens: int):
         import anthropic
 
+        self.preflight()
         try:
-            return self.client.messages.create(
+            response = self.client.messages.create(
                 model=self.model, max_tokens=max_tokens, messages=messages)
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
             raise MissingCaptionCredentials(
@@ -382,6 +425,21 @@ class ClaudeCaptionBackend(CaptionBackend):
                 f"the API credits or a spend limit ran out ({e}). Run the command again "
                 "once the account can spend; what was bought so far is kept, and --force would "
                 "buy it again.") from e
+        except anthropic.APITimeoutError:
+            # No reply, so no token count, and Anthropic's docs do not say that
+            # an abandoned request is free. Each try of the SDK counts as a
+            # reply of full length, so a run of timeouts still ends at the budget.
+            self._spend(0, max_tokens * (1 + self.client.max_retries))
+            raise
+        self._spend(response.usage.input_tokens, response.usage.output_tokens)
+        return response
+
+    def _spend(self, input_tokens: int, output_tokens: int) -> None:
+        per_input, per_output = model_price(self.model, input_tokens)
+        cost = (input_tokens * per_input + output_tokens * per_output) / 1e6
+        # Rounded because float sums fall short: ten times 0.1 is under 1.0,
+        # which would let one more request through at the budget.
+        self.spent_usd = round(self.spent_usd + cost, 10)
 
     def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
         content = [

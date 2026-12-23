@@ -11,6 +11,7 @@ import pytest
 
 from moment_miner.captions import (
     AXES,
+    PRICES,
     CaptionCache,
     ClaudeCaptionBackend,
     MissingCaptionCredentials,
@@ -22,6 +23,7 @@ from moment_miner.captions import (
     fills_axes,
     joined,
     load_prompt,
+    model_price,
     parse_axes,
     prompt_axes,
     prompt_names,
@@ -37,6 +39,10 @@ def frames(n=8, h=48, w=64):
     return np.zeros((n, h, w, 3), dtype=np.uint8)
 
 
+def usage(input_tokens=1000, output_tokens=100):
+    return types.SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens)
+
+
 class FakeMessages:
     """Stands in for client.messages — records the request, returns one block."""
 
@@ -47,7 +53,7 @@ class FakeMessages:
     def create(self, **kwargs):
         self.calls.append(kwargs)
         block = types.SimpleNamespace(type="text", text=self.text)
-        return types.SimpleNamespace(content=[block])
+        return types.SimpleNamespace(content=[block], usage=usage())
 
 
 def fake_client(text="a person vaults a rail in a concrete plaza"):
@@ -473,6 +479,8 @@ def test_a_caption_request_that_never_answers_fails_its_video_not_the_pass(
         server.close()
     assert counts["errors"] == 1 and counts["captioned"] == 0
     assert held, "the request never reached the server"
+    # Each try is counted as a reply of full length, at $0.50 per million tokens.
+    assert be.spent_usd == round(len(held) * be.max_tokens * 0.50 / 1e6, 10)
 
 
 @contextlib.contextmanager
@@ -522,6 +530,15 @@ SPEND_LIMIT = _error(400, "invalid_request_error", "You have reached your specif
 NO_CREDITS = _error(400, "invalid_request_error", "Your credit balance is too low to access the "
                     "Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.")
 BAD_IMAGE = _error(400, "invalid_request_error", "Could not process image")
+CAPTION = "kong vault, one person, plaza, sunny, rail"
+
+
+def _bought(text, output_tokens=1):
+    """A reply; a million output tokens cost $0.50 on the default model."""
+    return 200, {"id": "msg_1", "type": "message", "role": "assistant",
+                 "model": "claude-haiku-5-5", "stop_reason": "end_turn", "stop_sequence": None,
+                 "usage": {"input_tokens": 0, "output_tokens": output_tokens},
+                 "content": [{"type": "text", "text": text}]}
 
 
 @requires_ffmpeg
@@ -570,7 +587,7 @@ def _add_first_video(synthetic_video):
                    check=True, capture_output=True)
 
 
-def _mm(monkeypatch, tmp_path, command, folder):
+def _mm(monkeypatch, tmp_path, command, folder, *args):
     from click.testing import CliRunner
 
     from moment_miner.cli import main
@@ -578,7 +595,7 @@ def _mm(monkeypatch, tmp_path, command, folder):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     return CliRunner().invoke(main, [
         "--data-dir", str(tmp_path / "data"), command, str(folder), "--backend", "mock",
-        "--allow-paid", "--paid-budget-usd", "1"])
+        "--allow-paid", "--paid-budget-usd", "1", *args])
 
 
 @requires_ffmpeg
@@ -612,17 +629,54 @@ def test_captions_bought_before_the_credits_ran_out_are_kept_and_indexed(
         tmp_path, synthetic_video, monkeypatch):
     _add_first_video(synthetic_video)
     _, store = _indexed(tmp_path, synthetic_video)
-    bought = (200, {"id": "msg_1", "type": "message", "role": "assistant",
-                    "model": "claude-haiku-5-5", "stop_reason": "end_turn", "stop_sequence": None,
-                    "usage": {"input_tokens": 1, "output_tokens": 1},
-                    "content": [{"type": "text",
-                                 "text": "kong vault, one person, plaza, sunny, rail"}]})
-    with _api(monkeypatch, bought, SPEND_LIMIT) as seen:
+    with _api(monkeypatch, _bought(CAPTION), SPEND_LIMIT) as seen:
         result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
     assert result.exit_code == 1 and len(seen) == 2, result.output
     assert [r["action"] for r in CaptionCache(tmp_path / "data").rows()] == ["kong vault"]
     assert [Path(r["path"]).name for r in _fts(store, "kong")] == ["first.mp4"]
     assert store.table.index_stats("text_idx").num_unindexed_rows == 0
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("command, reply, requests, spent, spent_after", [
+    # Three segments at $0.60: the second request passes the $1 budget.
+    ("caption", _bought(CAPTION, 1_200_000), 2, "$1.2000", "$0.6000"),
+    # Two videos at $1.00: the first reaches it exactly. So does the second
+    # run's only request, which leaves nothing to buy, so that run ends normally.
+    ("mark", _bought("1", 2_000_000), 1, "$1.0000", "$1.0000"),
+])
+def test_a_spent_budget_ends_the_command_and_the_next_run_buys_the_rest(
+        tmp_path, synthetic_video, monkeypatch, command, reply, requests, spent, spent_after):
+    _add_first_video(synthetic_video)
+    _indexed(tmp_path, synthetic_video)
+    with _api(monkeypatch, reply) as seen:
+        result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent)
+        assert result.exit_code == 1 and len(seen) == requests, result.output
+        [line] = [l for l in result.output.splitlines() if "error:" in l.lower()]
+        assert line.startswith("Error: ") and f"spent {spent}" in line
+        assert "what was bought so far is kept" in line
+
+        result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent)
+        assert result.exit_code == 0 and len(seen) == requests + 1, result.output
+        assert f"spent: {spent_after}" in result.output
+
+        result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent)
+        assert result.exit_code == 0 and len(seen) == requests + 1, result.output
+        assert "spent: $0.0000" in result.output
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("command", ["caption", "mark"])
+def test_a_model_without_a_known_price_is_refused_before_any_request(
+        tmp_path, synthetic_video, monkeypatch, command):
+    _indexed(tmp_path, synthetic_video)
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent,
+                     "--model", "claude-haiku-9")
+    assert result.exit_code == 1 and seen == [], result.output
+    [line] = [l for l in result.output.splitlines() if "error:" in l.lower()]
+    assert line.startswith("Error: ") and "'claude-haiku-9'" in line
+    assert all(model in line for model in PRICES)
 
 
 @requires_ffmpeg
@@ -855,7 +909,7 @@ def replies(*texts):
     def create(**kwargs):
         client.messages.calls.append(kwargs)
         block = types.SimpleNamespace(type="text", text=queue.pop(0))
-        return types.SimpleNamespace(content=[block])
+        return types.SimpleNamespace(content=[block], usage=usage())
 
     client.messages.create = create
     return client
@@ -869,6 +923,51 @@ def test_a_reply_missing_an_axis_is_asked_again():
     be = ClaudeCaptionBackend("claude-haiku-4-5", client=client)
     assert be.caption(frames(8), span=8.0)["who"] == "a man"
     assert len(client.messages.calls) == 2 and be.unfilled == 0
+
+
+def test_a_request_is_priced_by_its_model_and_its_own_prompt_length():
+    assert model_price("claude-haiku-5-5", 100_000) == (0.10, 0.50)
+    assert model_price("claude-haiku-5-5", 100_001) == (0.50, 2.50)
+    assert model_price("claude-opus-5-6", 100_001) == (4, 20)
+    assert model_price("claude-haiku-4-5-20251001") == (1, 5)
+    assert model_price("claude-haiku-9") is None
+
+
+# The fake usage, 1,000 tokens in and 100 out, costs $0.0015 on Haiku 4.5.
+
+def test_the_second_ask_is_counted():
+    be = ClaudeCaptionBackend("claude-haiku-4-5", client=replies(SEMICOLONS, SEMICOLONS))
+    be.caption(frames(1), span=1.0)
+    assert be.spent_usd == 0.003
+
+
+def test_a_reply_cut_off_at_the_limit_is_counted():
+    reply = types.SimpleNamespace(stop_reason="max_tokens", content=[], usage=usage())
+    client = types.SimpleNamespace(messages=types.SimpleNamespace(create=lambda **k: reply))
+    be = ClaudeCaptionBackend("claude-haiku-4-5", client=client)
+    with pytest.raises(RuntimeError, match="cut off"):
+        be.caption(frames(1), span=1.0)
+    assert be.spent_usd == 0.0015
+
+
+def test_a_budget_the_first_ask_reached_stops_the_second():
+    client = replies(SEMICOLONS, SEMICOLONS)
+    be = ClaudeCaptionBackend("claude-haiku-4-5", client=client, paid_budget_usd=0.0015)
+    with pytest.raises(MissingCaptionCredentials, match=r"spent \$0\.0015"):
+        be.caption(frames(1), span=1.0)
+    assert len(client.messages.calls) == 1
+
+
+def test_ten_replies_of_ten_cents_reach_a_budget_of_a_dollar():
+    """A plain float sum of ten times 0.1 is 0.9999999999999999."""
+    reply = types.SimpleNamespace(content=[types.SimpleNamespace(type="text", text=CAPTION)],
+                                  usage=usage(100_000, 0))
+    client = types.SimpleNamespace(messages=types.SimpleNamespace(create=lambda **k: reply))
+    be = ClaudeCaptionBackend("claude-haiku-4-5", client=client, paid_budget_usd=1.0)
+    for _ in range(10):
+        be.caption(frames(1), span=1.0)
+    with pytest.raises(MissingCaptionCredentials, match="is reached"):
+        be.caption(frames(1), span=1.0)
 
 
 def test_a_caption_request_leaves_room_for_thinking():
@@ -887,7 +986,7 @@ def test_a_caption_cut_off_at_the_limit_fails_its_video_and_stores_nothing(
 
     def create(**kwargs):
         client.messages.calls.append(kwargs)
-        return types.SimpleNamespace(stop_reason="max_tokens",
+        return types.SimpleNamespace(stop_reason="max_tokens", usage=usage(),
                                      content=[types.SimpleNamespace(type="thinking", thinking="")])
 
     client.messages.create = create
@@ -1007,6 +1106,40 @@ def test_an_abstention_never_wins_the_vote(tmp_path):
                 "things": "t"}, "mock")
     sc.vote("v")
     assert sc.get("v:0.0")["light"] == "night"
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("fault", [MissingCaptionCredentials("the budget is reached"),
+                                   RuntimeError("the API is overloaded")])
+def test_a_video_captioned_over_two_runs_is_voted_on_as_a_whole(tmp_path, synthetic_video, fault):
+    import subprocess
+
+    from moment_miner.indexer import caption_indexed
+
+    video = tmp_path / "long" / "long.mp4"
+    video.parent.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "3", "-i", str(synthetic_video),
+                    "-c", "copy", "-t", "20", str(video)], check=True, capture_output=True)
+    manifest, store = _indexed(tmp_path, video)
+
+    class Lights(MockCaptionBackend):
+        def __init__(self, *lights):
+            self.lights = list(lights)
+
+        def caption(self, frames, span):
+            if not self.lights:
+                raise fault
+            return {**super().caption(frames, span), "light": self.lights.pop(0)}
+
+    def run(*lights):
+        caption_indexed(manifest, store, Lights(*lights), video.parent,
+                        data_dir=tmp_path / "data", log=lambda *a: None)
+        return [r["light"] for r in CaptionCache(tmp_path / "data").rows()]
+
+    with contextlib.suppress(MissingCaptionCredentials):
+        run("sunny", "overcast")
+    assert [r["light"] for r in CaptionCache(tmp_path / "data").rows()] == ["sunny", "overcast"]
+    assert run("overcast", "overcast") == ["overcast"] * 4
 
 
 @requires_ffmpeg

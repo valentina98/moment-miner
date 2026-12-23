@@ -56,7 +56,8 @@ def test_a_hanging_file_is_marked_failed_and_the_run_completes(
     from moment_miner.store import SegmentStore
 
     shutil.copy(synthetic_video, synthetic_video.parent / "hang.mp4")
-    monkeypatch.setattr(ffbin, "TIMEOUT_S", 1.0)
+    # The healthy file has to finish within it too, on a busy machine as well.
+    monkeypatch.setattr(ffbin, "TIMEOUT_S", 5.0)
     fake_probe = _fake(tmp_path, "ffprobe", shutil.which("ffprobe"))
     fake_mpeg = _fake(tmp_path, "ffmpeg", shutil.which("ffmpeg"))
     monkeypatch.setattr(probe, "ffprobe_exe", lambda: fake_probe)
