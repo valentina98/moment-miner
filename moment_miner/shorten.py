@@ -20,7 +20,7 @@ from .ffbin import ffmpeg_exe
 from .frames import extract_stills
 from .guard import output_folder, writable, write_text
 from .hostpaths import in_container, on_host
-from .manifest import VIDEO_EXTS, Manifest, fingerprint
+from .manifest import VIDEO_EXTS, Manifest, checksum
 from .marks import MarkStore
 from .probe import probe
 from .timefmt import fmt_ts
@@ -58,7 +58,7 @@ def fault_of(file: str, expected: float, n_parts: int) -> str | None:
     """What is wrong with a joined video that may replace its original, None
     when it is whole: as long as its parts together, and every frame decodes."""
     if not os.path.isfile(file):
-        return "is not found; if it is in another folder, name that folder with -o"
+        return "is not found there; with `make`, OUT has to name its folder"
     try:
         info = probe(file)
     except Exception as e:
@@ -207,12 +207,12 @@ def _fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
         state = f"{st.st_size} {st.st_mtime_ns}"
         if row["checked"] == state:
             return None
-        try:
-            if fingerprint(file) != row["joined_id"]:
-                return "is not the file that `mm cut --join` wrote"
-        except OSError as e:
-            return f"cannot be opened ({e})"
         log(f"checking {row['file']} from start to end")
+        try:
+            if checksum(file) != row["checksum"]:
+                return "is not the file that `mm cut --join` wrote, or was damaged since"
+        except OSError as e:
+            return f"cannot be read ({e})"
     # Sound can go on after the last picture, and the joined picture cannot.
     try:
         picture = probe(path)["video_duration"] or math.inf

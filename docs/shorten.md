@@ -36,7 +36,7 @@ A video of which more than 90% is worth keeping stays as it is.
 `free-space_<time>.txt` is written when at least one video could go. It holds, largest first:
 
 1. **Nothing worth keeping found.** Two separate questions to the model found nothing in the video. Three stills of each are in the folder of the same name.
-2. **Originals with a shorter version.** Only when the file is the one that `mm cut --join` made from the project of `mm shorten`, it is as long as its parts and plays to its end without errors, and it holds all that is worth keeping: every part of its project as it is now, of a newer answer of `mm mark`, of your labels, and of a LosslessCut project of the video that lies beside it. A project that LosslessCut saved in its working directory is seen only when that is the folder of `-o`. The first run after a join plays each new file once, which takes a while.
+2. **Originals with a shorter version.** Only when the file is byte for byte the one that `mm cut --join` made from the project of `mm shorten`, it is as long as its parts and plays to its end without errors, and it holds all that is worth keeping: every part of its project as it is now, of a newer answer of `mm mark`, of your labels, and of a LosslessCut project of the video that lies beside it. A project that LosslessCut saved in its working directory is seen only when that is the folder of `-o`. The first run after a join plays each new file once, which takes a while.
 
 The list only says what could go. Look at each video before you delete it, by hand.
 

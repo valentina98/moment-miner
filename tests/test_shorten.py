@@ -124,6 +124,7 @@ def test_a_whole_shorter_version_lists_its_original_and_is_checked_once(world, m
     (lambda f: f.unlink(), "is not found"),
     (lambda f: f.write_bytes(f.read_bytes()[:20_000]), "is not the file that `mm cut --join` wrote"),
     (lambda f: shutil.copy(f.parent.parent / "archive" / "test_video.mp4", f), "is not the file"),
+    (lambda f: f.write_bytes(f.read_bytes()[:-1] + b"x"), "or was damaged since"),
 ])
 def test_a_broken_shorter_version_keeps_its_original_off_the_list(world, damage, reason):
     world.joined()
@@ -206,8 +207,8 @@ def test_a_shorter_version_that_cannot_be_opened_does_not_end_the_run(world, mon
         raise OSError("Input/output error")
 
     world.joined()
-    monkeypatch.setattr(module, "fingerprint", unreadable)
-    assert "cannot be opened (Input/output error)" in world.shorten()
+    monkeypatch.setattr(module, "checksum", unreadable)
+    assert "cannot be read (Input/output error)" in world.shorten()
 
 
 @requires_ffmpeg

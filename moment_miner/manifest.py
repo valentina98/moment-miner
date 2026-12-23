@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS shorter_versions (
     video_id TEXT NOT NULL,
     found TEXT NOT NULL,
     file TEXT,
-    joined_id TEXT,
+    checksum TEXT,
     parts TEXT,
     checked TEXT
 );
@@ -95,6 +95,12 @@ def fingerprint(path: str, chunk: int = 1 << 20) -> str:
             f.seek(-chunk, os.SEEK_END)
             h.update(f.read(chunk))
     return h.hexdigest()[:16]
+
+
+def checksum(path: str) -> str:
+    """Of the whole file, unlike `fingerprint`: damage anywhere changes it."""
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def _text(spans: list[tuple[float, float]]) -> str:
@@ -134,13 +140,14 @@ class Manifest:
         """Note the video joined from a project, if `mm shorten` wrote that
         project for the same video. Both are known by their content, because
         cameras repeat names and another file can lie at either path."""
-        joined_id = fingerprint(str(file))
+        whole = checksum(str(file))
         with self.conn:
-            self.conn.execute("INSERT OR IGNORE INTO joined_videos VALUES (?)", (joined_id,))
+            self.conn.execute("INSERT OR IGNORE INTO joined_videos VALUES (?)",
+                              (fingerprint(str(file)),))
             self.conn.execute(
-                "UPDATE shorter_versions SET file = ?, joined_id = ?, parts = ?, checked = NULL"
+                "UPDATE shorter_versions SET file = ?, checksum = ?, parts = ?, checked = NULL"
                 " WHERE project = ? AND video_id = ?",
-                (on_host(Path(file).resolve()), joined_id, _text(parts),
+                (on_host(Path(file).resolve()), whole, _text(parts),
                  on_host(Path(project).resolve()), fingerprint(video)))
 
     def is_joined(self, video_id: str) -> bool:
@@ -176,7 +183,7 @@ class Manifest:
         return rows[0]["path"] if len({r["id"] for r in rows}) == 1 else None
 
     def shorter_versions(self, video_id: str) -> list[dict]:
-        """`project`, `file`, `joined_id` and `checked`, with `found` and
+        """`project`, `file`, `checksum` and `checked`, with `found` and
         `parts` as spans."""
         rows = self.conn.execute(
             "SELECT * FROM shorter_versions WHERE video_id = ? ORDER BY project", (video_id,))
