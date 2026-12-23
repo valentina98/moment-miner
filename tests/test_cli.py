@@ -183,24 +183,77 @@ def test_search_without_output_writes_a_run_folder_named_after_the_query(tmp_pat
     assert [p.name for p in run.iterdir()] == ["test_video-test-pattern.llc"]
 
 
-@requires_ffmpeg
-def test_a_reindex_keeps_the_stored_captions(tmp_path, synthetic_video):
-    from moment_miner.manifest import Manifest
+def _captioned(tmp_path, synthetic_video):
+    data_dir = _indexed(tmp_path, synthetic_video)
+    result = _mm(data_dir, "caption", str(synthetic_video.parent), "--model", "mock",
+                 "--backend", "mock")
+    assert result.exit_code == 0, result.output
+    return data_dir
+
+
+def _search_state(data_dir):
+    """What the caption half of a search reads: each segment's text, and the
+    path its axes are stored under."""
     from moment_miner.store import AxisStore, SegmentStore
 
-    data_dir = _indexed(tmp_path, synthetic_video)
-    axes = {"action": "kong vault", "who": "one person", "scene": "park", "light": "sunny",
-            "things": "rail", "move": ""}
-    AxisStore(data_dir).add([{"id": s["id"], "path": s["path"], "t0": s["t0"], "t1": s["t1"], **axes}
-                             for s in SegmentStore(data_dir, "mock").segments()])
-    Manifest(data_dir / "manifest.db").reset(synthetic_video.parent)
+    return ({(s["path"], s["t0"]): s["text"] for s in SegmentStore(data_dir, "mock").segments()},
+            {(a["path"], a["t0"]) for a in AxisStore(data_dir).all()})
+
+
+@requires_ffmpeg
+def test_a_reindex_keeps_the_stored_captions(tmp_path, synthetic_video):
+    data_dir = _captioned(tmp_path, synthetic_video)
+    before = _search_state(data_dir)
+    assert all("mock caption" in text for text in before[0].values())
+
+    result = _mm(data_dir, "index", str(synthetic_video.parent), "--backend", "mock",
+                 "--no-asr", "--no-estimate", "--reindex")
+    assert result.exit_code == 0, result.output
+    assert _search_state(data_dir) == before
+
+
+@requires_ffmpeg
+def test_a_renamed_video_keeps_its_captions_in_search(tmp_path, synthetic_video):
+    import subprocess
+
+    # A second video, because a folder whose every video is gone counts as
+    # another mount and nothing of it is removed.
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=duration=4:size=320x240:rate=15", "-c:v", "libx264",
+                    str(synthetic_video.with_name("other.mp4"))], check=True)
+    data_dir = _captioned(tmp_path, synthetic_video)
+    before = _search_state(data_dir)
+    renamed = synthetic_video.with_name("renamed.mp4")
+    synthetic_video.rename(renamed)
+
+    result = _mm(data_dir, "index", str(renamed.parent), "--backend", "mock",
+                 "--no-asr", "--no-estimate")
+    assert result.exit_code == 0, result.output
+    assert f"removed: {synthetic_video}" in result.output
+    path = {str(synthetic_video): str(renamed)}
+    texts, axes = before
+    assert _search_state(data_dir) == ({(path.get(p, p), t0): text for (p, t0), text in texts.items()},
+                                       {(path.get(p, p), t0) for p, t0 in axes})
+
+
+@requires_ffmpeg
+def test_an_index_made_again_takes_the_captions_already_bought(tmp_path, synthetic_video):
+    import shutil
+
+    data_dir = _captioned(tmp_path, synthetic_video)
+    before = _search_state(data_dir)
+    shutil.rmtree(data_dir / "lance")
+    (data_dir / "manifest.db").unlink()
 
     result = _mm(data_dir, "index", str(synthetic_video.parent), "--backend", "mock",
                  "--no-asr", "--no-estimate")
     assert result.exit_code == 0, result.output
-    assert "indexed': 1" in result.output
-    texts = {s["text"] for s in SegmentStore(data_dir, "mock").segments()}
-    assert texts == {"kong vault, one person, park, sunny, rail"}
+    assert _search_state(data_dir) == before
+
+
+@requires_ffmpeg
+def test_an_index_run_makes_no_caption_file(tmp_path, synthetic_video):
+    assert not (_indexed(tmp_path, synthetic_video) / "captions.db").exists()
 
 
 # cli spec rule 2: one name per option. These are the names it replaced.

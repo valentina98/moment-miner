@@ -136,6 +136,7 @@ def index_pending(
     win: float = DEFAULT_WIN,
     stride: float = DEFAULT_STRIDE,
     frames_per_window: int = DEFAULT_FRAMES_PER_WINDOW,
+    captions: CaptionCache | None = None,
     axis_store: AxisStore | None = None,
     folder=None,
     failed: dict[str, str] | None = None,
@@ -143,9 +144,9 @@ def index_pending(
     log=print,
     progress=None,
 ) -> dict:
-    """Embed the pending videos. Captions come only from `caption_indexed`;
-    a re-embedded segment keeps the ones it had. `progress(1)` is called
-    once per window read, readable or not.
+    """Embed the pending videos. Buys no caption: a segment whose caption is
+    in `captions` takes it from there. `progress(1)` is called once per window
+    read, readable or not.
 
     `failed` maps the paths whose probe already failed in this run (the
     ETA estimate's) to the error; they are marked failed without a second
@@ -213,15 +214,8 @@ def index_pending(
                 })
             if not rows:
                 raise RuntimeError(f"no readable windows ({unreadable} failed)")
-            if axis_store is not None:
-                # A re-embedded segment keeps the captions it had; ids only
-                # survive an unchanged geometry.
-                stored = axis_store.get([r["id"] for r in rows])
-                for row in rows:
-                    if row["id"] in stored:
-                        caption, own = search_fields(stored[row["id"]])
-                        row["text"] = f"{row['text']} {caption}".strip()
-                        row.update(own)
+            if captions is not None:
+                _fill_captions(manifest, captions, axis_store, path, rows)
             broken_at = _unreadable_from(path, info, full, short)
             store.delete_path(path)
             store.add(rows)
@@ -241,6 +235,8 @@ def index_pending(
             log(f"    ERROR: {e}")
     if counts["segments"]:
         store.rebuild_fts()
+        if axis_store is not None:
+            axis_store.compact()
     return counts
 
 
@@ -248,10 +244,28 @@ def _take_caption(manifest: Manifest, row: dict, axes: dict) -> bool:
     """Put a caption into its segment's row; False if the row holds it already."""
     caption, own = search_fields(axes)
     text = f"{manifest.transcript_between(row['video_id'], row['t0'], row['t1'])} {caption}".strip()
-    if text == row["text"] and all(row[a] == v for a, v in own.items()):
+    if text == row["text"] and all(row.get(a) == v for a, v in own.items()):
         return False
     row.update(own, text=text)
     return True
+
+
+def _fill_captions(manifest: Manifest, cache: CaptionCache, axis_store: AxisStore | None,
+                   path: str, rows: list[dict]) -> list[dict]:
+    """Put the stored captions of one video into its segments' rows and into
+    `axis_store`; returns the rows this changed, which are not written here."""
+    axis_rows, changed = [], []
+    for r in rows:
+        axes = cache.get(r["id"])
+        if axes is None:
+            continue
+        if _take_caption(manifest, r, axes):
+            changed.append(r)
+        axis_rows.append({"id": r["id"], "path": path, "t0": r["t0"], "t1": r["t1"], **axes})
+    if axis_store is not None:
+        axis_store.delete_path(path)
+        axis_store.add(axis_rows)
+    return changed
 
 
 def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log) -> dict:
@@ -375,19 +389,7 @@ def caption_indexed(
                 cache.vote(rows[0]["video_id"])
             # From the cache, because the vote changes what was bought.
             if feeds_search:
-                axis_rows, changed = [], []
-                for r in rows:
-                    voted = cache.get(r["id"])
-                    if voted is None:
-                        continue
-                    if _take_caption(manifest, r, voted):
-                        changed.append(r)
-                    axis_rows.append({"id": r["id"], "path": path,
-                                      "t0": r["t0"], "t1": r["t1"], **voted})
-                store.set_texts(changed)
-                if axis_store is not None:
-                    axis_store.delete_path(path)
-                    axis_store.add(axis_rows)
+                store.set_texts(_fill_captions(manifest, cache, axis_store, path, rows))
     counts["unfilled"] = caption_backend.unfilled - unfilled_before
     if feeds_search and (counts["captioned"] or counts["reused"]):
         store.rebuild_fts()
