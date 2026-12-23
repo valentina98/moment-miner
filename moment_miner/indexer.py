@@ -19,7 +19,7 @@ from .frames import FRAME_H, FRAME_W, extract_stills, extract_windows
 from .guard import WriteRefused
 from .hostpaths import on_host
 from .manifest import Manifest
-from .marks import COLS, MAX_GRIDS, TILE_W, MarkStore, ask, kept_numbers
+from .marks import COLS, MAX_GRIDS, TILE_W, MarkStore, ask, kept_numbers, sections
 from .marks import still_times as mark_times
 from .motion import moving_fraction
 from .probe import last_frame_end, probe
@@ -333,7 +333,7 @@ def caption_indexed(
     # that finds every caption in the cache fills the index from it.
     marks = MarkStore(data_dir) if only_marked else None
     if any((force or cache.get(r["id"]) is None)
-           and not (marks is not None and marks.get(r["id"]) is False)
+           and not (marks is not None and marks.get(r) is False)
            for rows in by_path.values() for r in rows):
         caption_backend.preflight()
         cache.check_writable()
@@ -346,7 +346,7 @@ def caption_indexed(
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
         cached = {} if force else {r["id"]: cache.get(r["id"]) for r in rows}
         skip = {r["id"] for r in rows
-                if marks is not None and cached.get(r["id"]) is None and marks.get(r["id"]) is False}
+                if marks is not None and cached.get(r["id"]) is None and marks.get(r) is False}
         if only_marked:
             counts["not_important"] += len(skip)
         to_send = sum(len(still_times(r["t0"], r["t1"], stills_per_second))
@@ -412,8 +412,8 @@ def mark_indexed(
     """Mark which segments are worth captioning, one request per video: the
     model sees the whole video as numbered grids of one still a second and
     names the stills worth keeping; a segment is important when one of them
-    falls in it. A video whose segments all have a mark is not asked again
-    unless `force`.
+    falls in it. A video marked before is not asked again unless `force`,
+    whatever window it is indexed with.
     """
     by_path = _indexed_videos(manifest, store, folder, log)
     backend.preflight()
@@ -421,7 +421,7 @@ def mark_indexed(
     marks.check_writable()
     counts = {"videos": 0, "reused": 0, "segments": 0, "important": 0, "errors": 0}
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
-        if not force and all(marks.get(r["id"]) is not None for r in rows):
+        if not force and all(marks.get(r) is not None for r in rows):
             log(f"[{i}/{len(by_path)}] {on_host(path)}: already marked")
             counts["reused"] += 1
             continue
@@ -443,8 +443,9 @@ def mark_indexed(
                 raise RuntimeError(f"{len(stills)} of {n} stills decoded")
             # A refusal or a cut-off reply is no judgment that nothing is worth
             # keeping, so it raises and the video keeps the marks it had.
-            kept = kept_numbers(ask(backend, stills, dur), n)
-            important = marks.put(rows, kept, backend.name)
+            kept = sections(kept_numbers(ask(backend, stills, dur), n))
+            marks.put(rows[0]["video_id"], dur, kept, backend.name)
+            important = sum(marks.get(r) for r in rows)
             log(f"    {important} of {len(rows)} segments important")
             counts["videos"] += 1
             counts["segments"] += len(rows)

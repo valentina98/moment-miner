@@ -7,7 +7,7 @@ import pytest
 from .conftest import requires_ffmpeg
 from moment_miner.captions import ClaudeCaptionBackend, MockCaptionBackend
 from moment_miner.marks import (COLS, THINKING_ROOM, TILE_H, TILE_W, MarkStore, grids, important,
-                                kept_numbers)
+                                kept_numbers, sections)
 
 
 class Replies(MockCaptionBackend):
@@ -37,10 +37,21 @@ def _indexed(tmp_path, synthetic_video):
 
 def test_a_still_marks_the_segments_its_second_overlaps():
     # Still 9 stands for second 8-9.
-    assert not important(0.0, 8.0, {9})
-    assert important(4.0, 10.0, {9})
-    assert important(0.0, 8.0, {8})
-    assert not important(0.0, 8.0, set())
+    assert not important(0.0, 8.0, sections({9}))
+    assert important(4.0, 10.0, sections({9}))
+    assert important(0.0, 8.0, sections({8}))
+    assert not important(3.0, 7.0, sections({1, 2, 3, 8}))
+
+
+def test_a_segment_past_what_the_model_saw_has_no_mark(tmp_path):
+    marks = MarkStore(tmp_path)
+    marks.put("v", 20.0, [(0, 3)], "mock")
+    assert marks.get({"video_id": "v", "t0": 18.0, "t1": 20.0}) is False
+    assert marks.get({"video_id": "v", "t0": 20.0, "t1": 22.0}) is None
+
+
+def test_neighbouring_stills_make_one_section():
+    assert sections({9, 2, 1, 3, 11}) == [(0, 3), (8, 9), (10, 11)]
 
 
 def test_a_reply_is_read_as_still_numbers_and_ranges_or_refused():
@@ -80,9 +91,11 @@ def test_marks_decide_which_segments_caption_only_marked_buys(tmp_path, syntheti
     assert images == 1 and shape == (2 * TILE_H, COLS * TILE_W, 3)  # 10 tiles: two rows
     assert "10 stills" in text and max_tokens == 256 + 4 * 10 + THINKING_ROOM
     marks = MarkStore(tmp_path / "data")
-    assert {(r["t0"], marks.get(r["id"])) for r in store.segments()} == {(0.0, False), (2.0, True)}
+    assert {(r["t0"], marks.get(r)) for r in store.segments()} == {(0.0, False), (2.0, True)}
 
-    # A video whose segments are all marked is not asked again unless forced.
+    assert marks.kept(store.segments()[0]["video_id"]) == [(8, 10)]
+
+    # A video marked before is not asked again unless forced.
     assert mark_indexed(manifest, store, backend, synthetic_video.parent,
                         data_dir=tmp_path / "data", log=lambda *a: None)["reused"] == 1
     mark_indexed(manifest, store, backend, synthetic_video.parent,
@@ -99,6 +112,27 @@ def test_marks_decide_which_segments_caption_only_marked_buys(tmp_path, syntheti
     counts = caption_indexed(manifest, store, MockCaptionBackend(), synthetic_video.parent,
                              data_dir=tmp_path / "data", log=lambda *a: None)
     assert (counts["captioned"], counts["reused"]) == (1, 1)
+
+
+@requires_ffmpeg
+def test_marks_hold_for_another_window_without_another_request(tmp_path, synthetic_video):
+    from moment_miner.embeddings.mock import MockBackend
+    from moment_miner.indexer import caption_indexed, index_pending, mark_indexed
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+    backend = Replies("9, 10")
+    mark_indexed(manifest, store, backend, synthetic_video.parent,
+                 data_dir=tmp_path / "data", log=lambda *a: None)
+    index_pending(manifest, store, MockBackend(), use_asr=False, win=2.0, stride=2.0,
+                  log=lambda *a: None)
+
+    counts = caption_indexed(manifest, store, MockCaptionBackend(), synthetic_video.parent,
+                             data_dir=tmp_path / "data", only_marked=True, log=lambda *a: None)
+    assert (counts["captioned"], counts["not_important"]) == (1, 4)
+    assert [r["t0"] for r in store.segments() if r["text"]] == [8.0]
+    assert mark_indexed(manifest, store, backend, synthetic_video.parent,
+                        data_dir=tmp_path / "data", log=lambda *a: None)["reused"] == 1
+    assert len(backend.asked) == 1
 
 
 @requires_ffmpeg
@@ -156,7 +190,7 @@ def test_a_reply_without_a_still_number_leaves_the_video_unmarked(tmp_path, synt
     assert counts["errors"] == 1 and counts["videos"] == 0
     assert any("not a list of still numbers" in line for line in lines)
     marks = MarkStore(tmp_path / "data")
-    assert {marks.get(r["id"]) for r in store.segments()} == {None}
+    assert {marks.get(r) for r in store.segments()} == {None}
 
 
 @requires_ffmpeg
@@ -172,7 +206,7 @@ def test_a_still_that_does_not_decode_leaves_the_video_unmarked(tmp_path, synthe
     counts = indexer.mark_indexed(manifest, store, backend, synthetic_video.parent,
                                   data_dir=tmp_path / "data", log=lambda *a: None)
     assert counts["errors"] == 1 and backend.asked == []
-    assert {MarkStore(tmp_path / "data").get(r["id"]) for r in store.segments()} == {None}
+    assert {MarkStore(tmp_path / "data").get(r) for r in store.segments()} == {None}
 
 
 def test_a_reply_cut_off_at_the_token_limit_is_refused():
@@ -207,7 +241,7 @@ def test_the_tail_after_the_last_whole_second_gets_a_still(tmp_path, synthetic_v
     assert counts["errors"] == 0 and "11 stills" in backend.asked[0][2]
     marks = MarkStore(tmp_path / "data")
     last = max(store.segments(), key=lambda r: r["t1"])
-    assert marks.get(last["id"]) is True
+    assert marks.get(last) is True
 
 
 @requires_ffmpeg
