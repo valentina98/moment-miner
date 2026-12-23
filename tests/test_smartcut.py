@@ -227,6 +227,17 @@ def test_join_writes_the_parts_as_one_video_frame_by_frame(tmp_path, dated_video
 
 
 @requires_ffmpeg
+def test_a_part_between_two_frames_is_refused(tmp_path, dated_video):
+    """The frames are at 9.14 and 9.16, so it would leave only a gap."""
+    with pytest.raises(ClickException, match=r"no picture between 9\.141 and 9\.155 s"):
+        join_project(_project(dated_video, (1.0, 2.0), (9.141, 9.155)), tmp_path / "out")
+    assert list((tmp_path / "out").iterdir()) == []
+    with pytest.raises(RuntimeError, match="no picture"):
+        export_clip(str(dated_video), 9.141, 9.155, str(tmp_path / "clip.mp4"))
+    export_clip(str(dated_video), 9.141, 9.161, str(tmp_path / "clip.mp4"))
+
+
+@requires_ffmpeg
 def test_a_smart_cut_keeps_the_recording_date(tmp_path, dated_video):
     assert probe(str(dated_video))["shot_at"].startswith("2026-05-01T10:00:00")
     clip, *_ = export_clip(str(dated_video), 1.0, 2.0, str(tmp_path / "clip.mp4"))

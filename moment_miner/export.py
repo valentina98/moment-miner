@@ -8,6 +8,7 @@ from pathlib import Path
 
 import click
 import json5
+import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe
@@ -209,6 +210,8 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
     _fill_packet_durations(VideoCutter)
 
     container = MediaContainer(path)
+    spans = [(Fraction(start).limit_denominator(1000), Fraction(end).limit_denominator(1000))
+             for start, end in spans]
 
     def keep_date(output):
         # smartcut copies no tags. A factory is its one hook that gets the
@@ -218,12 +221,17 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
         return _NoPackets()
 
     try:
+        for start, end in spans:
+            # smartcut writes such a part without a picture and reports nothing.
+            first, last = np.searchsorted(container.video_frame_times, [
+                start + container.start_time, end + container.start_time])
+            if first == last:
+                raise RuntimeError(f"no picture between {float(start):.3f} and {float(end):.3f} s")
         audio = [AudioExportSettings(codec="passthru")] * len(container.audio_tracks)
         # smart_cut returns the exception instead of raising it.
         failure = _smart_cut(
             container,
-            [(Fraction(start).limit_denominator(1000), Fraction(end).limit_denominator(1000))
-             for start, end in spans],
+            spans,
             out,
             audio_export_info=AudioExportInfo(output_tracks=audio),
             video_settings=VideoSettings(VideoExportMode.SMARTCUT,
