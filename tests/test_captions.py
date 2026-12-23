@@ -725,9 +725,10 @@ def test_captions_bought_before_the_credits_ran_out_are_kept_and_indexed(
         tmp_path, synthetic_video, monkeypatch):
     _add_first_video(synthetic_video)
     _, store = _indexed(tmp_path, synthetic_video)
-    with _api(monkeypatch, _bought(CAPTION), SPEND_LIMIT) as seen:
+    with _api(monkeypatch, _bought(CAPTION, 5000), SPEND_LIMIT) as seen:
         result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
     assert result.exit_code == 1 and len(seen) == 2, result.output
+    assert "test_video.mp4 (2 segments, 16 stills to send, $0.0025 spent so far)" in result.output
     assert [r["action"] for r in CaptionCache(tmp_path / "data").rows()] == ["kong vault"]
     assert [Path(r["path"]).name for r in _fts(store, "kong")] == ["first.mp4"]
     assert store.table.index_stats("text_idx").num_unindexed_rows == 0

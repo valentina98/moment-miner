@@ -336,6 +336,10 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log) -> dic
     return by_path
 
 
+def _spent(backend: CaptionBackend) -> str:
+    return f", ${backend.spent_usd:.4f} spent so far" if backend.spent_usd else ""
+
+
 def caption_indexed(
     manifest: Manifest,
     store: SegmentStore,
@@ -408,7 +412,7 @@ def caption_indexed(
         to_send = sum(len(still_times(r["t0"], r["t1"], stills_per_second))
                       for r in rows if cached.get(r["id"]) is None and r["id"] not in skip)
         log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, "
-            f"{to_send} stills to send)")
+            f"{to_send} stills to send{_spent(caption_backend)})")
         cut_short = True
         try:
             for r in sorted(rows, key=lambda r: r["t0"]):
@@ -505,7 +509,8 @@ def mark_indexed(
         dur = max(r["t1"] for r in rows)
         times = mark_times(dur)
         n = len(times)
-        log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, {n} stills to send)")
+        log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, {n} stills to send"
+            f"{_spent(backend)})")
         try:
             if n > MAX_GRIDS * COLS * COLS:
                 raise RuntimeError(f"{n} stills do not fit one request "
