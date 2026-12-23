@@ -385,10 +385,11 @@ def caption_indexed(
     marks = MarkStore(data_dir) if only_marked else None
     wanted = [r for rows in by_path.values() for r in rows
               if not (marks is not None and marks.get(r) is False)]
-    replaced = 0 if force else sum(cache.holds_other_window(r) for r in wanted)
-    if replaced:
+    ends = {path: max(r["t1"] for r in rows) for path, rows in by_path.items()}
+    replaced = [r for r in wanted if cache.holds_other_window(r, ends[r["path"]])]
+    if replaced and not force:
         raise RuntimeError(
-            f"set {caption_set!r} holds captions of another --window for {replaced} of these "
+            f"set {caption_set!r} holds captions of another --window for {len(replaced)} of these "
             "segments, and the new ones would replace them. --force replaces them; "
             "--caption-set NAME keeps the new ones apart, in a set that search does not read.")
     to_buy = [r for r in wanted if force or cache.get(r) is None]
@@ -397,6 +398,9 @@ def caption_indexed(
         cache.check_writable()
         if confirm:
             confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
+        # Not one by one as they are replaced: a run that stops then goes on
+        # without --force, which would buy everything again.
+        cache.forget(replaced)
     feeds_search = caption_set == DEFAULT_SET
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": 0}
     if only_marked:

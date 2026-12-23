@@ -2,6 +2,7 @@ import contextlib
 import csv
 import json
 import os
+import sqlite3
 import types
 from importlib.resources import files as pkg_files
 from pathlib import Path
@@ -175,12 +176,27 @@ def test_a_caption_is_kept_the_moment_it_is_bought(tmp_path):
 def test_a_caption_belongs_to_its_time_span(tmp_path):
     cache = CaptionCache(tmp_path)
     cache.put("a:0.0", 0.0, 8.0, parse_axes("long", GENERAL), "m")
-    short = {"id": "a:0.0", "t1": 4.0}
-    assert cache.get(short) is None and cache.holds_other_window(short)
+    short = {"id": "a:0.0", "t0": 0.0, "t1": 4.0}
+    assert cache.get(short) is None and cache.holds_other_window(short, 60.0)
     # The same window, on a video whose length is read a little differently.
-    same = {"id": "a:0.0", "t1": 8.02}
-    assert cache.get(same)["action"] == "long" and not cache.holds_other_window(same)
-    assert not cache.holds_other_window({"id": "a:4.0", "t1": 8.0})
+    same = {"id": "a:0.0", "t0": 0.0, "t1": 8.02}
+    assert cache.get(same)["action"] == "long" and not cache.holds_other_window(same, 60.0)
+    assert not cache.holds_other_window({"id": "a:4.0", "t0": 4.0, "t1": 8.0}, 60.0)
+
+
+def test_another_stride_is_not_another_window(tmp_path):
+    from moment_miner.indexer import windows
+
+    def conflicts(duration, before, after):
+        cache = CaptionCache(tmp_path, f"{duration} {before}")
+        for t0, t1 in windows(duration, *before):
+            cache.put(f"a:{t0}", t0, t1, parse_axes("x", GENERAL), "m")
+        return any(cache.holds_other_window({"id": f"a:{t0}", "t0": t0, "t1": t1}, duration)
+                   for t0, t1 in windows(duration, *after))
+
+    for duration in (7.0, 13.0, 14.5, 20.0, 33.3, 61.7):
+        assert not conflicts(duration, (8, 4), (8, 2)) and not conflicts(duration, (8, 2), (8, 4))
+        assert conflicts(duration, (8, 4), (4, 4)) and conflicts(duration, (4, 4), (8, 4))
 
 
 def test_caption_sets_are_kept_apart(tmp_path):
@@ -290,6 +306,41 @@ def _read_only(monkeypatch):
     connect = sqlite3.connect
     monkeypatch.setattr("moment_miner.captions.sqlite3.connect",
                         lambda path: connect(f"file:{path}?mode=ro", uri=True))
+
+
+@requires_ffmpeg
+def test_a_stopped_change_to_another_window_goes_on_without_force(tmp_path, synthetic_video):
+    from moment_miner.indexer import caption_indexed
+
+    class StopsAfterOne(MockCaptionBackend):
+        def caption(self, frames, span):
+            if self.name == "stopped":
+                raise MissingCaptionCredentials("the budget is reached")
+            self.name = "stopped"
+            return super().caption(frames, span)
+
+    manifest, store = _indexed(tmp_path, synthetic_video)
+
+    def run(backend, **kwargs):
+        return caption_indexed(manifest, store, backend, synthetic_video.parent,
+                               data_dir=tmp_path / "data", log=lambda *a: None, **kwargs)
+
+    run(MockCaptionBackend())
+    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
+        db.execute("UPDATE captions SET t1 = t1 - 4")  # as if of another --window
+    with pytest.raises(RuntimeError, match="holds captions of another --window for 2 of these"):
+        run(MockCaptionBackend())
+
+    def no(stills):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run(MockCaptionBackend(), force=True, confirm=no)
+    assert len(CaptionCache(tmp_path / "data").rows()) == 2
+    with pytest.raises(MissingCaptionCredentials):
+        run(StopsAfterOne(), force=True)
+    rest = run(MockCaptionBackend())
+    assert (rest["captioned"], rest["reused"]) == (1, 1)
 
 
 class Counting(MockCaptionBackend):
