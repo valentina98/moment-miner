@@ -1,5 +1,6 @@
 import csv
 import json
+import shutil
 
 from click.testing import CliRunner
 
@@ -594,6 +595,42 @@ def test_prune_keeps_what_is_on_disk_and_stays_inside_its_folder(tmp_path):
         [str((folder / "b.mp4").resolve()), str((other / "c.mp4").resolve())])
     again = CliRunner().invoke(main, ["--data-dir", str(data_dir), "prune", str(folder)])
     assert "nothing to prune" in again.output
+
+
+@requires_ffmpeg
+def test_a_copy_that_leaves_takes_no_segments_from_the_other(tmp_path, synthetic_video):
+    from moment_miner.store import SegmentStore
+    data_dir, folder = tmp_path / "data", synthetic_video.parent
+    copies = [folder / name for name in ("a.mp4", "b.mp4", "c.mp4")]
+
+    def run(*args):
+        result = CliRunner().invoke(main, ["--data-dir", str(data_dir), *args])
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    def index():
+        run("index", str(folder), "--backend", "mock", "--no-asr")
+        return [r["path"] for r in SegmentStore(data_dir, "mock").segments()]
+
+    for copy in copies:
+        shutil.copy(synthetic_video, copy)
+    synthetic_video.unlink()
+    index()
+    # Indexed in the order of their names, so the segments are c.mp4's.
+    copies[2].unlink()
+    run("prune", str(folder), "--yes")
+    segments = index()
+    assert segments and set(segments) == {str(copies[1].resolve())}
+    # A copy that did not hold them costs the other nothing.
+    copies[0].unlink()
+    run("prune", str(folder), "--yes")
+    assert "done: 1 videos" in run("status")
+    assert len(SegmentStore(data_dir, "mock").segments()) == len(segments)
+    # The same when the file is not gone but changed.
+    shutil.copy(copies[1], copies[2])
+    index()
+    copies[2].write_bytes(b"no video")
+    assert index() == segments
 
 
 @requires_ffmpeg

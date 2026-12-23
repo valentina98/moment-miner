@@ -242,7 +242,7 @@ def test_why_pending_names_the_reason(tmp_path):
         m.conn.execute("DELETE FROM model_settings")
     assert m.why_pending(m.pending(SETTINGS)[0], SETTINGS) == "not indexed with mock yet"
     m.reset(tmp_path / "archive", "mock")
-    assert m.why_pending(m.pending(SETTINGS)[0], SETTINGS) == "new or changed file"
+    assert m.why_pending(m.pending(SETTINGS)[0], SETTINGS).startswith("new or changed file")
 
 
 def test_scan_lists_a_deleted_video_and_forget_drops_it(tmp_path):
