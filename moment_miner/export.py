@@ -325,10 +325,10 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float | No
         video = in_container(os.path.normpath(
             os.path.join(os.path.dirname(on_host(project)), data["mediaFileName"])))
         segments = [(float(s.get("start", 0.0)),
-                     None if s.get("end") is None else float(s["end"]), s.get("name", ""))
+                     None if s.get("end") is None else float(s["end"]), str(s.get("name") or ""))
                     for s in data.get("cutSegments", []) if s.get("selected", True)]
-    except (ValueError, TypeError, AttributeError) as e:
-        # Not JSON5, or JSON5 of another shape.
+    except (ValueError, TypeError, AttributeError, RecursionError) as e:
+        # Not JSON5, or JSON5 of another shape or nested without end.
         raise click.ClickException(
             f"{on_host(project)}: not a LosslessCut project that can be read ({e})") from e
     return video, segments

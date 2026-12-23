@@ -87,13 +87,13 @@ def test_jev_stops_at_the_budget(tmp_path, jev):
     """Two prompts over two segments are four requests; the third reaches it."""
     result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "0.126")
     assert result.exit_code == 1 and len(jev) == 3
-    assert "Error: --paid-budget-usd 0.126 is reached: this run spent $0.1260" in result.output
+    assert "Error: --paid-budget-usd 0.126 is reached: this run spent $0.126000" in result.output
 
 
 def test_a_probe_within_the_budget_says_what_it_spent(tmp_path, jev):
     result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1")
     assert result.exit_code == 0 and len(jev) == 4
-    assert result.output.endswith("spent: $0.1680\n")
+    assert result.output.endswith("spent: $0.168000\n")
 
 
 def test_a_local_ranker_asks_for_no_budget_and_reports_no_cost(tmp_path, jev):
@@ -113,7 +113,7 @@ def test_a_request_that_fails_ends_in_one_line_with_the_amount_spent(tmp_path, j
     monkeypatch.setattr(urllib.request, "urlopen", refuse_the_third)
     result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1")
     assert result.exit_code == 1
-    assert result.output.endswith("spent: $0.0840\nError: HTTP Error 429: Too Many Requests\n")
+    assert result.output.endswith("spent: $0.084000\nError: HTTP Error 429: Too Many Requests\n")
 
 
 @pytest.mark.parametrize("usage", ["", ', "usage": null', ', "usage": {"input_tokens": null}'])
@@ -128,6 +128,37 @@ def test_a_reply_without_a_token_count_still_counts(jev, monkeypatch, usage):
     r = get_ranker("jev", allow_paid=True, paid_budget_usd=1)
     assert r.score("a vault", ["vault over wall"]) == [0.8]
     assert r.spent_usd == round(sent[0] * 0.042 / 1e6, 10) > 0
+
+
+@pytest.mark.parametrize("body", [b"<html>busy</html>", b'{"answers": {"q0"'])
+def test_a_reply_that_cannot_be_read_ends_in_one_line_and_still_counts(tmp_path, jev, monkeypatch, body):
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: io.BytesIO(body))
+    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1")
+    assert result.exit_code == 1
+    assert "spent: $0.0000" in result.output and "spent: $0.000000" not in result.output
+    assert result.output.splitlines()[-1].startswith("Error: Jev's reply cannot be read (")
+
+
+def test_an_answer_without_a_score_counts_as_no_match(jev, monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: io.BytesIO(
+        b'{"answers": {"q0": {"noul": null}}, "usage": {"input_tokens": 3}}'))
+    r = get_ranker("jev", allow_paid=True, paid_budget_usd=1)
+    assert r.score("a vault", ["vault over wall"]) == [0.0]
+
+
+def test_the_default_axis_reads_the_whole_caption_from_the_index(tmp_path):
+    from click.testing import CliRunner
+
+    from moment_miner.cli import main
+    from moment_miner.store import AxisStore
+
+    AxisStore(tmp_path).add([{"id": "v:0.0", "path": "/v/a.mp4", "t0": 0.0, "t1": 8.0,
+                              "action": "kong vault", "who": "one person", "scene": "park",
+                              "light": "sunny", "things": "rail", "move": ""}])
+    prompts = tmp_path / "prompts.txt"
+    prompts.write_text("vault park\n")
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path), "probe", str(prompts)])
+    assert "1.000" in result.output and "kong vault, one person, park, sunny, rail" in result.output
 
 
 def test_a_line_end_after_the_key_is_not_sent(monkeypatch):

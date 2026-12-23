@@ -235,10 +235,13 @@ class AxisStore:
         if self._exists():
             _compact(self.db.open_table(self.TABLE))
 
-    def delete_path(self, path: str):
+    def delete_path(self, path: str, keep_video: str | None = None):
+        """`keep_video`: leave the rows made from this content of the file."""
         if self._exists():
-            self.db.open_table(self.TABLE).delete(
-                "path = '{}'".format(path.replace("'", "''")))
+            where = "path = '{}'".format(path.replace("'", "''"))
+            if keep_video:
+                where += f" AND id NOT LIKE '{keep_video}:%'"
+            self.db.open_table(self.TABLE).delete(where)
 
     def all(self) -> list[dict]:
         if not self._exists():

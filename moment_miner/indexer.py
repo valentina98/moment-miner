@@ -264,7 +264,9 @@ def _fill_captions(manifest: Manifest, cache: CaptionCache, axis_store: AxisStor
             changed.append(r)
         axis_rows.append({"id": r["id"], "path": path, "t0": r["t0"], "t1": r["t1"], **axes})
     if axis_store is not None:
-        axis_store.delete_path(path)
+        # Without a caption for these spans, the video's axes belong to the
+        # segments another model shows and stay.
+        axis_store.delete_path(path, keep_video=None if axis_rows else rows[0]["video_id"])
         axis_store.add(axis_rows)
     return changed
 
@@ -289,8 +291,8 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
             axes_changed |= stale
             changed = _fill_captions(manifest, cache, axis_store if stale else None, path, rows)
         for r in rows:
-            # A text without stored speech stays as it is: it may hold a
-            # caption whose captions.db is gone.
+            # A text stays when what follows the speech, or all of it when no
+            # speech is stored, may be a caption whose captions.db is gone.
             speech = manifest.transcript_between(r["video_id"], r["t0"], r["t1"])
             if not r["text"].startswith(speech):
                 r["text"] = speech
