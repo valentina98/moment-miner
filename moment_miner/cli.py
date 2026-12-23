@@ -6,6 +6,7 @@ import re
 import signal
 import sqlite3
 import time
+from statistics import mode
 from importlib.resources import files as pkg_files
 from pathlib import Path
 
@@ -191,19 +192,21 @@ class _PaidRun:
 
     Kept are tokens, because a request's price follows from them: the stills
     make the input, and a reply is about as long however many there are.
+    `name(stills)` is what runs with such requests are kept under, and
     `price(input tokens)` gives the dollars per million input and output tokens
     of a request that long."""
 
-    def __init__(self, data_dir, name, budget, yes, price):
-        self.data_dir, self.name, self.budget, self.yes = data_dir, name, budget, yes
-        self.price = price
+    def __init__(self, data_dir, backend, name, budget, yes, price):
+        self.data_dir, self.backend, self.name = data_dir, backend, name
+        self.budget, self.yes, self.price = budget, yes, price
         self.sent = []
+        self.counted = 0
 
     def confirm(self, what: str, stills: list[int]):
         """`stills` holds the number of them in each request to be sent."""
         from .calibrate import load_rate
 
-        rate = load_rate(self.data_dir, self.name)
+        rate = load_rate(self.data_dir, self.name(stills))
         if rate:
             per_still = rate["input_tokens"] / rate["stills"]
             reply = rate["output_tokens"] / rate["requests"]
@@ -225,13 +228,21 @@ class _PaidRun:
             click.confirm(f"Spend up to ${self.budget:g}?", abort=True)
         self.started = time.time()
 
-    def record(self, backend):
+    def answered(self, stills: int):
+        # A request without a reply used no tokens: counted, it would make the
+        # next estimate too low.
+        if self.backend.output_tokens > self.counted:
+            self.counted = self.backend.output_tokens
+            self.sent.append(stills)
+
+    def record(self):
         from .calibrate import add_paid
 
-        if backend.input_tokens or backend.output_tokens:
+        if self.sent:
             try:
-                add_paid(self.data_dir, self.name, requests=len(self.sent), stills=sum(self.sent),
-                         input_tokens=backend.input_tokens, output_tokens=backend.output_tokens,
+                add_paid(self.data_dir, self.name(self.sent), requests=len(self.sent),
+                         stills=sum(self.sent), input_tokens=self.backend.input_tokens,
+                         output_tokens=self.backend.output_tokens,
                          seconds=time.time() - self.started)
             except guard.WriteRefused as e:
                 # What was bought is stored; only the next estimate lacks this run.
@@ -411,7 +422,8 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
         raise click.BadParameter(str(e), param_hint="--model / --caption-prompt") from e
     store = SegmentStore(data_dir, backend)
     paid = None if model == "mock" else _PaidRun(
-        data_dir, f"{model} captions", paid_budget_usd, yes, lambda n: model_price(model, n))
+        data_dir, caption_backend, lambda stills: f"{model} captions of {mode(stills)} stills",
+        paid_budget_usd, yes, lambda n: model_price(model, n))
     try:
         result = caption_indexed(
             Manifest(data_dir / "manifest.db"), store, caption_backend,
@@ -422,7 +434,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             force=force, only_marked=only_marked, log=click.echo,
             confirm=paid and (lambda stills: paid.confirm(
                 f"{len(stills)} captions by {model} from {sum(stills)} stills", stills)),
-            sending=paid and paid.sent.append,
+            answered=paid and paid.answered,
         )
     except click.Abort:
         raise
@@ -432,7 +444,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
         raise click.ClickException(str(e)) from e
     finally:
         if paid:
-            paid.record(caption_backend)
+            paid.record()
     click.echo(f"done: {result}")
     click.echo(f"spent: ${caption_backend.spent_usd:.4f}")
     if caption_set != "default":
@@ -481,7 +493,8 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, f
     except (ValueError, OSError) as e:
         raise click.BadParameter(str(e), param_hint="--model") from e
     paid = None if model == "mock" else _PaidRun(
-        data_dir, f"{model} marks", paid_budget_usd, yes, lambda n: model_price(model, n))
+        data_dir, mark_backend, lambda _: f"{model} marks", paid_budget_usd, yes,
+        lambda n: model_price(model, n))
     try:
         result = mark_indexed(
             Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend),
@@ -490,14 +503,14 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, f
             confirm=paid and (lambda stills: paid.confirm(
                 f"marks for {len(stills)} video(s) by {model} from {sum(stills)} stills",
                 stills)),
-            sending=paid and paid.sent.append)
+            answered=paid and paid.answered)
     except click.Abort:
         raise
     except RuntimeError as e:
         raise click.ClickException(str(e)) from e
     finally:
         if paid:
-            paid.record(mark_backend)
+            paid.record()
     click.echo(f"done: {result}")
     click.echo(f"spent: ${mark_backend.spent_usd:.4f}")
 
@@ -984,12 +997,12 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
     queries = [q.strip() for q in open(prompts)
                if q.strip() and not q.startswith("#")]
     # Jev's answers are free and it gets no stills: a request counts as one.
-    paid = (_PaidRun(data_dir, "jev requests", paid_budget_usd, yes, lambda _: (r.PRICE, 0))
-            if ranker == "jev" else None)
+    paid = _PaidRun(data_dir, r, lambda _: "jev requests", paid_budget_usd, yes,
+                    lambda _: (r.PRICE, 0)) if ranker == "jev" else None
     try:
         r.preflight()
-        if paid and queries:
-            n = len(queries) * len(rows)
+        n = len(queries) * sum(bool(row.get(axis)) for row in rows)
+        if paid and n:
             paid.confirm(f"{n} requests to Jev", [1] * n)
         for q in queries:
             click.echo(f"\n{q}")
@@ -1008,7 +1021,7 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
             # A request costs about a thousandth of a cent.
             click.echo(f"\nspent: ${r.spent_usd:.6f}")
             paid.sent = [1] * r.requests
-            paid.record(r)
+            paid.record()
 
 
 def _score_video(path: str, query_vec, backend, fps: float):
