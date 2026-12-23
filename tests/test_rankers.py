@@ -147,11 +147,13 @@ def test_a_reply_that_cannot_be_read_ends_in_one_line_and_still_counts(tmp_path,
     assert result.output.splitlines()[-1].startswith("Error: Jev's reply cannot be read (")
 
 
-def test_an_answer_without_a_score_counts_as_no_match(jev, monkeypatch):
+@pytest.mark.parametrize("answers", [b"null", b"{}", b'{"q0": null}', b'{"q0": {"noul": null}}'])
+def test_a_reply_without_a_score_is_an_error_not_a_miss(jev, monkeypatch, answers):
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: io.BytesIO(
-        b'{"answers": {"q0": {"noul": null}}, "usage": {"input_tokens": 3}}'))
+        b'{"answers": ' + answers + b', "usage": {"input_tokens": 3}}'))
     r = get_ranker("jev", allow_paid=True, paid_budget_usd=1)
-    assert r.score("a vault", ["vault over wall"]) == [0.0]
+    with pytest.raises(RuntimeError, match="Jev's reply has no score for 'a vault'"):
+        r.score("a vault", ["vault over wall"])
 
 
 def test_the_default_axis_reads_the_whole_caption_from_the_index(tmp_path):

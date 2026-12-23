@@ -160,10 +160,14 @@ class JevRanker(Ranker):
             self.preflight()
             answers = self._ask(text, questions)
             for k, q in keys.items():
-                out[q].append(float((answers.get(k) or {}).get("noul") or 0.0))
+                try:
+                    out[q].append(float(answers[k]["noul"]))
+                except (KeyError, TypeError) as e:
+                    # Not 0.0, which would read as a segment that does not match.
+                    raise RuntimeError(f"Jev's reply has no score for {q!r}") from e
         return out
 
-    def _ask(self, state: str, questions: dict) -> dict:
+    def _ask(self, state: str, questions: dict) -> dict | None:
         body = json.dumps({"state": state, "model": self.MODEL,
                            "questions": questions}).encode()
         req = urllib.request.Request(
@@ -186,7 +190,7 @@ class JevRanker(Ranker):
         self.input_tokens += tokens
         if unreadable:
             raise RuntimeError(f"Jev's reply cannot be read ({unreadable})")
-        return reply.get("answers") or {}
+        return reply.get("answers")
 
 
 def ranker_names() -> list[str]:
