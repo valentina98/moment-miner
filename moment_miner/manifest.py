@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS videos (
     status TEXT NOT NULL DEFAULT 'pending',
     error TEXT,
     backend TEXT,
-    indexed_at REAL
+    indexed_at REAL,
+    unreadable_from REAL
 );
 CREATE INDEX IF NOT EXISTS idx_videos_id ON videos(id);
 CREATE TABLE IF NOT EXISTS transcripts (
@@ -235,13 +236,17 @@ class Manifest:
             "SELECT * FROM index_settings WHERE path=?", (path,)
         ).fetchone()
 
-    def mark_done(self, path: str, duration: float, settings: dict):
+    def mark_done(self, path: str, duration: float, settings: dict,
+                  unreadable_from: float | None = None):
+        """`unreadable_from` is the second at which the file breaks off, None
+        for a whole one. Both are done: reading an unchanged file again would
+        find the same break."""
         now = time.time()
         with self.conn:
             self.conn.execute(
                 "UPDATE videos SET status='done', duration=?, backend=?,"
-                " indexed_at=?, error=NULL WHERE path=?",
-                (duration, settings["backend"], now, path),
+                " indexed_at=?, error=NULL, unreadable_from=? WHERE path=?",
+                (duration, settings["backend"], now, unreadable_from, path),
             )
             self.conn.execute(
                 "INSERT OR REPLACE INTO index_settings"
@@ -281,6 +286,13 @@ class Manifest:
     def errors(self) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT path, error FROM videos WHERE status='error' ORDER BY path"
+        ).fetchall()
+
+    def partly_unreadable(self) -> list[sqlite3.Row]:
+        """The indexed videos whose file breaks off part-way."""
+        return self.conn.execute(
+            "SELECT path, duration, unreadable_from FROM videos"
+            " WHERE status='done' AND unreadable_from IS NOT NULL ORDER BY path"
         ).fetchall()
 
     def video(self, vid: str) -> sqlite3.Row | None:

@@ -1,3 +1,8 @@
+from types import SimpleNamespace
+
+import pytest
+
+from moment_miner import probe as probe_mod
 from moment_miner.probe import probe
 
 from .conftest import requires_ffmpeg
@@ -39,3 +44,21 @@ def test_a_still_from_10_bit_video_matches_its_8_bit_decode(tmp_path):
     ref = np.frombuffer(ref, np.uint8).reshape(240, 320, 3).astype(int)
     still = extract_stills(str(clip), [0.5], 640)[0].astype(int)
     assert np.abs(still - ref).mean() < 2
+
+
+@pytest.mark.parametrize("tags, seconds", [
+    ({"DURATION": "00:00:10.040000000"}, 10.04),
+    ({"BPS-eng": "1200", "DURATION-eng": "00:01:10.000000000"}, 70.0),
+    ({"DURATION": "unknown"}, None),
+    ({}, None),
+])
+def test_a_matroska_stream_length_is_read_from_its_tag(tags, seconds):
+    assert probe_mod._duration_tag({"tags": tags}) == seconds
+
+
+def test_a_tiny_start_time_is_not_written_as_an_exponent(monkeypatch):
+    asked = []
+    monkeypatch.setattr(probe_mod.ffbin, "run",
+                        lambda cmd, **_: asked.extend(cmd) or SimpleNamespace(stdout="{}"))
+    probe_mod.last_frame_end("a.mp4", 0.0, 10.0, 0.000011)
+    assert "0.000011%10.000011" in asked

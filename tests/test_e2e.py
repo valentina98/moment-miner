@@ -6,6 +6,7 @@ import pytest
 from moment_miner.embeddings.mock import MockBackend
 from moment_miner.frames import extract_frames, extract_windows
 from moment_miner.export import export_clip
+from moment_miner.ffbin import FFmpegTimeout
 from moment_miner.indexer import index_pending, index_settings, windows
 from moment_miner.manifest import Manifest
 from moment_miner.probe import probe
@@ -81,7 +82,7 @@ def test_index_and_export(tmp_path, synthetic_video):
 
     result = index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
     assert result == {"indexed": 1, "errors": 0, "segments": result["segments"],
-                      "too_long": 0}
+                      "too_long": 0, "partly_unreadable": 0}
     assert result["segments"] >= 2
     assert store.count() == result["segments"]
 
@@ -103,30 +104,123 @@ def test_index_and_export(tmp_path, synthetic_video):
     assert manifest.pending() == []
 
 
-@requires_ffmpeg
-def test_truncated_video_keeps_its_readable_prefix(tmp_path, synthetic_video, monkeypatch):
-    """A truncated file fails only from the window past its last packet on.
-    Discarding the whole video there loses every readable window before it —
-    which is what a real 200 s clip, truncated at 164 s, cost us."""
-    import moment_miner.indexer as idx
+def _video(path, seconds, *args, sound=None):
+    """A test video, its index at the front so that a cut-off copy still opens."""
+    audio = ["-f", "lavfi", "-i", f"sine=duration={sound}", "-c:a", "aac"] if sound else []
+    path.parent.mkdir(exist_ok=True)
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y",
+         "-f", "lavfi", "-i", f"testsrc=duration={seconds}:size=320x240:rate=15", *audio,
+         "-c:v", "libx264", "-preset", "ultrafast", "-g", "30",
+         "-movflags", "+faststart", *args, str(path)],
+        check=True, capture_output=True,
+    )
+    return path
 
-    real = idx.extract_windows
 
-    def fails_past_8s(path, spans, n, win):
-        for t0, t1, frames in real(path, spans, n=n, win=win):
-            yield t0, t1, (None if t0 >= 8.0 else frames)
+def _last_packet(path):
+    """The last video packet the file really holds."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+         "-of", "csv=p=0", str(path)], capture_output=True, text=True).stdout
+    return max(float(line.strip(",")) for line in out.split())
 
-    monkeypatch.setattr(idx, "extract_windows", fails_past_8s)
 
+def _index(tmp_path, folder):
     be = MockBackend()
     manifest = Manifest(tmp_path / "mm.db")
+    manifest.scan(folder)
     store = SegmentStore(tmp_path / "data", be.name)
-    manifest.scan(synthetic_video.parent)
+    return manifest, store, index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
 
-    result = index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
-    assert result["indexed"] == 1 and result["errors"] == 0
-    assert result["segments"] == 2
-    assert all(h["t0"] < 8.0 for h in store.search(be.embed_text(["x"])[0], "x", k=10))
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name, seconds, kept, segments", [
+    ("long.mp4", 20, 0.7, 2),
+    ("long.mkv", 20, 0.7, 2),
+    # The break is inside the last window, or the only one: every window still
+    # gives some frames.
+    ("last.mp4", 13, 0.9, 2),
+    ("short.mp4", 6, 0.5, 1),
+])
+def test_a_file_cut_off_part_way_is_indexed_up_to_the_break(tmp_path, name, seconds, kept, segments):
+    video = _video(tmp_path / "archive" / name, seconds)
+    data = video.read_bytes()
+    video.write_bytes(data[:int(len(data) * kept)])
+
+    manifest, store, result = _index(tmp_path, video.parent)
+    assert result == {"indexed": 1, "errors": 0, "segments": segments, "too_long": 0,
+                      "partly_unreadable": 1}
+    assert store.count() == segments
+    [row] = manifest.partly_unreadable()
+    assert row["path"] == str(video) and row["duration"] == pytest.approx(seconds, abs=0.1)
+    assert row["unreadable_from"] == pytest.approx(_last_packet(video), abs=0.2)
+
+    assert manifest.scan(video.parent)["unchanged"] == 1
+    assert manifest.pending(index_settings("mock")) == []
+
+
+@requires_ffmpeg
+def test_a_file_whose_end_is_zeros_is_partly_unreadable(tmp_path):
+    """An interrupted copy can have its full size, and the MP4 index then names
+    packets that hold nothing."""
+    video = _video(tmp_path / "archive" / "a.mp4", 14)
+    data = video.read_bytes()
+    kept = int(len(data) * 0.7)
+    video.write_bytes(data[:kept] + bytes(len(data) - kept))
+    manifest, _, result = _index(tmp_path, video.parent)
+    assert result["indexed"] == 1 and result["partly_unreadable"] == 1
+    assert 8.5 < manifest.partly_unreadable()[0]["unreadable_from"] < 11.5
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name", ["a.mp4", "a.mkv", "a.flv"])
+def test_sound_that_outlasts_the_picture_is_no_break(tmp_path, name):
+    video = _video(tmp_path / "archive" / name, 10, sound=14)
+    manifest, _, result = _index(tmp_path, video.parent)
+    assert result["indexed"] == 1 and result["partly_unreadable"] == 0
+    assert manifest.partly_unreadable() == []
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("fault", [FFmpegTimeout("no result"), ValueError("half an answer"), None])
+def test_a_break_that_cannot_be_located_keeps_the_segments(tmp_path, monkeypatch, fault):
+    import moment_miner.indexer as idx
+
+    def no_answer(*_):
+        if fault:
+            raise fault
+
+    monkeypatch.setattr(idx, "last_frame_end", no_answer)
+    video = _video(tmp_path / "archive" / "a.mp4", 20)
+    data = video.read_bytes()
+    video.write_bytes(data[:int(len(data) * 0.7)])
+    manifest, store, result = _index(tmp_path, video.parent)
+    assert result["errors"] == 0 and store.count() == 2
+    assert manifest.partly_unreadable()[0]["unreadable_from"] == 12.0
+
+
+def test_a_window_that_lost_a_frame_does_not_hide_a_later_break(monkeypatch):
+    import moment_miner.indexer as idx
+
+    monkeypatch.setattr(idx, "last_frame_end", lambda path, start, end, offset: min(end, 60.0))
+    info = {"video_duration": 100.0, "start_time": 0.0}
+    full = [(0.0, 8.0), (5.0, 13.0), (50.0, 58.0)]
+    assert idx._unreadable_from("a.mp4", info, full, [(2.5, 10.5)]) is None
+    assert idx._unreadable_from("a.mp4", info, full, [(55.0, 63.0), (2.5, 10.5)]) == 60.0
+
+
+@requires_ffmpeg
+def test_a_replaced_file_loses_its_break(tmp_path):
+    video = _video(tmp_path / "archive" / "a.mp4", 12)
+    whole = video.read_bytes()
+    video.write_bytes(whole[:int(len(whole) * 0.8)])
+    manifest, _, result = _index(tmp_path, video.parent)
+    assert result["partly_unreadable"] == 1
+    video.write_bytes(whole)
+    manifest, _, result = _index(tmp_path, video.parent)
+    assert result["indexed"] == 1 and result["partly_unreadable"] == 0
+    assert manifest.partly_unreadable() == []
 
 
 @requires_ffmpeg
