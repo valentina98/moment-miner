@@ -11,12 +11,14 @@ accuracy. See docs/captions.md.
 """
 
 import base64
+import contextlib
 import io
 import json
 import math
 import os
 import re
 import sqlite3
+import time
 from abc import ABC, abstractmethod
 from collections import Counter
 from datetime import date
@@ -73,6 +75,18 @@ REQUEST_TIMEOUT_S = 60.0
 # limit only caps what one reply may cost, so it is set well above that.
 # revisit: a caption request still cut off at this limit
 THINKING_ROOM = 8192
+# A request in a Message Batch costs half, tokens in and out.
+# https://platform.claude.com/docs/en/build-with-claude/batch-processing#pricing
+BATCH_SHARE = 0.5
+# Seconds the upload of one batch may take; a slow line needs minutes for the
+# 64 MB one may hold (batches.py).
+UPLOAD_TIMEOUT_S = 900.0
+# How often a batch is sent when the API is too busy to take it, and the
+# seconds in between.
+SEND_TRIES = 10
+SEND_AGAIN_S = 60.0
+CONSOLE_BATCHES = "https://platform.claude.com/workspaces/default/messages/batches"
+CANCELED = "canceled"  # The API's word for a request of a batch someone stopped.
 # What an API error says when no request can succeed until someone pays or a
 # limit resets; a 402 always means that. A spend limit set in the Console and
 # used-up credits have no documented error code, so their wording is all that
@@ -285,13 +299,17 @@ class MissingCaptionCredentials(RuntimeError):
     or its credits or a spend limit ran out."""
 
 
+class BatchNotFound(RuntimeError):
+    """The key in use cannot see the batch."""
+
+
 class CaptionBackend(ABC):
     """Turns one segment's frames into one line of searchable text."""
 
     name: str
     # Replies that still missed an axis after a retry, over the backend's life.
     unfilled: int = 0
-    # What the replies cost, over the backend's life, and the tokens they counted.
+    # What the replies cost, over the backend's life, and the tokens this model used.
     spent_usd: float = 0.0
     input_tokens: int = 0
     output_tokens: int = 0
@@ -342,6 +360,24 @@ def _encode(frame: np.ndarray) -> str:
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=85)
     return base64.standard_b64encode(buf.getvalue()).decode()
+
+
+def _message(images, text: str) -> list[dict]:
+    return [*({"type": "image",
+               "source": {"type": "base64", "media_type": "image/jpeg", "data": _encode(im)}}
+              for im in images),
+            {"type": "text", "text": text}]
+
+
+def reply_text(response) -> str:
+    return " ".join(b.text.strip() for b in response.content if b.type == "text").strip()
+
+
+def caption_values(text: str, axes: tuple[str, ...]) -> dict[str, str]:
+    # A label is not a sentence, so each value's first character is
+    # lowercased here rather than asked for in the prompt: normalising in
+    # code is the same for every backend and cannot drift between runs.
+    return {a: v[:1].lower() + v[1:] for a, v in parse_axes(text, axes).items()}
 
 
 def spending_allowed(allow_paid: bool, paid_budget_usd: float | None) -> bool:
@@ -410,13 +446,14 @@ class ClaudeCaptionBackend(CaptionBackend):
                 f"${self.spent_usd:.4f}. Run the command again to buy what is missing; what "
                 "was bought so far is kept, and --force would buy it again.")
 
-    def _create(self, messages: list, max_tokens: int):
+    @contextlib.contextmanager
+    def _refusals(self):
+        """Turns an API error that every later request would meet too into
+        MissingCaptionCredentials."""
         import anthropic
 
-        self.preflight()
         try:
-            response = self.client.messages.create(
-                model=self.model, max_tokens=max_tokens, messages=messages)
+            yield
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
             raise MissingCaptionCredentials(
                 f"the API refused ANTHROPIC_API_KEY ({e}). Fix the key and run the "
@@ -430,32 +467,43 @@ class ClaudeCaptionBackend(CaptionBackend):
                 f"the API credits or a spend limit ran out ({e}). Run the command again "
                 "once the account can spend; what was bought so far is kept, and --force would "
                 "buy it again.") from e
+
+    def _create(self, messages: list, max_tokens: int):
+        import anthropic
+
+        self.preflight()
+        try:
+            with self._refusals():
+                response = self.client.messages.create(
+                    model=self.model, max_tokens=max_tokens, messages=messages)
         except anthropic.APITimeoutError:
             # No reply, so no token count, and Anthropic's docs do not say that
             # an abandoned request is free. Each try of the SDK counts as a
             # reply of full length, so a run of timeouts still ends at the budget.
-            self._spend(0, max_tokens * (1 + self.client.max_retries))
+            self._spend(0, max_tokens * (1 + self.client.max_retries), self.model)
             raise
-        self._spend(response.usage.input_tokens, response.usage.output_tokens)
-        self.input_tokens += response.usage.input_tokens
-        self.output_tokens += response.usage.output_tokens
+        self._count(response.usage, self.model)
         return response
 
-    def _spend(self, input_tokens: int, output_tokens: int) -> None:
-        per_input, per_output = model_price(self.model, input_tokens)
-        cost = (input_tokens * per_input + output_tokens * per_output) / 1e6
+    def _count(self, usage, model: str, share: float = 1.0) -> None:
+        self._spend(usage.input_tokens, usage.output_tokens, model, share)
+        if model == self.model:
+            self.input_tokens += usage.input_tokens
+            self.output_tokens += usage.output_tokens
+
+    def _spend(self, input_tokens: int, output_tokens: int, model: str,
+               share: float = 1.0) -> None:
+        per_input, per_output = model_price(model, input_tokens)
+        cost = share * (input_tokens * per_input + output_tokens * per_output) / 1e6
         # Rounded because float sums fall short: ten times 0.1 is under 1.0,
         # which would let one more request through at the budget.
         self.spent_usd = round(self.spent_usd + cost, 10)
 
+    def _content(self, frames: np.ndarray, span: float) -> list[dict]:
+        return _message(frames, self.prompt.format(n=len(frames), span=span))
+
     def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
-        content = [
-            {"type": "image",
-             "source": {"type": "base64", "media_type": "image/jpeg", "data": _encode(f)}}
-            for f in frames
-        ]
-        content.append({"type": "text",
-                        "text": self.prompt.format(n=len(frames), span=span)})
+        content = self._content(frames, span)
         text = self._ask(content)
         # A reply missing a field is a format slip, and would be stored with
         # every later axis "unclear". Replies vary between identical requests,
@@ -465,29 +513,95 @@ class ClaudeCaptionBackend(CaptionBackend):
             text = self._ask(content)
             if not fills_axes(text, self.axes):
                 self.unfilled += 1
-        axes = parse_axes(text, self.axes)
-        # A label is not a sentence, so each value's first character is
-        # lowercased here rather than asked for in the prompt: normalising in
-        # code is the same for every backend and cannot drift between runs.
-        return {a: v[:1].lower() + v[1:] for a, v in axes.items()}
+        return caption_values(text, self.axes)
+
+    def left_usd(self) -> float:
+        return self._paid_budget_usd - self.spent_usd
+
+    def batch_request(self, frames: np.ndarray, span: float) -> tuple[dict, float]:
+        """One caption as a request of a batch, and the most it can cost."""
+        content = self._content(frames, span)
+        # A model counts an image in tiles of 28 px, a part-filled one as a
+        # whole; a token of text is a character or more.
+        h, w = frames.shape[1:3]
+        tokens = len(frames) * (w + 28) * (h + 28) / 750 + len(content[-1]["text"])
+        per_input, per_output = model_price(self.model, tokens)
+        return ({"params": {"model": self.model, "max_tokens": self.max_tokens,
+                            "messages": [{"role": "user", "content": content}]}},
+                BATCH_SHARE * (tokens * per_input + self.max_tokens * per_output) / 1e6)
+
+    def send_batch(self, requests: list[dict]) -> str:
+        """The id of the batch made. Without a reply it is not sent again: the
+        batch may have been made, and would be paid for a second time."""
+        import anthropic
+
+        client = self.client.with_options(max_retries=0, timeout=UPLOAD_TIMEOUT_S)
+        for tries_left in reversed(range(SEND_TRIES)):
+            try:
+                with self._refusals():
+                    return client.messages.batches.create(requests=requests).id
+            except (anthropic.APIConnectionError, anthropic.APIStatusError,
+                    KeyboardInterrupt) as e:
+                status = getattr(e, "status_code", None)
+                if status in (429, 529) and tries_left:
+                    time.sleep(SEND_AGAIN_S)
+                    continue
+                if status and (status < 500 or status == 529):
+                    raise RuntimeError(f"the API refused a batch of captions ({e})") from e
+                raise RuntimeError(
+                    f"no answer after sending a batch of {len(requests)} captions "
+                    f"({str(e) or 'interrupted'}). It may have been made all the same: look at "
+                    f"{CONSOLE_BATCHES} and cancel it there before running the command again, or "
+                    "its captions are paid for twice.") from e
+
+    def batch_ended(self, batch_id: str) -> bool:
+        import anthropic
+
+        try:
+            with self._refusals():
+                batch = self.client.messages.batches.retrieve(batch_id)
+        except anthropic.NotFoundError as e:
+            raise BatchNotFound("this API key cannot see it") from e
+        except (anthropic.APIConnectionError, anthropic.RateLimitError,
+                anthropic.InternalServerError):
+            return False  # A lost connection now says nothing about the batch.
+        except anthropic.APIStatusError as e:
+            raise RuntimeError(f"cannot ask for the state of {batch_id} ({e})") from e
+        if batch.processing_status == "ended" and not batch.results_url:
+            raise BatchNotFound("its captions are no longer kept")
+        return batch.processing_status == "ended"
+
+    def batch_replies(self, batch_id: str, model: str):
+        """(custom_id, message, why it is no caption) for each request of an
+        ended batch, which `model` answered; no message, no cost."""
+        try:
+            lines = list(self.client.messages.batches.results(batch_id))
+        except Exception as e:
+            raise RuntimeError(f"the captions of {batch_id} cannot be fetched now ({e})") from e
+        for line in lines:
+            result = line.result
+            if result.type != "succeeded":
+                why = result.error.error.message if result.type == "errored" else result.type
+                yield line.custom_id, None, why
+                continue
+            self._count(result.message.usage, model, BATCH_SHARE)
+            yield line.custom_id, result.message, (
+                "the reply was cut off at the token limit"
+                if result.message.stop_reason == "max_tokens" else None)
+
+    def delete_batch(self, batch_id: str) -> None:
+        """Anthropic keeps a batch, its stills included, for 29 days otherwise."""
+        self.client.messages.batches.delete(batch_id)
 
     def ask(self, images: list[np.ndarray], text: str, max_tokens: int) -> str:
-        content = [
-            {"type": "image",
-             "source": {"type": "base64", "media_type": "image/jpeg", "data": _encode(im)}}
-            for im in images
-        ]
-        content.append({"type": "text", "text": text})
-        return self._ask(content, max_tokens)
+        return self._ask(_message(images, text), max_tokens)
 
     def _ask(self, content: list[dict], max_tokens: int | None = None) -> str:
         limit = max_tokens or self.max_tokens
         response = self._create([{"role": "user", "content": content}], limit)
         if getattr(response, "stop_reason", None) == "max_tokens":
             raise RuntimeError(f"the reply was cut off at {limit} tokens")
-        return " ".join(
-            b.text.strip() for b in response.content if b.type == "text"
-        ).strip()
+        return reply_text(response)
 
 
 def get_caption_backend(name: str, **kwargs) -> CaptionBackend:
