@@ -1,5 +1,7 @@
 # Installing without `make`
 
+On a Windows computer, follow [Moment Miner on Windows](windows.md) instead.
+
 ## Docker
 
 ```bash

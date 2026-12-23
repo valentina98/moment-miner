@@ -6,11 +6,13 @@ It works for any kind of footage: sports, weddings, talks, travel, family archiv
 
 ## Quickstart
 
+**On Windows, follow [Moment Miner on Windows](docs/windows.md)**, which starts from an empty computer. The steps here use `make`, which Windows does not have.
+
 You need Docker and `make`. There is no Python or ffmpeg to install.
 
 ```bash
 export VIDEOS=~/Videos  # your footage; every target below reads it
-make index  # the first run downloads about 4 GB of models
+make index  # the first run downloads about 2 GB of models
 make search Q="kong vault" OUT=clips  # the best moments, one project file per video
 make cut OUT=clips PROJECT=clips/<video>-kong-vault.llc  # that project's moments as clips
 ```
