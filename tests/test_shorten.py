@@ -180,6 +180,35 @@ def test_a_shorter_version_moved_into_the_footage_is_never_listed(world):
     output = world.shorten()
     assert f"not judged: {best}: is a shorter version itself" in output and "0 listed" in output
 
+    # Also when the same project was joined again since.
+    world.mark((2, 3), (4, 5))
+    (world.out / "test_video-short.llc").unlink()
+    world.shorten()
+    world.mm("cut", "--join", world.out / "test_video-short.llc", "-o", world.out)
+    output = world.shorten()
+    assert f"not judged: {best}: is a shorter version itself" in output and "1 listed" in output
+
+
+@requires_ffmpeg
+def test_a_healthy_video_with_uneven_frame_times_plays_without_errors(tmp_path):
+    """As phones record them."""
+    phone = tmp_path / "phone.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=6:size=320x240:rate=30",
+                    "-vf", "setpts='(N/30+0.012*mod(N,3)*gt(mod(N,7),2)-0.02*eq(mod(N,11),5))/TB'",
+                    "-fps_mode", "vfr", "-enc_time_base", "1:90000", "-video_track_timescale", "90000",
+                    "-c:v", "libx264", "-preset", "ultrafast", str(phone)], check=True)
+    assert fault_of(str(phone), 6.0, 1) is None
+
+
+@requires_ffmpeg
+def test_a_shorter_version_that_cannot_be_opened_does_not_end_the_run(world, monkeypatch):
+    def unreadable(path):
+        raise OSError("Input/output error")
+
+    world.joined()
+    monkeypatch.setattr(module, "fingerprint", unreadable)
+    assert "cannot be opened (Input/output error)" in world.shorten()
+
 
 @requires_ffmpeg
 def test_a_list_never_replaces_one_of_the_same_second(world, monkeypatch):
@@ -282,13 +311,21 @@ def test_a_protected_path_counts_from_the_folder_and_from_the_root(tmp_path):
 
 
 @requires_ffmpeg
-@pytest.mark.parametrize("value", ["['archive/']", "archive/", "[2024, archive/]"])
+@pytest.mark.parametrize("value", ["['archive/']", "archive/"])
 def test_a_profile_can_protect_folders(world, value):
     world.mark()
     (world.data / "profiles").mkdir()
     (world.data / "profiles" / "mine.yaml").write_text(f"shorten:\n  protect: {value}\n")
     assert "0 listed" in world.shorten("--profile", "mine")
     assert "0 listed" in world.shorten("--profile", "mine", "--protect", "travel/")
+
+
+def test_a_folder_in_a_profile_that_yaml_reads_as_a_number_is_refused(world):
+    """`2024_05` would silently protect a folder 202405."""
+    (world.data / "profiles").mkdir()
+    (world.data / "profiles" / "mine.yaml").write_text("shorten:\n  protect: [archive/, 2024_05]\n")
+    output = world.shorten("--profile", "mine", code=2)
+    assert "protect holds 202405" in output and "in quotes" in output
 
 
 @requires_ffmpeg

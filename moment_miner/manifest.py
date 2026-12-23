@@ -65,6 +65,9 @@ CREATE TABLE IF NOT EXISTS shorter_versions (
     parts TEXT,
     checked TEXT
 );
+CREATE TABLE IF NOT EXISTS joined_videos (
+    video_id TEXT PRIMARY KEY
+);
 """
 
 # Every one of these feeds the segment geometry, and segment ids are
@@ -131,16 +134,19 @@ class Manifest:
         """Note the video joined from a project, if `mm shorten` wrote that
         project for the same video. Both are known by their content, because
         cameras repeat names and another file can lie at either path."""
+        joined_id = fingerprint(str(file))
         with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO joined_videos VALUES (?)", (joined_id,))
             self.conn.execute(
                 "UPDATE shorter_versions SET file = ?, joined_id = ?, parts = ?, checked = NULL"
                 " WHERE project = ? AND video_id = ?",
-                (on_host(Path(file).resolve()), fingerprint(str(file)), _text(parts),
+                (on_host(Path(file).resolve()), joined_id, _text(parts),
                  on_host(Path(project).resolve()), fingerprint(video)))
 
     def is_joined(self, video_id: str) -> bool:
-        """Whether a video is a shorter version itself, wherever it was moved."""
-        return self.conn.execute("SELECT 1 FROM shorter_versions WHERE joined_id = ?",
+        """Whether a video was joined by `mm cut --join`, wherever it is now and
+        also when its project was joined again since."""
+        return self.conn.execute("SELECT 1 FROM joined_videos WHERE video_id = ?",
                                  (video_id,)).fetchone() is not None
 
     def _ids(self, video: str) -> set[str]:

@@ -69,11 +69,14 @@ def fault_of(file: str, expected: float, n_parts: int) -> str | None:
         return f"is {long:.1f} s long, and its parts are {expected:.1f} s"
     with tempfile.TemporaryDirectory() as d:
         # ffmpeg reports how far it is into a file, which also shows a hang.
+        # The file's own time base, because in a coarser one two frames of a
+        # phone video can share a time, which ffmpeg calls an error.
         progress = Path(d) / "progress"
         try:
             result = ffbin.run_while_growing(
                 [ffmpeg_exe(), "-v", "error", "-xerror", "-i", file, "-map", "0:v:0",
-                 "-map", "0:a?", "-progress", str(progress), "-f", "null", "-"],
+                 "-map", "0:a?", "-enc_time_base", "demux", "-progress", str(progress),
+                 "-f", "null", "-"],
                 progress, text=True)
         except ffbin.FFmpegTimeout as e:
             return f"does not play to its end ({e})"
@@ -204,8 +207,11 @@ def _fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
         state = f"{st.st_size} {st.st_mtime_ns}"
         if row["checked"] == state:
             return None
-        if fingerprint(file) != row["joined_id"]:
-            return "is not the file that `mm cut --join` wrote"
+        try:
+            if fingerprint(file) != row["joined_id"]:
+                return "is not the file that `mm cut --join` wrote"
+        except OSError as e:
+            return f"cannot be opened ({e})"
         log(f"checking {row['file']} from start to end")
     # Sound can go on after the last picture, and the joined picture cannot.
     try:
