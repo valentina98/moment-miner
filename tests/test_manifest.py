@@ -271,6 +271,16 @@ def test_a_copy_is_indexed_again_when_the_other_leaves_after_a_stopped_reindex(t
     assert [r["path"] for r in m.pending(SETTINGS)] == [a]
 
 
+def test_a_copy_never_indexed_leaves_without_a_trace(tmp_path):
+    m, a = _indexed(tmp_path)
+    b = Path(a).with_name("b.mp4")
+    shutil.copy(a, b)
+    m.scan(b.parent)
+    m.mark_error(str(b), "cannot be read")
+    m.forget(str(b))
+    assert not m.pending(SETTINGS)
+
+
 def test_scan_lists_a_deleted_video_and_forget_drops_it(tmp_path):
     m, path = _indexed(tmp_path)
     _fake_video(tmp_path / "archive" / "b.mp4")

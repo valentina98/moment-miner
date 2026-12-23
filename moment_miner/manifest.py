@@ -173,8 +173,8 @@ class Manifest:
         """Forget what is stored of the content `path` held: its speech, unless
         another file holds the same, as a moved one does. Identical files share
         one set of segments, under the path indexed last, so when that is
-        `path` the others have to be indexed again; also when that is not
-        known, as after a stopped --reindex of `path`."""
+        `path` the others have to be indexed again. A stopped --reindex leaves
+        `path` without settings, but not without the time it was indexed."""
         self.conn.execute(
             "DELETE FROM transcripts WHERE video_id = ? AND NOT EXISTS"
             " (SELECT 1 FROM videos WHERE id = ? AND path != ?)", (vid, vid, path))
@@ -182,8 +182,9 @@ class Manifest:
             "DELETE FROM model_settings WHERE path IN"
             " (SELECT path FROM videos WHERE id = ? AND path != ?) AND indexed_at <"
             " COALESCE((SELECT last.indexed_at FROM model_settings last"
-            "  WHERE last.path = ? AND last.backend = model_settings.backend), 9e999)",
-            (vid, path, path))
+            "  WHERE last.path = ? AND last.backend = model_settings.backend),"
+            "  (SELECT indexed_at FROM videos WHERE path = ?))",
+            (vid, path, path, path))
         self.conn.execute(
             "UPDATE videos SET status = 'pending' WHERE id = ? AND path != ? AND status = 'done'"
             " AND NOT EXISTS (SELECT 1 FROM model_settings m"
