@@ -1,6 +1,12 @@
+import pytest
+from click.testing import CliRunner
+
+from moment_miner.cli import main
 from moment_miner.embeddings.mock import MockBackend
 from moment_miner.evaluate import evaluate, load_labels
 from moment_miner.store import SegmentStore
+
+from .conftest import requires_ffmpeg
 
 
 def _store_with(tmp_path, be, docs):
@@ -55,3 +61,55 @@ def test_load_labels_ignores_extra_columns_and_blank_lines(tmp_path):
     assert set(labels[0]) == {"query", "video", "t0", "t1"}
     assert labels[0]["query"] == "kong vault" and labels[0]["t0"] == 12.0
     assert labels[1]["video"] == "clip1.mp4"
+
+
+def test_eval_scores_nothing_when_no_row_is_filled(tmp_path):
+    labels = tmp_path / "labels.csv"
+    labels.write_text("query,video,start,end\nkong,,,\n")
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "eval",
+                                       "--labels", str(labels), "--backend", "mock"])
+    assert result.exit_code == 1 and "Error: no labels to score" in result.output
+
+
+@pytest.mark.parametrize("command", ["eval", "locate"])
+@pytest.mark.parametrize("rows, message", [
+    ("video,vault,start,end\nclip0.mp4,lazy,1,2\n",
+     "labels CSV needs columns: query,video"),
+    ("query,video,start,end\nlazy,clip0.mp4,soon,2\n",
+     "line 2: could not convert string to float: 'soon'"),
+    ('query,video,start,end\nkong,clip0.mp4,1,2\n"lazy,clip0.mp4,3,4\ndash,clip0.mp4,5,6\n',
+     "after line 2: unexpected end of data; check the quotes there"),
+])
+def test_a_labels_file_that_cannot_be_read_ends_in_one_error_line(
+        tmp_path, command, rows, message):
+    labels = tmp_path / "labels.csv"
+    labels.write_text(rows)
+    args = [command, "--labels", str(labels), "--backend", "mock"]
+    if command == "locate":
+        args += ["--videos", str(tmp_path)]
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), *args])
+    assert result.exit_code == 1
+    assert f"Error: {message}" in result.output
+
+
+def test_a_labels_file_saved_by_excel_or_without_rows_is_read(tmp_path):
+    labels = tmp_path / "labels.csv"
+    labels.write_bytes(b"\xef\xbb\xbfquery,video,start,end\r\nkong,clip0.mp4,0:01,0:03\r\n")
+    assert load_labels(str(labels)) == [
+        {"query": "kong", "video": "clip0.mp4", "t0": 1.0, "t1": 3.0}]
+    labels.write_text("query,video,start,end\n")
+    assert load_labels(str(labels)) == []
+
+
+@requires_ffmpeg
+def test_locate_reads_the_times_that_eval_reads(tmp_path, synthetic_video):
+    labels = tmp_path / "labels.csv"
+    labels.write_text("query,video,start,end\n"
+                      "test pattern,test_video.mp4,0:01.5,0:03\n"
+                      "no times yet,test_video.mp4\n")
+    result = CliRunner().invoke(main, [
+        "--data-dir", str(tmp_path / "data"), "locate", "--labels", str(labels),
+        "--videos", str(synthetic_video.parent), "--backend", "mock", "-o", str(tmp_path / "out")])
+    assert result.exit_code == 0, result.output
+    page = (tmp_path / "out" / "locate.html").read_text()
+    assert '"label": [1.5, 3.0]' in page and '"label": null' in page

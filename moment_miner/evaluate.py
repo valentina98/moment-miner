@@ -8,19 +8,38 @@ from .store import SegmentStore
 from .timefmt import parse_ts
 
 
-def load_labels(path: str) -> list[dict]:
-    with open(path, newline="") as f:
-        rows = list(csv.DictReader(f))
-    if not rows or set(rows[0]) < {"query", "video", "start", "end"}:
-        raise ValueError("labels CSV needs columns: query,video,start,end")
-    # Unfilled template rows (video/time left blank) are skipped, so the
-    # shipped templates can be copied and filled incrementally.
-    return [
-        {"query": r["query"].strip(), "video": r["video"].strip(),
-         "t0": parse_ts(r["start"]), "t1": parse_ts(r["end"])}
-        for r in rows
-        if r["video"].strip() and r["start"].strip() and r["end"].strip()
-    ]
+def load_labels(path: str, timed: bool = True) -> list[dict]:
+    """The rows of a labels CSV as query, video, t0 and t1, in seconds.
+
+    `timed=False` needs no start and end: a row without them has None for both.
+    """
+    needed = ("query", "video", "start", "end") if timed else ("query", "video")
+    labels = []
+    # utf-8-sig: Excel's "CSV UTF-8" starts with a byte-order mark, which would
+    # otherwise be part of the first column's name.
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        # strict: a quote that is never closed is an error, not one long field
+        # that holds every row after it.
+        rows = csv.DictReader(f, restval="", strict=True)
+        try:
+            if not set(needed) <= set(rows.fieldnames or ()):
+                raise ValueError(f"labels CSV needs columns: {','.join(needed)}")
+            for r in rows:
+                query, video = r["query"].strip(), r["video"].strip()
+                start, end = r.get("start", "").strip(), r.get("end", "").strip()
+                has_time = bool(start and end)
+                # Unfilled template rows (video/time left blank) are skipped, so
+                # the shipped templates can be copied and filled incrementally.
+                if not video or (timed and not has_time):
+                    continue
+                try:
+                    t0, t1 = (parse_ts(start), parse_ts(end)) if has_time else (None, None)
+                except ValueError as e:
+                    raise ValueError(f"line {rows.line_num}: {e}") from None
+                labels.append({"query": query, "video": video, "t0": t0, "t1": t1})
+        except csv.Error as e:
+            raise ValueError(f"after line {rows.line_num}: {e}; check the quotes there") from None
+    return labels
 
 
 def _matches(hit: dict, label: dict) -> bool:
