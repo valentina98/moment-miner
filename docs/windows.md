@@ -70,6 +70,7 @@ Nothing is printed. To copy a folder's path, hold Shift, right-click the folder 
 
 The first run also downloads the models, the files that let it recognise pictures and speech: about 2 GB, 5 to 10 minutes. You can ignore the warnings about `HF_TOKEN` and `Model config`. Then it prints an estimate and one line for each video, and ends with a line that starts with `done:`.
 
+- **Keep the computer awake.** While it sleeps nothing is indexed. For a long run, plug it in, open *Settings > System > Power & battery*, and under *Screen, sleep* choose that it never sleeps when plugged in.
 - **To stop, close the window.** Later, start again as under [The next time](#the-next-time) and repeat this step: it goes on, and starts again only the video it was working on.
 - **For new videos**, put them into the folder and run the command again. Only the new ones are indexed.
 - **If nobody speaks in your videos**, type `.\mm.cmd index --no-asr`. It then does not listen for words, which can take minutes for one short clip with wind or music.

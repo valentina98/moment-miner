@@ -4,7 +4,7 @@
 
 ## Why
 
-`search()` fuses two rankings with RRF, as one LanceDB hybrid query: vector similarity over the segment embeddings, and full-text search over the `text` column (`SegmentStore.search`, `moment_miner/store.py`). That column is filled from the Whisper transcript and nothing else (`moment_miner/indexer.py`), and it carries the FTS index (`SegmentStore.rebuild_fts`).
+`search()` fuses two rankings with RRF, as one LanceDB hybrid query: vector similarity over the segment embeddings, and full-text search over the `text` column (`SegmentStore.search`, `moment_miner/store.py`). That column holds the Whisper transcript and, after it, the caption (`moment_miner/indexer.py`), and it carries the FTS index (`SegmentStore.rebuild_fts`).
 
 A caption goes into the row in two places. The parts the default prompt asks are joined into `text`. A part only a profile's prompt asks (`move` for `parkour`) gets a column of its own, with its own full-text index, and is matched only when the search names that profile (`--profile parkour`, several separated by commas, or `all`). That keeps a profile's own parts out of a search without `--profile`. Footage captioned with a profile still lacks any default part its prompt does not ask (`things` for `parkour`), so its results can differ in that part.
 
@@ -156,13 +156,13 @@ The reply must be a list of parts with one best part, or, to the second question
 ## Comparing caption sets
 
 ```bash
-mm caption FOLDER --caption-prompt parkour --caption-set parkour
+mm caption FOLDER --caption-prompt parkour --caption-set parkour --allow-paid --paid-budget-usd 1
 mm caption-compare default parkour
 ```
 
-Renders one HTML page for the segments every set has captioned: each segment's stills, the captions under them, and a mark where the models disagree. Written to `caption-comparison.html` in the data folder, or where `-o` names. A segment's stills are decoded from its video, found through the index, when the file is on disk.
+Renders one HTML page for the segments every set has captioned: each segment's stills, the captions under them, and a mark where the models disagree. It is `caption-comparison.html` in a new folder `cuts/caption-compare_<time>/` of the data folder, or in the folder that `-o` names. A segment's stills are decoded from its video, found through the index, when the file is on disk.
 
-**Blind by default.** Which file wrote which caption is hidden and the column order is shuffled, because you necessarily know which model you launched; the blinding has to happen at judging time. The order is *balanced*, not merely random — every ordering used equally often, so each set sits in each column the same number of times. A free shuffle put one set in the middle column on 10 of 18 segments, which is exactly the position bias the shuffle exists to remove. The decode map is written beside the page as `<name>-key.csv`; leave it shut until every segment is judged. `--no-blind` labels the columns by set name instead.
+**Blind by default.** Which file wrote which caption is hidden and the column order is shuffled, because you necessarily know which model you launched; the blinding has to happen at judging time. The order is *balanced*, not merely random — every ordering used equally often, so each set sits in each column the same number of times. A free shuffle put one set in the middle column on 10 of 18 segments, which is exactly the position bias the shuffle exists to remove. The decode map is written beside the page as `caption-comparison-key.csv`; leave it shut until every segment is judged. `--no-blind` labels the columns by set name instead.
 
 **Disagreement is marked where the captions share no content word at all.** That is a fact about the text rather than a tuned threshold — and on the first real bake-off it marked 9 of 18 segments, where a graded score marked 17 and so said nothing. Words appearing in only one caption are highlighted inline: that is where one model saw a dam wall and another a bridge.
 
