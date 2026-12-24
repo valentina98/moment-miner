@@ -17,6 +17,8 @@ VIDEO_EXTS = {
 # A clip carries this prefix until it is completely written; one a crash left
 # behind is never indexed.
 PARTIAL = ".partial-"
+# Where Windows keeps deleted files and its own on every drive, in lower case.
+WINDOWS_OWN = {"$recycle.bin", "system volume information"}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos (
@@ -223,6 +225,8 @@ class Manifest:
         seen, skipped = set(), set()
         for p in sorted(root.rglob("*")):
             if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS or p.name.startswith(PARTIAL):
+                continue
+            if not WINDOWS_OWN.isdisjoint(p.relative_to(root).as_posix().lower().split("/")):
                 continue
             if on_host(p) in exported:
                 continue
