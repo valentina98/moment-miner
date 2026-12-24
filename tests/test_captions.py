@@ -235,7 +235,7 @@ def test_an_unwritable_cache_fails_before_spending(tmp_path, monkeypatch):
 def test_indexing_never_captions(tmp_path, monkeypatch):
     from moment_miner import indexer
 
-    monkeypatch.setattr(indexer, "probe", lambda p: {"duration": 8.0, "has_audio": False})
+    monkeypatch.setattr(indexer, "probe", lambda p: {"duration": 8.0, "has_audio": True})
     monkeypatch.setattr(indexer, "extract_windows",
                         lambda path, spans, **k: ((t0, t1, frames(8)) for t0, t1 in spans))
 
@@ -250,6 +250,7 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
     class S:
         def __init__(self): self.rows = []
         def delete_path(self, p): pass
+        def delete_copies(self, *a): pass
         def add(self, rows): self.rows += rows
         def rebuild_fts(self): pass
 

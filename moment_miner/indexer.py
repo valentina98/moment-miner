@@ -185,10 +185,9 @@ def index_pending(
                 continue
             log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.0f}s): "
                 f"{manifest.why_pending(row, settings)}")
-            if use_asr and info["has_audio"]:
-                from .asr import transcribe
-
-                manifest.add_transcript(vid, transcribe(path, model_size=asr_model))
+            # Without a sound track there is nothing to add later either.
+            if use_asr or not info["has_audio"]:
+                _add_transcript(manifest, row, info, asr_model)
             rows, full, short = [], [], []
             unreadable = 0
             spans = windows(duration, win, stride)
@@ -227,6 +226,7 @@ def index_pending(
             manifest.forget_settings(path, backend.name)
             store.delete_path(path)
             store.add(rows)
+            store.delete_copies(vid, path)
             manifest.mark_done(path, duration, settings, broken_at)
             counts["indexed"] += 1
             counts["segments"] += len(rows)
@@ -245,6 +245,38 @@ def index_pending(
         store.rebuild_fts()
         if axis_store is not None:
             axis_store.compact()
+    return counts
+
+
+def _add_transcript(manifest: Manifest, row, info: dict, asr_model: str) -> int:
+    """Store what is said in a video; returns the number of lines."""
+    lines = []
+    if info["has_audio"]:
+        from .asr import transcribe
+
+        lines = transcribe(row["path"], model_size=asr_model)
+    manifest.add_transcript(row["id"], lines)
+    return len(lines)
+
+
+def add_speech(manifest: Manifest, videos: list, asr_model: str = "small", log=print) -> dict:
+    """Transcribe `videos`, all indexed without speech. `refresh_segments` then
+    puts the words into their segments, whose vectors stay as they are.
+
+    One that fails stays marked as indexed, because a failed video is embedded
+    again; without a transcript it comes back in the next run."""
+    counts = {"spoken": 0, "wordless": 0, "errors": 0}
+    for i, row in enumerate(videos, 1):
+        t_start = time.time()
+        log(f"[{i}/{len(videos)}] {on_host(row['path'])} ({row['duration']:.0f}s): adding speech")
+        try:
+            lines = _add_transcript(manifest, row, probe(row["path"]), asr_model)
+        except Exception as e:
+            counts["errors"] += 1
+            log(f"    ERROR: {e}")
+            continue
+        counts["spoken" if lines else "wordless"] += 1
+        log(f"    {lines} lines of speech in {time.time() - t_start:.1f}s")
     return counts
 
 
@@ -280,21 +312,22 @@ def _fill_captions(manifest: Manifest, cache: CaptionCache, axis_store: AxisStor
 
 def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCache | None,
                      axis_store: AxisStore, folder) -> int:
-    """Put the captions and the speech stored since into the segments under
-    `folder` that lack them, and those segments' axes back into `axis_store`:
+    """Put the captions and the speech stored since into the segments of the
+    videos under `folder` that lack them, and their axes back into `axis_store`:
     every embedding model shares the three, so a run with another one changes
     them. Returns how many segments changed."""
     if not store.count():
         return 0
-    held = defaultdict(set)
+    held = defaultdict(dict)
     for a in axis_store.all():
-        held[a["path"]].add((a["id"], a["t1"]))
+        held[a["path"]][a["id"], a["t1"]] = a
     n, axes_changed = 0, False
-    for path, rows in _indexed_videos(manifest, store, folder, lambda *_: None).items():
+    for path, rows in _indexed_videos(manifest, store, folder, lambda *_: None,
+                                      copies=True).items():
         changed = []
         if cache is not None:
             captioned = {(r["id"], r["t1"]) for r in rows if cache.get(r) is not None}
-            stale = bool(captioned) and captioned != held[path]
+            stale = bool(captioned) and captioned != set(held[path])
             axes_changed |= stale
             changed = _fill_captions(manifest, cache, axis_store if stale else None, path, rows)
         for r in rows:
@@ -302,7 +335,8 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
             # speech is stored, may be a caption whose captions.db is gone.
             speech = manifest.transcript_between(r["video_id"], r["t0"], r["t1"])
             if not r["text"].startswith(speech):
-                r["text"] = speech
+                caption, _ = search_fields(held[path].get((r["id"], r["t1"]), {}))
+                r["text"] = f"{speech} {caption}".strip()
                 changed.append(r)
         store.set_texts(changed)
         n += len(changed)
@@ -313,17 +347,21 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
     return n
 
 
-def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log) -> dict:
+def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log, copies=False) -> dict:
     """{path: its segment rows} for the indexed videos under `folder`, or for
-    the one video it names; a video waiting for `mm index` is left out."""
+    the one video it names; a video waiting for `mm index` is left out. With
+    `copies`, also for the identical files elsewhere that hold the segments of
+    a video under `folder`."""
     # The index holds a video under its folder's real path and its own name,
     # link or not, so only a folder is resolved whole.
     named = Path(folder)
     one_video = not named.is_dir()
     target = str(named.parent.resolve() / named.name if one_video else named.resolve()).rstrip(os.sep)
+    ids = {manifest.video(p)["id"] for p in manifest.paths(folder)} if copies else ()
     by_path = defaultdict(list)
     for r in store.segments():
-        if r["path"] == target or r["path"].startswith(target + os.sep):
+        if (r["path"] == target or r["path"].startswith(target + os.sep)
+                or r["video_id"] in ids):
             by_path[r["path"]].append(r)
     if one_video and not by_path:
         # The store keeps one copy of a file's content, under the path it was

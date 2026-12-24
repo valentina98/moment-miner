@@ -2,7 +2,7 @@
 
 `mm index` cuts each video into 8-second segments that overlap by half. For each segment it stores a vector of what the picture shows, the words that were said, and how much moves. `mm caption` adds a few words that describe the segment.
 
-`mm search` ranks the segments twice, by picture and by words, and merges the two rankings. Hits that overlap become one hit.
+`mm search` ranks the segments twice, by picture and by words, and merges the two rankings. Hits that overlap become one hit. Where two of them grow into each other, the better one gets the seconds they share. `--pad`, one second by default, is then added before and after each, so what is printed and written to the projects can share that margin.
 
 With `--rerank`, Claude Haiku 5.5 then reads the speech and captions stored for the first 20 segments and moves up those that fit the search. It helps most where people say what they do; on footage without speech it changed little. It takes about 3 seconds and $0.0005 a search, and needs a key as `mm caption` does: `make search Q="put flour in a bowl" ARGS="--rerank --allow-paid --paid-budget-usd 0.01"`.
 
@@ -17,7 +17,9 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 ## Indexing
 
-**Only what changed is indexed.** A video is indexed again when its file changes, when it failed the last time, or when this model has not indexed it yet with this segment length and overlap. Each model keeps its own segments, so going back to an earlier one embeds nothing again. Before `mm index` indexes videos again for another model, segment length or overlap, it says how many and about how long, and asks. A no leaves them as they are and indexes only the others; `--yes` skips the question. Another model adds its segments to those of the first; another length or overlap replaces the ones that model had. `--reindex` does it regardless, for example to add speech recognition to videos indexed with `--no-asr`. A run that is stopped goes on where it was.
+**Only what changed is indexed.** A video is indexed again when its file changes, when it failed the last time, or when this model has not indexed it yet with this segment length and overlap. Each model keeps its own segments, so going back to an earlier one embeds nothing again. Before `mm index` indexes videos again for another model, segment length or overlap, it says how many and about how long, and asks. A no leaves them as they are and indexes only the others; `--yes` skips the question. Another model adds its segments to those of the first; another length or overlap replaces the ones that model had. `--reindex` does it regardless, for example to recognize speech with another `--asr-model`. A run that is stopped goes on where it was. Identical files in two folders share one set of segments, so a run that would give them another length or overlap asks first, whichever folder it is for.
+
+**Speech can come later.** Videos indexed with `--no-asr` can be searched by picture at once. A later `mm index` without that option says how many videos have no speech yet and asks; `--yes` skips the question, and where nobody can answer, as in a scheduled run, it goes on without their speech. After a yes it only transcribes them: their vectors stay, and so do their captions. `mm status` shows how many are still without speech.
 
 **Only the folder you name is touched.** A video of that folder that is gone leaves the index. When every video of it is gone, nothing is removed, because an unplugged drive looks the same; `mm prune` removes them after asking.
 
