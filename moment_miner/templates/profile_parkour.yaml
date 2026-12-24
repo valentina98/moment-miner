@@ -17,7 +17,7 @@ caption:
   caption-prompt: parkour
   stills-per-second: 1.0
 mark:
-  # The wording the marks were measured with.
+  # What the videos show and what to look for in them: change both for other footage.
   footage: parkour
   keep: moves, tricks
 annotate:
