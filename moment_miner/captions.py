@@ -65,6 +65,9 @@ UPLOAD_TIMEOUT_S = 900.0
 # seconds in between.
 SEND_TRIES = 10
 SEND_AGAIN_S = 60.0
+# After this many failures in a row the rest of a video is left to the next run:
+# when the API or the drive is down, each segment would wait for its own error.
+GIVE_UP_AFTER = 3
 CONSOLE_BATCHES = "https://platform.claude.com/workspaces/default/messages/batches"
 CANCELED = "canceled"  # The API's word for a request of a batch someone stopped.
 # What an API error says when no request can succeed until someone pays or a

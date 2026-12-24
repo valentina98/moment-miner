@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -9,6 +10,7 @@ from .captions import (
     DEFAULT_SET,
     CaptionCache,
     DEFAULT_STILLS_PER_SECOND,
+    GIVE_UP_AFTER,
     MAX_STILL_SIDE,
     MissingCaptionCredentials,
     SAME_END_S,
@@ -26,6 +28,7 @@ from .marks import still_times as mark_times
 from .motion import moving_fraction
 from .probe import last_frame_end, probe
 from .store import SegmentStore
+from .timefmt import fmt_ts
 
 DEFAULT_WIN = 8.0
 DEFAULT_STRIDE = 4.0
@@ -491,6 +494,7 @@ def caption_indexed(
         force = False
     feeds_search = caption_set == DEFAULT_SET
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": batches.errors}
+    without_caption = failed_in_a_row = 0
     if only_marked:
         counts["not_important"] = 0
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
@@ -504,18 +508,20 @@ def caption_indexed(
             for r in rows if cached.get(r["id"]) is None and r["id"] not in skip)
         log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, "
             f"{to_send} stills to send{_spent(caption_backend)})")
-        missing = False
         try:
             for r in sorted(rows, key=lambda r: r["t0"]):
                 if r["id"] in skip:
                     continue
                 t0, t1 = r["t0"], r["t1"]
-                axes = cached.get(r["id"])
                 if r["id"] in batches.bought:
                     counts["captioned"] += 1
-                elif axes is None and batch:
-                    missing |= r["id"] not in batches.no_frames
-                elif axes is None:
+                    continue
+                if cached.get(r["id"]) is not None:
+                    counts["reused"] += 1
+                    continue
+                if batch:
+                    continue
+                try:
                     stills = extract_stills(
                         path, still_times(t0, t1, stills_per_second), MAX_STILL_SIDE)
                     if len(stills) == 0:
@@ -527,27 +533,43 @@ def caption_indexed(
                     finally:
                         if answered:
                             answered(len(stills))
-                    # All at once, so that a run which stops goes on without
-                    # --force, and only now, when a request has been answered.
-                    cache.forget(replaced)
-                    replaced = []
-                    cache.put(r["id"], t0, t1, axes, caption_backend.name)
-                    counts["captioned"] += 1
-                else:
-                    counts["reused"] += 1
-            counts["videos"] += not missing
+                except MissingCaptionCredentials:
+                    raise
+                except Exception as e:
+                    counts["errors"] += 1
+                    failed_in_a_row += 1
+                    log(f"    {fmt_ts(t0)}: ERROR: {e}")
+                    if failed_in_a_row >= GIVE_UP_AFTER:
+                        log(f"    {failed_in_a_row} failed in a row: the rest of this video is "
+                            "left to the next run")
+                        break
+                    continue
+                failed_in_a_row = 0
+                # All at once, so that a run which stops goes on without
+                # --force, and only now, when a request has been answered.
+                cache.forget(replaced)
+                replaced = []
+                cache.put(r["id"], t0, t1, axes, caption_backend.name)
+                counts["captioned"] += 1
+            without = sum(r["id"] not in skip and cache.get(r) is None for r in rows)
+            without_caption += without
+            counts["videos"] += not without
         except MissingCaptionCredentials as e:
             # Every later request would be refused too, so the run stops here,
             # once the index has taken in the captions already bought.
             refused = e
             break
-        except Exception as e:
-            counts["errors"] += 1
-            log(f"    ERROR: {e}")
+        except sqlite3.Error as e:
+            # Every later caption would be paid for and lost too. The index is
+            # on the same disk, and the next run fills it from the cache.
+            refused = RuntimeError(f"cannot write captions to {cache.path}: {e}. The run stopped "
+                                   "there; what was bought before is kept")
+            feeds_search = False
+            break
         finally:
             if feeds_search:
                 store.set_texts(_fill_captions(manifest, cache, rows))
-    counts["unfilled"] = caption_backend.unfilled
+    counts.update(unfilled=caption_backend.unfilled, without_caption=without_caption)
     if feeds_search and (counts["captioned"] or counts["reused"]):
         store.rebuild_fts()
     if refused:
@@ -640,6 +662,10 @@ def mark_indexed(
             counts["important"] += important
         except MissingCaptionCredentials:
             raise
+        except sqlite3.Error as e:
+            # Every later answer would be paid for and lost too.
+            raise RuntimeError(f"cannot write marks to {marks.path}: {e}. The run stopped there; "
+                               "what was marked before is kept") from e
         except Exception as e:
             counts["errors"] += 1
             log(f"    ERROR: {e}")
