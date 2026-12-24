@@ -1,6 +1,7 @@
 import hashlib
 import os
 import sqlite3
+import stat
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -17,6 +18,8 @@ VIDEO_EXTS = {
 # A clip carries this prefix until it is completely written; one a crash left
 # behind is never indexed.
 PARTIAL = ".partial-"
+# Where Windows keeps deleted files and its own on every drive, in lower case.
+WINDOWS_OWN = {"$recycle.bin", "system volume information"}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos (
@@ -39,6 +42,9 @@ CREATE TABLE IF NOT EXISTS transcripts (
     text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_transcripts_video ON transcripts(video_id);
+CREATE TABLE IF NOT EXISTS transcribed_videos (
+    video_id TEXT PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS model_settings (
     path TEXT NOT NULL,
     backend TEXT NOT NULL,
@@ -211,30 +217,53 @@ class Manifest:
         path relative to folder; a match is never indexed. `skipped` lists the
         matches, and `excluded` those of them still in the index, for the
         caller to forget. `missing` lists known videos under folder whose file
-        is gone; the caller decides whether to `forget` them.
+        is gone; the caller decides whether to `forget` them. `unreadable` maps
+        each video and subfolder that could not be read to the reason; what the
+        index holds of them is not missing.
         """
         counts = {"new": 0, "changed": 0, "unchanged": 0}
         exported = set(self.exported())
         root = Path(folder).resolve()
         spec = pathspec.GitIgnoreSpec.from_lines(skip)
-        seen, skipped = set(), set()
-        for p in sorted(root.rglob("*")):
-            if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS or p.name.startswith(PARTIAL):
+        seen, skipped, unreadable, files = set(), set(), {}, []
+
+        def cannot_list(e: OSError) -> None:
+            if not spec.match_file(Path(e.filename).relative_to(root).as_posix() + "/"):
+                unreadable[e.filename] = e.strerror
+
+        # Not Path.rglob: it takes a folder it cannot list for an empty one.
+        for parent, folders, names in os.walk(root, onerror=cannot_list):
+            # Hidden ones too: a Mac leaves a `._` file beside each video on a
+            # card, and deleted videos lie in `.Trashes` or `.Trash-1000`.
+            folders[:] = [f for f in folders
+                          if not f.startswith(".") and f.lower() not in WINDOWS_OWN]
+            files += [Path(parent, name) for name in names if not name.startswith(".")]
+        for p in sorted(files):
+            if p.suffix.lower() not in VIDEO_EXTS:
                 continue
             if on_host(p) in exported:
                 continue
             if spec.match_file(p.relative_to(root).as_posix()):
                 skipped.add(str(p))
                 continue
-            seen.add(str(p))
-            st = p.stat()
             row = self.conn.execute(
                 "SELECT id, size, mtime FROM videos WHERE path = ?", (str(p),)
             ).fetchone()
-            if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
-                counts["unchanged"] += 1
+            try:
+                st = os.stat(p)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                seen.add(str(p))
+                if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
+                    counts["unchanged"] += 1
+                    continue
+                vid = fingerprint(str(p))
+            except OSError as e:
+                # A file listed a moment ago and gone now is no deletion yet: a
+                # drive that drops out looks the same. Only a link to nothing is.
+                if not (isinstance(e, FileNotFoundError) and p.is_symlink()):
+                    unreadable[str(p)] = e.strerror
                 continue
-            vid = fingerprint(str(p))
             with self.conn:
                 if row:
                     # A file can be written again with the same content.
@@ -247,16 +276,20 @@ class Manifest:
                 else:
                     counts["new"] += 1
                 self.conn.execute(
-                    "INSERT OR REPLACE INTO videos (path, id, size, mtime, status)"
-                    " VALUES (?, ?, ?, ?, 'pending')",
-                    (str(p), vid, st.st_size, st.st_mtime),
+                    "INSERT OR REPLACE INTO videos (path, id, size, mtime, duration, status)"
+                    " VALUES (?, ?, ?, ?, (SELECT MAX(duration) FROM videos WHERE id = ?), 'pending')",
+                    (str(p), vid, st.st_size, st.st_mtime, vid),
                 )
         prefix = _prefix(folder)
         known = [r["path"] for r in self.conn.execute("SELECT path FROM videos ORDER BY path")
                  if r["path"].startswith(prefix)]
-        counts["missing"] = [p for p in known if p not in seen and p not in skipped]
+        # Of a video that is unreadable itself, the path is in `unreadable`.
+        inside = tuple(f"{p}/" for p in unreadable)
+        counts["missing"] = [p for p in known if p not in seen and p not in skipped
+                             and p not in unreadable and not p.startswith(inside)]
         counts["skipped"] = sorted(skipped)
         counts["excluded"] = [p for p in known if p in skipped]
+        counts["unreadable"] = unreadable
         return counts
 
     def paths(self, folder: str | Path | None = None) -> list[str]:
@@ -287,9 +320,10 @@ class Manifest:
         one set of segments, under the path indexed last, so when that is
         `path` the others have to be indexed again. A stopped --reindex leaves
         `path` without settings, but not without the time it was indexed."""
-        self.conn.execute(
-            "DELETE FROM transcripts WHERE video_id = ? AND NOT EXISTS"
-            " (SELECT 1 FROM videos WHERE id = ? AND path != ?)", (vid, vid, path))
+        for table in ("transcripts", "transcribed_videos"):
+            self.conn.execute(
+                f"DELETE FROM {table} WHERE video_id = ? AND NOT EXISTS"
+                " (SELECT 1 FROM videos WHERE id = ? AND path != ?)", (vid, vid, path))
         self.conn.execute(
             "DELETE FROM model_settings WHERE path IN"
             " (SELECT path FROM videos WHERE id = ? AND path != ?) AND indexed_at <"
@@ -315,12 +349,15 @@ class Manifest:
                 (under, backend))
 
     def forget_settings(self, path: str, backend: str):
-        """`backend`'s segments of `path` are not to be relied on until its
-        next `mark_done`, and a run that stops before it is taken up again."""
+        """`backend`'s segments of `path`, which are also those of identical
+        files, are not to be relied on until its next `mark_done`, and a run
+        that stops before it is taken up again."""
         with self.conn:
             self.conn.execute("UPDATE videos SET status = 'pending' WHERE path = ?", (path,))
             self.conn.execute(
-                "DELETE FROM model_settings WHERE path = ? AND backend = ?", (path, backend))
+                "DELETE FROM model_settings WHERE backend = ? AND path IN"
+                " (SELECT path FROM videos WHERE id = (SELECT id FROM videos WHERE path = ?))",
+                (backend, path))
 
     def pending(
         self, settings: dict | None = None, folder: str | Path | None = None
@@ -380,16 +417,22 @@ class Manifest:
         return recorded is not None and not _settings_match(recorded, settings)
 
     def recorded_settings(self, path: str, backend: str) -> sqlite3.Row | None:
-        """What `backend` last indexed `path` under, or None if it has not."""
+        """What `backend` last indexed `path` or an identical file under, or
+        None if it has not."""
         return self.conn.execute(
-            "SELECT * FROM model_settings WHERE path=? AND backend=?", (path, backend)
+            "SELECT model_settings.* FROM model_settings JOIN videos USING (path)"
+            " WHERE model_settings.backend=? AND id=(SELECT id FROM videos WHERE path=?)",
+            (backend, path)
         ).fetchone()
 
     def mark_done(self, path: str, duration: float, settings: dict,
                   unreadable_from: float | None = None):
         """`unreadable_from` is the second at which the file breaks off, None
         for a whole one. Both are done: reading an unchanged file again would
-        find the same break."""
+        find the same break.
+
+        Identical files share one set of segments, so the settings count for
+        each of them that is indexed."""
         now = time.time()
         with self.conn:
             self.conn.execute(
@@ -398,10 +441,14 @@ class Manifest:
                 (duration, settings["backend"], now, unreadable_from, path),
             )
             self.conn.execute(
+                "UPDATE videos SET duration=? WHERE id=(SELECT id FROM videos WHERE path=?)",
+                (duration, path))
+            self.conn.execute(
                 "INSERT OR REPLACE INTO model_settings"
                 f" (path, {', '.join(SETTINGS_COLUMNS)}, indexed_at)"
-                f" VALUES ({', '.join('?' * (len(SETTINGS_COLUMNS) + 2))})",
-                (path, *(settings[c] for c in SETTINGS_COLUMNS), now),
+                f" SELECT path, {'?, ' * len(SETTINGS_COLUMNS)}indexed_at FROM videos"
+                " WHERE status='done' AND id=(SELECT id FROM videos WHERE path=?)",
+                (*(settings[c] for c in SETTINGS_COLUMNS), path),
             )
 
     def mark_error(self, path: str, error: str):
@@ -411,12 +458,31 @@ class Manifest:
             )
 
     def add_transcript(self, vid: str, segments: list[tuple[float, float, str]]):
+        """Also notes that speech recognition ran: a video in which nobody
+        speaks leaves no transcript to show it."""
         with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO transcribed_videos VALUES (?)", (vid,))
             self.conn.execute("DELETE FROM transcripts WHERE video_id=?", (vid,))
             self.conn.executemany(
                 "INSERT INTO transcripts (video_id, start, end, text) VALUES (?,?,?,?)",
                 [(vid, s, e, t) for s, e, t in segments],
             )
+
+    def speech_failed(self, vid: str, error: str):
+        """Of an indexed video, which stays indexed: `not_transcribed` returns
+        it, with this `error`, until its speech is stored."""
+        with self.conn:
+            self.conn.execute("DELETE FROM transcribed_videos WHERE video_id=?", (vid,))
+            self.conn.execute("UPDATE videos SET error=? WHERE id=?", (error, vid))
+
+    def not_transcribed(self, folder: str | Path | None = None) -> list[sqlite3.Row]:
+        """The indexed videos, or those under folder, that speech recognition
+        never ran on."""
+        prefix = "" if folder is None else _prefix(folder)
+        return [r for r in self.conn.execute(
+                    "SELECT * FROM videos WHERE status='done' AND id NOT IN"
+                    " (SELECT video_id FROM transcribed_videos) ORDER BY path")
+                if r["path"].startswith(prefix)]
 
     def transcript_between(self, vid: str, t0: float, t1: float) -> str:
         rows = self.conn.execute(

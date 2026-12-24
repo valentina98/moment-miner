@@ -290,12 +290,16 @@ def test_an_unwritable_cache_fails_before_spending(tmp_path, monkeypatch):
 def test_indexing_never_captions(tmp_path, monkeypatch):
     from moment_miner import indexer
 
-    monkeypatch.setattr(indexer, "probe", lambda p: {"duration": 8.0, "has_audio": False})
+    monkeypatch.setattr(indexer, "probe", lambda p: {"duration": 8.0, "has_audio": True})
     monkeypatch.setattr(indexer, "extract_windows",
                         lambda path, spans, **k: ((t0, t1, frames(8)) for t0, t1 in spans))
 
+    video = tmp_path / "a.mp4"
+    video.write_bytes(b"x")
+    row = {"id": "a", "path": str(video), "size": 1, "mtime": video.stat().st_mtime}
+
     class M:
-        def pending(self, settings=None, folder=None): return [{"id": "a", "path": str(tmp_path / "a.mp4")}]
+        def pending(self, settings=None, folder=None): return [row]
         def why_pending(self, row, settings): return "new or changed file"
         def transcript_between(self, *a): return "spoken words"
         def forget_settings(self, *a): pass
@@ -305,6 +309,7 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
     class S:
         def __init__(self): self.rows = []
         def delete_path(self, p): pass
+        def delete_copies(self, *a): pass
         def add(self, rows): self.rows += rows
         def rebuild_fts(self): pass
 

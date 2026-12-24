@@ -1,7 +1,9 @@
+import errno
 import os
 import shutil
 from pathlib import Path
 
+from moment_miner import manifest
 from moment_miner.manifest import Manifest, fingerprint
 
 
@@ -34,8 +36,8 @@ def test_scan_new_unchanged_changed(tmp_path):
     (archive / "notes.txt").write_text("not a video")
 
     m = Manifest(tmp_path / "mm.db")
-    assert m.scan(archive) == {"new": 2, "changed": 0, "unchanged": 0, "missing": [], "skipped": [], "excluded": []}
-    assert m.scan(archive) == {"new": 0, "changed": 0, "unchanged": 2, "missing": [], "skipped": [], "excluded": []}
+    assert m.scan(archive) == {"new": 2, "changed": 0, "unchanged": 0, "missing": [], "skipped": [], "excluded": [], "unreadable": {}}
+    assert m.scan(archive) == {"new": 0, "changed": 0, "unchanged": 2, "missing": [], "skipped": [], "excluded": [], "unreadable": {}}
 
     _fake_video(archive / "a.mp4", b"y" * 8192)
     os.utime(archive / "a.mp4", (1, 1))
@@ -60,11 +62,23 @@ def test_scan_skips_clips_the_tool_exported(tmp_path):
     _fake_video(archive / "01_real-00.00.01.000-00.00.03.000.mp4")
     m = Manifest(tmp_path / "mm.db")
     m.add_export(archive / "01_real-00.00.01.000-00.00.03.000.mp4")
-    assert m.scan(archive) == {"new": 1, "changed": 0, "unchanged": 0, "missing": [], "skipped": [], "excluded": []}
+    assert m.scan(archive) == {"new": 1, "changed": 0, "unchanged": 0, "missing": [], "skipped": [], "excluded": [], "unreadable": {}}
 
 
 # The patterns the README gives for LosslessCut's exports.
 LLC_PATTERNS = ["*-??.??.??.*-??.??.??.*", "*-merged-[0-9]*"]
+
+
+def test_scan_leaves_out_hidden_and_deleted_videos(tmp_path):
+    """Windows spells its folder differently from drive to drive."""
+    for folder in ("$RECYCLE.BIN/S-1-5-21", "$Recycle.Bin", "System Volume Information", "Holiday",
+                   ".Trashes/501"):
+        (tmp_path / "drive" / folder).mkdir(parents=True)
+        _fake_video(tmp_path / "drive" / folder / "$RAB12.mp4")
+        _fake_video(tmp_path / "drive" / folder / "._$RAB12.mp4")
+    m = Manifest(tmp_path / "mm.db")
+    assert m.scan(tmp_path / "drive")["new"] == 1
+    assert m.paths() == [str(tmp_path / "drive" / "Holiday" / "$RAB12.mp4")]
 
 
 def test_scan_skips_matching_videos_and_lists_them(tmp_path):
@@ -201,6 +215,27 @@ def test_a_changed_file_leaves_the_speech_of_its_copy(tmp_path):
     assert m.transcript_between(vid, 0.0, 8.0) == "hello"
 
 
+def test_a_video_is_transcribed_once_until_no_file_holds_its_content(tmp_path):
+    m, a = _indexed(tmp_path)
+    assert [r["path"] for r in m.not_transcribed()] == [a]
+    # Nobody speaks in it.
+    m.add_transcript(m.video(a)["id"], [])
+    assert m.not_transcribed(tmp_path / "archive") == []
+    (tmp_path / "other").mkdir()
+    b = tmp_path / "other" / "b.mp4"
+    shutil.move(a, b)
+    m.scan(b.parent)
+    m.forget(a)
+    m.mark_done(str(b), 10.0, SETTINGS)
+    assert m.not_transcribed() == []
+    # Gone and back, it has no transcript any more.
+    m.forget(str(b))
+    m.scan(b.parent)
+    m.mark_done(str(b), 10.0, SETTINGS)
+    assert [r["path"] for r in m.not_transcribed()] == [str(b)]
+    assert m.not_transcribed(tmp_path / "archive") == []
+
+
 def test_a_changed_file_is_indexed_again_by_every_model(tmp_path):
     m, path = _indexed(tmp_path)
     other = {**SETTINGS, "backend": "siglip"}
@@ -290,3 +325,61 @@ def test_scan_lists_a_deleted_video_and_forget_drops_it(tmp_path):
     assert m.conn.execute("SELECT 1 FROM videos WHERE path = ?", (path,)).fetchone() is None
     assert m.recorded_settings(path, "mock") is None
     assert m.scan(tmp_path / "archive")["missing"] == []
+
+
+def _failing(real, broken, error):
+    """`real`, except that it raises `error` for the one path `broken`."""
+    def call(path, *args, **kwargs):
+        if str(path) == str(broken):
+            raise OSError(error, os.strerror(error), str(path))
+        return real(path, *args, **kwargs)
+    return call
+
+
+def test_a_folder_that_cannot_be_listed_keeps_its_videos(tmp_path, monkeypatch):
+    archive = tmp_path / "archive"
+    for name in ("may", "june"):
+        (archive / name).mkdir(parents=True)
+        _fake_video(archive / name / "a.mp4", name.encode() * 100)
+    m = Manifest(tmp_path / "mm.db")
+    m.scan(archive)
+    (archive / "june" / "a.mp4").unlink()
+    monkeypatch.setattr(os, "scandir", _failing(os.scandir, archive / "may", errno.EIO))
+    counts = m.scan(archive)
+    assert counts["unreadable"] == {str(archive / "may"): os.strerror(errno.EIO)}
+    assert counts["missing"] == [str(archive / "june" / "a.mp4")]
+
+
+def test_a_folder_nobody_wants_read_is_not_reported(tmp_path, monkeypatch):
+    archive = tmp_path / "archive"
+    for name in ("lost+found", "System Volume Information"):
+        (archive / name).mkdir(parents=True)
+        monkeypatch.setattr(os, "scandir", _failing(os.scandir, archive / name, errno.EACCES))
+    m = Manifest(tmp_path / "mm.db")
+    assert list(m.scan(archive)["unreadable"]) == [str(archive / "lost+found")]
+    assert m.scan(archive, ["lost+found/"])["unreadable"] == {}
+
+
+def test_a_video_that_cannot_be_opened_does_not_stop_the_scan(tmp_path, monkeypatch):
+    m, path = _indexed(tmp_path)
+    archive = Path(path).parent
+    for name in ("b.mp4", "c.mp4"):
+        _fake_video(archive / name, name.encode() * 100)
+    _fake_video(Path(path), b"y" * 100)
+    for name in ("a.mp4", "b.mp4"):
+        monkeypatch.setattr(manifest, "fingerprint",
+                            _failing(manifest.fingerprint, archive / name, errno.EACCES))
+    counts = m.scan(archive)
+    assert counts["new"] == 1 and counts["missing"] == []
+    assert list(counts["unreadable"]) == [path, str(archive / "b.mp4")]
+
+
+def test_a_video_gone_between_the_listing_and_the_reading_is_not_missing_yet(tmp_path, monkeypatch):
+    m, path = _indexed(tmp_path)
+    link = Path(path).with_name("link.mp4")
+    link.symlink_to(tmp_path / "elsewhere.mp4")
+    for error in (errno.ENOENT, errno.EIO):
+        with monkeypatch.context() as patch:
+            patch.setattr(manifest.os, "stat", _failing(os.stat, path, error))
+            counts = m.scan(Path(path).parent)
+        assert counts["missing"] == [] and list(counts["unreadable"]) == [path]

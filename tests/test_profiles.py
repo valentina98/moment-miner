@@ -24,12 +24,15 @@ def test_parkour_ships_and_every_key_is_an_option_of_its_command():
         assert set(keys) <= set(_option_names(main.commands[command])), command
 
 
+INDEXED_NOTHING = {"indexed": 0, "errors": 0, "segments": 0, "not_found": 0, "speech_failed": 0}
+
+
 def test_parkour_leaves_out_losslesscut_exports(tmp_path, monkeypatch):
     from moment_miner import cli
 
     monkeypatch.setattr(cli, "_report_stale_elsewhere", lambda *a: None)
     monkeypatch.setattr("moment_miner.indexer.index_pending",
-                        lambda *a, **kw: {"indexed": 0, "errors": 0, "segments": 0})
+                        lambda *a, **kw: INDEXED_NOTHING)
     footage = tmp_path / "footage"
     footage.mkdir()
     for name in ("2M4A8050.MP4", "2M4A8050-00.00.23.993-00.00.28.358.MP4",
@@ -54,7 +57,7 @@ def test_a_profile_sets_defaults_and_the_command_line_wins(tmp_path, monkeypatch
 
     def fake_index_pending(manifest, store, be, **kw):
         seen.update(win=kw["win"], stride=kw["stride"], asr=kw["use_asr"])
-        return {"indexed": 0, "errors": 0, "segments": 0}
+        return INDEXED_NOTHING
 
     monkeypatch.setattr("moment_miner.indexer.index_pending", fake_index_pending)
     _own(tmp_path / "data", "wide", "index:\n  window: 12\n  stride: 6\n  asr: false\n")

@@ -6,7 +6,7 @@ import pytest
 
 from moment_miner import export
 from moment_miner.export import NameTaken, cut_project, read_project, write_llc_projects
-from moment_miner.hostpaths import in_container
+from moment_miner.hostpaths import in_container, on_host
 
 
 def test_write_llc_one_project_per_video_hits_in_time_order(tmp_path):
@@ -227,3 +227,17 @@ def test_a_host_path_maps_into_the_deepest_mount(monkeypatch):
     assert in_container("/mnt/f/Parkour/b.mp4") == "/videos/b.mp4"
     assert in_container("/mnt/f/Parkour2/b.mp4") == "/mnt/f/Parkour2/b.mp4"
     assert in_container("/videos/b.mp4") == "/videos/b.mp4"
+
+
+def test_a_windows_path_is_taken_with_either_slash(monkeypatch):
+    """The tool prints a Windows path with `/`, Explorer copies it with a backslash."""
+    monkeypatch.setenv("MM_HOST_PATHS", "/videos=C:/Users/Jörg/My Videos;/data/cuts=C:/Users/Jörg/Moments")
+    for typed in ("C:/Users/Jörg/Moments/run/a.llc", "C:\\Users\\Jörg\\Moments\\run\\a.llc"):
+        assert in_container(typed) == "/data/cuts/run/a.llc"
+    assert in_container("back\\slash.llc") == "back\\slash.llc"
+
+
+def test_a_mounted_folder_may_have_a_semicolon_or_an_equals_sign(monkeypatch):
+    monkeypatch.setenv("MM_HOST_PATHS", "/videos=D:/Rome; a=b;/data/cuts=D:/Moments")
+    assert in_container("D:/Rome; a=b/x.mp4") == "/videos/x.mp4"
+    assert on_host("/data/cuts/x.llc") == "D:/Moments/x.llc"

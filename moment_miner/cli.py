@@ -2,6 +2,7 @@ import csv
 from collections import Counter
 import json as jsonlib
 import math
+import os
 import re
 import signal
 import sqlite3
@@ -92,7 +93,9 @@ def help_cmd(ctx, command):
 @click.option("--backend", default="siglip", show_default=True)
 @click.option("--window", default=8.0, show_default=True, help="Segment length (s).")
 @click.option("--stride", default=4.0, show_default=True, help="Segment stride (s).")
-@click.option("--asr/--no-asr", default=True, show_default=True)
+@click.option("--asr/--no-asr", default=True, show_default=True,
+              help="Recognize speech, also in videos indexed without it; their "
+                   "vectors are not computed again.")
 @click.option("--asr-model", default="small", show_default=True)
 @click.option("--reindex", is_flag=True,
               help="Re-process videos even if already indexed.")
@@ -110,7 +113,8 @@ def help_cmd(ctx, command):
                    "already indexed stays in the index.")
 @click.option("--yes", is_flag=True,
               help="Do not ask before indexing videos again for another model, "
-                   "segment length or stride.")
+                   "segment length or stride, or before adding speech to videos "
+                   "indexed without it.")
 @click.pass_obj
 def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, estimate, skip,
           max_duration, yes):
@@ -118,7 +122,8 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
 
     Skips the clips this tool exported, videos matching --skip, and videos
     longer than --max-duration. Asks before it indexes videos again for another
-    model, segment length or stride.
+    model, segment length or stride, and before it adds speech to videos indexed
+    without it.
 
     Never captions and never spends: `mm caption` does that. A segment captioned
     before keeps its caption, also when its video was renamed or moved.
@@ -127,7 +132,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
 
     from .captions import CAPTIONS_DB, CaptionCache
     from .embeddings import get_backend
-    from .indexer import index_pending, index_settings, refresh_segments
+    from .indexer import add_speech, index_pending, index_settings, refresh_segments
 
     try:
         captions = CaptionCache(data_dir) if (data_dir / CAPTIONS_DB).exists() else None
@@ -135,10 +140,16 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
         raise click.ClickException(str(e)) from e
     manifest = Manifest(data_dir / "manifest.db")
     counts = manifest.scan(folder, skip)
+    unreadable = counts.pop("unreadable")
+    if why := unreadable.get(str(Path(folder).resolve())):
+        raise click.ClickException(f"cannot be opened: {on_host(folder)} ({why})")
+    for path, why in unreadable.items():
+        click.echo(f"cannot be opened: {on_host(path)} ({why})")
     # Docker Desktop binds an unmounted drive as an empty folder, so an empty
     # scan with nothing indexed there before is a mistake, not a no-op. A video
     # left out by --skip was still found.
-    if not any(counts[k] for k in ("new", "changed", "unchanged", "missing", "skipped", "excluded")):
+    if not unreadable and not any(counts[k] for k in (
+            "new", "changed", "unchanged", "missing", "skipped", "excluded")):
         raise click.ClickException(
             f"no videos found under {on_host(folder)} -- is the drive mounted?")
     be = get_backend(backend)
@@ -154,25 +165,39 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     for parent, n in sorted(Counter(str(Path(p).parent) for p in skipped).items()):
         click.echo(f"skipped: {n} video(s) matching --skip in {on_host(parent)}")
     settings = index_settings(be.name, window, stride)
-    _report_stale_elsewhere(manifest, settings, folder)
     pending = manifest.pending(settings, folder)
     store = SegmentStore(data_dir, be.name)
     # The status is one for all models: a video that failed with another one
-    # can still hold segments of this one.
-    again = [] if yes else [r for r in pending
-                            if (r["status"] == "done" or manifest.settings_differ(r, settings))
-                            and (max_duration is None or r["duration"] <= max_duration)]
+    # can still hold segments of this one, and so can a new copy of a video.
+    again = [] if yes or reindex else [
+        r for r in pending
+        if (r["status"] == "done" or manifest.settings_differ(r, settings))
+        and (max_duration is None or r["duration"] <= max_duration)]
     if again and store.count():
         # A model that holds segments of a video but no settings for them
-        # indexed the file as it was before: they are wrong, so no question.
-        held = {s["path"] for s in store.segments()}
-        again = [r for r in again if r["path"] not in held
+        # indexed the file as it was before, or was stopped while it replaced
+        # them, maybe under a copy's path: they are wrong, so no question.
+        held = {v for s in store.segments() for v in (s["path"], s["video_id"])}
+        again = [r for r in again if held.isdisjoint((r["path"], r["id"]))
                  or manifest.recorded_settings(r["path"], be.name)]
     kept = set()
     if again and not _index_again(manifest, data_dir, be, again, settings, asr, estimate):
         kept = {r["id"] for r in again}
         pending = [r for r in pending if r["id"] not in kept]
         click.echo(f"left as is: {len(again)} video(s) indexed earlier")
+    speechless = []
+    if asr:
+        indexing = {r["id"] for r in pending}
+        # By id, because identical files share their speech.
+        speechless = list({
+            r["id"]: r for r in manifest.not_transcribed(folder)
+            if r["id"] not in indexing and os.path.exists(r["path"])
+            and (max_duration is None or r["duration"] <= max_duration)}.values())
+    # One whose speech failed was to have it, so it is tried again unasked.
+    optional = [r for r in speechless if not r["error"]]
+    if optional and not yes and not _add_speech_too(optional):
+        click.echo(f"left without speech: {len(optional)} video(s) indexed earlier")
+        speechless = [r for r in speechless if r["error"]]
     eta, segments, failed = (_estimate(data_dir, be, pending, window, stride, asr, max_duration)
                              if estimate and pending else (None, None, {}))
     started = time.time()
@@ -195,14 +220,41 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
             max_duration=max_duration,
             kept=kept,
         )
-    refreshed = refresh_segments(manifest, store, captions, folder)
+    minutes = (time.time() - started) / 60
+    if speechless and not result["not_found"]:
+        started = time.time()
+        speech = add_speech(manifest, speechless, asr_model, log=click.echo)
+        result["speech_failed"] += speech["errors"]
+        click.echo(f"speech: added to {speech['spoken']} video(s) indexed earlier, "
+                   f"{speech['wordless']} without a spoken word, {speech['errors']} failed; "
+                   f"took {(time.time() - started) / 60:.1f} min, no vector was computed again")
+    refreshed = 0 if result["not_found"] else refresh_segments(
+        manifest, store, captions, folder, {r["id"] for r in speechless})
     if refreshed:
         click.echo(f"refreshed: {refreshed} segment(s) indexed earlier took the captions and "
                    "speech stored since")
-    took = f"; took {(time.time() - started) / 60:.1f} min"
+    # At the end, because a copy elsewhere takes over what this run indexed.
+    _report_stale_elsewhere(manifest, settings, folder)
+    took = f"; took {minutes:.1f} min"
     if eta is not None:
         took += f", estimated {eta / 60:.1f}"
     click.echo(f"done: {result}{took if pending else ''}")
+    left_out = []
+    if unreadable:
+        left_out.append(f"{len(unreadable)} file(s) or folder(s) could not be opened, named above; "
+                        "what the index holds of them is kept, and --skip leaves them out")
+    if result["errors"]:
+        left_out.append(f"{result['errors']} video(s) could not be read: `mm status --errors` "
+                        "names them, and the next `mm index` tries them again")
+    if result["speech_failed"]:
+        left_out.append(f"the speech of {result['speech_failed']} video(s) could not be read; "
+                        "the next `mm index` tries it again, --no-asr leaves it out")
+    if result["not_found"]:
+        left_out.append(f"stopped, because the last {result['not_found']} video(s) cannot be found "
+                        "any more -- is the drive still connected? The next `mm index` goes on "
+                        "with them")
+    if left_out:
+        raise click.ClickException("\n  ".join(["not everything was indexed:", *left_out]))
 
 
 class _PaidRun:
@@ -297,9 +349,11 @@ def _index_again(manifest, data_dir, be, again, settings, asr, estimate) -> bool
     from .indexer import windows
 
     reasons = Counter((manifest.why_pending(r, settings),
-                       manifest.recorded_settings(r["path"], be.name) is not None) for r in again)
-    for (reason, replaces), n in reasons.items():
-        click.echo(f"indexed earlier: {n} video(s) need indexing again ({reason})"
+                       manifest.recorded_settings(r["path"], be.name) is not None,
+                       r["status"] == "pending") for r in again)
+    for (reason, replaces, new_copy), n in reasons.items():
+        click.echo(f"indexed earlier{' as an identical file elsewhere' if new_copy else ''}: "
+                   f"{n} video(s) need indexing again ({reason})"
                    + (", which replaces the segments they have" if replaces else ""))
     takes = ""
     if estimate:
@@ -311,13 +365,34 @@ def _index_again(manifest, data_dir, be, again, settings, asr, estimate) -> bool
                      + (" plus speech recognition" if asr else ""))
         except Exception as e:
             click.echo(f"estimate: unavailable ({e})")
+    return _confirm(f"Index these {len(again)} video(s) again{takes}? "
+                    "No leaves them as they are and goes on with the others",
+                    "--yes indexes them again without asking")
+
+
+def _add_speech_too(videos) -> bool:
+    """Ask whether to transcribe `videos`, all indexed without speech: speech
+    recognition is on by default, and on an archive it takes hours."""
+    minutes = sum(r["duration"] for r in videos) / 60
+    click.echo(f"indexed without speech: {len(videos)} video(s), {minutes:.1f} min of video")
+    return _confirm("Add their speech, at about a minute per minute of video on a laptop's CPU? "
+                    "No leaves them as they are and goes on with the others",
+                    "--yes adds the speech without asking, --no-asr leaves it out",
+                    unanswered_is_no=True)
+
+
+def _confirm(question, unanswered, unanswered_is_no=False) -> bool:
+    """`unanswered_is_no`: go on when nobody can answer, as in a run without a
+    terminal. Ctrl-C at the question ends the run either way."""
     try:
-        return click.confirm(f"Index these {len(again)} video(s) again{takes}? "
-                             "No leaves them as they are and goes on with the others")
-    except click.Abort:
+        return click.confirm(question)
+    except click.Abort as e:
         click.echo()  # the question has not ended its line
-        raise click.ClickException("no answer, so nothing was indexed; --yes indexes them "
-                                   "again without asking") from None
+        # click raises the same Abort for both; its context tells which it was.
+        if unanswered_is_no and isinstance(e.__context__, EOFError):
+            click.echo(f"no answer counts as no; {unanswered}")
+            return False
+        raise click.ClickException(f"no answer, so nothing was indexed; {unanswered}") from None
 
 
 def _estimate(data_dir, be, pending, window, stride, asr, max_duration=None):
@@ -375,7 +450,9 @@ def _forget_missing(manifest, counts, data_dir, folder):
                    "missing -- a different mount root? Nothing removed; `mm prune` "
                    "removes them after asking.")
         return
-    _forget(manifest, missing, data_dir, "file no longer on disk")
+    there = {p for p in missing if os.path.exists(p)}
+    _forget(manifest, [p for p in missing if p not in there], data_dir, "file no longer on disk")
+    _forget(manifest, sorted(there), data_dir, "hidden, deleted or cut by mm, so no footage")
     counts["removed"] = len(missing)
 
 
@@ -1108,6 +1185,9 @@ def status(data_dir, show_errors):
     partly = manifest.partly_unreadable()
     if partly:
         click.echo(f"partly unreadable: {len(partly)} of the done videos")
+    speechless = manifest.not_transcribed()
+    if speechless:
+        click.echo(f"indexed without speech: {len(speechless)} of the done videos")
     if (data_dir / CAPTIONS_DB).exists():
         for name, n in CaptionCache(data_dir).sets():
             click.echo(f"captions: {n} in set {name!r}")
