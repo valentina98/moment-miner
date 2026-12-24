@@ -1,4 +1,5 @@
 import csv
+import glob
 from collections import Counter
 import json as jsonlib
 import math
@@ -1202,6 +1203,9 @@ def annotate(data_dir, folder, template_name, labels_path):
             click.echo("end must be after start — row skipped")
             continue
         with labels.open("a", newline="") as f:
+            # Not every editor ends the last line when it saves.
+            if not labels.read_bytes().endswith(b"\n"):
+                f.write("\n")
             csv.DictWriter(f, fieldnames).writerow(
                 {"query": query, "video": videos[idx - 1].name,
                  "start": start, "end": end})
@@ -1483,7 +1487,7 @@ def locate(query, video, labels, videos, fps, locator_name, duration, top_k, bac
     panels = []
     for r in rows:
         path = r["video"] if root is None else next(
-            (str(p) for p in root.rglob(r["video"])), None)
+            (str(p) for p in root.rglob(glob.escape(r["video"]))), None)
         if path is None:
             click.echo(f"  skipped {r['video']}: not found under {on_host(videos)}")
             continue
