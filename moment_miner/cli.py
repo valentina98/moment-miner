@@ -2,6 +2,7 @@ import csv
 from collections import Counter
 import json as jsonlib
 import math
+import os
 import re
 import signal
 import sqlite3
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import click
 
-from . import guard
+from . import ffbin, guard
 from .captions import AXES
 from .locate import LOCATORS
 from .hostpaths import UserPath, on_host
@@ -140,26 +141,33 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
         raise click.ClickException(str(e)) from e
     manifest = Manifest(data_dir / "manifest.db")
     counts = manifest.scan(folder, skip)
+    unreadable = counts.pop("unreadable")
+    if why := unreadable.get(str(Path(folder).resolve())):
+        raise click.ClickException(f"cannot be opened: {on_host(folder)} ({why})")
+    for path, why in unreadable.items():
+        click.echo(f"cannot be opened: {on_host(path)} ({why})")
     # Docker Desktop binds an unmounted drive as an empty folder, so an empty
     # scan with nothing indexed there before is a mistake, not a no-op. A video
     # left out by --skip was still found.
-    if not any(counts[k] for k in ("new", "changed", "unchanged", "missing", "skipped", "excluded")):
+    if not unreadable and not any(counts[k] for k in (
+            "new", "changed", "unchanged", "missing", "skipped", "excluded", "hidden")):
         raise click.ClickException(
             f"no videos found under {on_host(folder)} -- is the drive mounted?")
     be = get_backend(backend)
     if reindex:
         manifest.reset(folder, be.name)
-    _forget_missing(manifest, counts, data_dir, folder)
-    excluded = counts.pop("excluded")
+    excluded, hidden = counts.pop("excluded"), counts.pop("hidden")
     _forget(manifest, excluded, data_dir, "matches --skip")
-    counts["removed"] += len(excluded)
+    _forget(manifest, hidden, data_dir, "hidden, or deleted on its drive")
+    gone = _forget_missing(manifest, counts, data_dir, folder)
+    counts["removed"] += len(excluded) + len(hidden)
     skipped = counts["skipped"]
     counts["skipped"] = len(skipped)
     click.echo(f"scan: {counts}")
     for parent, n in sorted(Counter(str(Path(p).parent) for p in skipped).items()):
         click.echo(f"skipped: {n} video(s) matching --skip in {on_host(parent)}")
     settings = index_settings(be.name, window, stride)
-    pending = manifest.pending(settings, folder)
+    pending = [r for r in manifest.pending(settings, folder) if r["path"] not in gone]
     store, axis_store = SegmentStore(data_dir, be.name), AxisStore(data_dir)
     # The status is one for all models: a video that failed with another one
     # can still hold segments of this one, and so can a new copy of a video.
@@ -184,12 +192,15 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
         indexing = {r["id"] for r in pending}
         # By id, because identical files share their speech.
         speechless = list({
-            r["id"]: r for r in manifest.not_transcribed(folder)
-            if r["id"] not in indexing and Path(r["path"]).exists()
+            r["id"]: r for r in sorted(manifest.not_transcribed(folder),
+                                       key=lambda r: r["error"] is not None)
+            if r["id"] not in indexing and os.path.exists(r["path"])
             and (max_duration is None or r["duration"] <= max_duration)}.values())
-    if speechless and not yes and not _add_speech_too(speechless):
-        click.echo(f"left without speech: {len(speechless)} video(s) indexed earlier")
-        speechless = []
+    # One whose speech failed was to have it, so it is tried again unasked.
+    optional = [r for r in speechless if not r["error"]]
+    if optional and not yes and not _add_speech_too(optional):
+        click.echo(f"left without speech: {len(optional)} video(s) indexed earlier")
+        speechless = [r for r in speechless if r["error"]]
     eta, segments, failed = (_estimate(data_dir, be, pending, window, stride, asr, max_duration)
                              if estimate and pending else (None, None, {}))
     started = time.time()
@@ -211,15 +222,19 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
             failed=failed,
             max_duration=max_duration,
             kept=kept,
+            gone=gone,
         )
     minutes = (time.time() - started) / 60
-    if speechless:
+    if speechless and not result["not_found"]:
         started = time.time()
-        speech = add_speech(manifest, speechless, asr_model, log=click.echo)
+        speech = add_speech(manifest, speechless, folder, asr_model, log=click.echo)
+        result["speech_failed"] += speech["errors"]
+        result["not_found"] = speech["not_found"]
         click.echo(f"speech: added to {speech['spoken']} video(s) indexed earlier, "
                    f"{speech['wordless']} without a spoken word, {speech['errors']} failed; "
                    f"took {(time.time() - started) / 60:.1f} min, no vector was computed again")
-    refreshed = refresh_segments(manifest, store, captions, axis_store, folder)
+    refreshed = 0 if result["not_found"] else refresh_segments(
+        manifest, store, captions, axis_store, folder)
     if refreshed:
         click.echo(f"refreshed: {refreshed} segment(s) indexed earlier took the captions and "
                    "speech stored since")
@@ -229,6 +244,22 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     if eta is not None:
         took += f", estimated {eta / 60:.1f}"
     click.echo(f"done: {result}{took if pending else ''}")
+    left_out = []
+    if unreadable:
+        left_out.append(f"{len(unreadable)} file(s) or folder(s) could not be opened, named above; "
+                        "what the index holds of them is kept, and --skip leaves them out")
+    if result["errors"]:
+        left_out.append(f"{result['errors']} video(s) could not be read: `mm status --errors` "
+                        "names them, and the next `mm index` tries them again")
+    if result["speech_failed"]:
+        left_out.append(f"the speech of {result['speech_failed']} video(s) could not be read; "
+                        "the next `mm index` tries it again, --no-asr leaves it out")
+    if result["not_found"]:
+        left_out.append(f"stopped, because the last {result['not_found']} video(s) cannot be found "
+                        "any more -- is the drive still connected? The next `mm index` goes on "
+                        "with them")
+    if left_out:
+        raise click.ClickException("\n  ".join(["not everything was indexed:", *left_out]))
 
 
 class _PaidRun:
@@ -408,8 +439,9 @@ def calibrate(data_dir, video, backend):
     run(data_dir, get_backend(backend), video, log=click.echo)
 
 
-def _forget_missing(manifest, counts, data_dir, folder):
-    """Drop videos whose file is gone, unless every one under FOLDER is gone.
+def _forget_missing(manifest, counts, data_dir, folder) -> set[str]:
+    """Drop videos whose file is gone, unless every one under FOLDER is gone;
+    then return them.
 
     All of them missing at once is what a different mount root looks like,
     not a deletion, and forgetting them would throw the whole index away.
@@ -417,15 +449,28 @@ def _forget_missing(manifest, counts, data_dir, folder):
     missing = counts.pop("missing")
     counts["removed"] = 0
     if not missing:
-        return
-    known = counts["unchanged"] + counts["changed"] + len(missing)
-    if len(missing) == known:
+        return set()
+    if len(missing) == len(manifest.paths(folder)) - counts["new"]:
         click.echo(f"kept: all {len(missing)} indexed video(s) under {on_host(folder)} are "
                    "missing -- a different mount root? Nothing removed; `mm prune` "
                    "removes them after asking.")
-        return
-    _forget(manifest, missing, data_dir, "file no longer on disk")
+        return set(missing)
+    there = {p for p in missing if os.path.exists(p)}
+    _forget(manifest, [p for p in missing if p not in there], data_dir, "file no longer on disk")
+    _forget(manifest, sorted(there), data_dir, "cut by mm or behind a link to a folder")
     counts["removed"] = len(missing)
+    return set()
+
+
+def _is_gone(path) -> bool:
+    """False for a file that may be there but cannot be reached."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def _forget(manifest, paths, data_dir, why):
@@ -1123,8 +1168,8 @@ def serve(data_dir, host, port, backend):
 
 @main.command()
 @click.option("--errors", "show_errors", is_flag=True,
-              help="List files that failed to index, with the error, and those "
-                   "that break off part-way, with the time from which they "
+              help="List files that failed to index or whose speech did, with the "
+                   "error, and those that break off part-way, with the time from which they "
                    "cannot be read.")
 @click.pass_obj
 def status(data_dir, show_errors):
@@ -1146,6 +1191,9 @@ def status(data_dir, show_errors):
     if show_errors:
         for row in manifest.errors():
             click.echo(f"  {on_host(row['path'])}: {row['error']}")
+        for row in speechless:
+            if row["error"]:
+                click.echo(f"  {on_host(row['path'])}: indexed without speech: {row['error']}")
         for row in partly:
             click.echo(f"  {on_host(row['path'])}: cannot be read from {row['unreadable_from']:.1f} s "
                        f"({fmt_ts(row['unreadable_from'])}) on, of {row['duration']:.1f} s")
@@ -1192,7 +1240,7 @@ def prune(data_dir, folder, yes):
     """
     manifest = Manifest(data_dir / "manifest.db")
     known = manifest.paths(folder)
-    missing = [p for p in known if not Path(p).exists()]
+    missing = [p for p in known if _is_gone(p)]
     if not missing:
         click.echo(f"nothing to prune: all {len(known)} indexed video(s) are on disk")
         return
@@ -1361,7 +1409,10 @@ def locate(query, video, labels, videos, fps, locator_name, duration, top_k, bac
             click.echo(f"  skipped {r['video']}: not found under {on_host(videos)}")
             continue
         qv = be.embed_text([r["query"]])[0]
-        scores, times = _score_video(path, qv, be, fps)
+        try:
+            scores, times = _score_video(path, qv, be, fps)
+        except (ffbin.FFmpegTimeout, ffbin.FFmpegKilled) as e:
+            raise click.ClickException(f"{on_host(path)}: {e}") from e
         if scores.size == 0:
             click.echo(f"  skipped {r['video']}: no frames decoded")
             continue

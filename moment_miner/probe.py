@@ -1,4 +1,5 @@
 import json
+import subprocess
 
 from . import ffbin
 from .ffbin import ffprobe_exe
@@ -6,11 +7,15 @@ from .timefmt import parse_ts
 
 
 def probe(path: str) -> dict:
-    out = ffbin.run(
-        [ffprobe_exe(), "-v", "error", "-print_format", "json",
-         "-show_format", "-show_streams", path],
-        capture_output=True, text=True, check=True,
-    ).stdout
+    try:
+        out = ffbin.run(
+            [ffprobe_exe(), "-v", "error", "-print_format", "json",
+             "-show_format", "-show_streams", path],
+            capture_output=True, text=True, check=True,
+        ).stdout
+    except subprocess.CalledProcessError as e:
+        why = (e.stderr.strip().splitlines() or ["no reason given"])[-1].removeprefix(f"{path}: ")
+        raise RuntimeError(f"not a video that can be read: {why}") from e
     info = json.loads(out)
     v = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
     if v is None:
@@ -79,13 +84,15 @@ def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> 
     zeros, as an interrupted copy can leave it, still names them all.
     """
     # Not check=True: a damaged file is what this is for.
-    out = ffbin.run(
+    done = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          # pkt_duration_time is the older ffprobe's name for duration_time.
          "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
          "-of", "json", "-read_intervals", f"{start + offset:.6f}%{end + offset:.6f}", path],
         capture_output=True, text=True,
-    ).stdout
+    )
+    ffbin.check_not_killed(done.args[0], done.returncode)
+    out = done.stdout
     return max(
         (float(f["best_effort_timestamp_time"])
          + float(f.get("duration_time") or f.get("pkt_duration_time") or 0) - offset

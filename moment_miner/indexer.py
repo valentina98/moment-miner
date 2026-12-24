@@ -145,6 +145,7 @@ def index_pending(
     failed: dict[str, str] | None = None,
     max_duration: float | None = None,
     kept: set[str] = frozenset(),
+    gone: set[str] = frozenset(),
     log=print,
     progress=None,
 ) -> dict:
@@ -156,27 +157,33 @@ def index_pending(
     ETA estimate's) to the error; they are marked failed without a second
     wait on the same hung probe, and the next run retries them.
 
+    When a video fails and no known video under `folder` can be found any more,
+    the drive is gone: the run stops there, and `not_found` counts the videos
+    left, which stay pending.
+
     A video longer than `max_duration` seconds is left pending, so a run
     without the limit indexes it, and so is one whose id is in `kept`: by id,
-    because identical files share their segments."""
+    because identical files share their segments. `gone` holds the paths that
+    were not found before this run began; they are left as they are."""
     counts = {"indexed": 0, "errors": 0, "segments": 0, "too_long": 0,
-              "partly_unreadable": 0}
+              "partly_unreadable": 0, "not_found": 0, "speech_failed": 0}
     settings = index_settings(backend.name, win, stride, frames_per_window)
     failed = failed or {}
     videos = []
     for row in manifest.pending(settings, folder):
-        if row["id"] in kept:
-            continue
-        if row["path"] in failed:
-            manifest.mark_error(row["path"], failed[row["path"]])
-            counts["errors"] += 1
-        else:
+        if row["id"] not in kept and row["path"] not in gone:
             videos.append(row)
     for i, row in enumerate(videos, 1):
         vid, path = row["id"], row["path"]
         t_start = time.time()
         try:
-            info = probe(path)
+            try:
+                if path in failed:
+                    raise RuntimeError(failed[path])
+                info = probe(path)
+            except Exception:
+                log(f"[{i}/{len(videos)}] {on_host(path)}")
+                raise
             duration = info["duration"]
             if max_duration is not None and duration > max_duration:
                 log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.1f}s): "
@@ -185,9 +192,17 @@ def index_pending(
                 continue
             log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.0f}s): "
                 f"{manifest.why_pending(row, settings)}")
+            if duration <= 0:
+                raise RuntimeError("the file does not say how long it is, as after a recording "
+                                   "that broke off; a copy made with ffmpeg does")
             # Without a sound track there is nothing to add later either.
+            unheard = None
             if use_asr or not info["has_audio"]:
-                _add_transcript(manifest, row, info, asr_model)
+                try:
+                    _add_transcript(manifest, row, info, asr_model)
+                except Exception as e:
+                    unheard = f"{type(e).__name__}: {e}"
+                    log(f"    speech left out: {e}")
             rows, full, short = [], [], []
             unreadable = 0
             spans = windows(duration, win, stride)
@@ -220,14 +235,22 @@ def index_pending(
                 })
             if not rows:
                 raise RuntimeError(f"no readable windows ({unreadable} failed)")
+            broken_at = _unreadable_from(path, info, full, short)
+            # A drive that drops out looks like a file that breaks off, and a
+            # video marked done is not read again.
+            now = os.stat(path)
+            if (now.st_size, now.st_mtime) != (row["size"], row["mtime"]):
+                raise RuntimeError("the file changed while it was read")
             if captions is not None:
                 _fill_captions(manifest, captions, axis_store, path, rows)
-            broken_at = _unreadable_from(path, info, full, short)
             manifest.forget_settings(path, backend.name)
             store.delete_path(path)
             store.add(rows)
             store.delete_copies(vid, path)
             manifest.mark_done(path, duration, settings, broken_at)
+            if unheard:
+                manifest.speech_failed(vid, unheard)
+                counts["speech_failed"] += 1
             counts["indexed"] += 1
             counts["segments"] += len(rows)
             note = f" ({unreadable} unreadable skipped)" if unreadable else ""
@@ -238,14 +261,21 @@ def index_pending(
         except WriteRefused:
             raise
         except Exception as e:
-            manifest.mark_error(path, f"{type(e).__name__}: {e}")
-            counts["errors"] += 1
             log(f"    ERROR: {e}")
+            if _drive_gone(manifest, folder):
+                counts["not_found"] = len(videos) - i + 1
+                break
+            manifest.mark_error(path, failed.get(path) or f"{type(e).__name__}: {e}")
+            counts["errors"] += 1
     if counts["segments"]:
         store.rebuild_fts()
         if axis_store is not None:
             axis_store.compact()
     return counts
+
+
+def _drive_gone(manifest: Manifest, folder) -> bool:
+    return not any(os.path.exists(p) for p in manifest.paths(folder))
 
 
 def _add_transcript(manifest: Manifest, row, info: dict, asr_model: str) -> int:
@@ -259,21 +289,27 @@ def _add_transcript(manifest: Manifest, row, info: dict, asr_model: str) -> int:
     return len(lines)
 
 
-def add_speech(manifest: Manifest, videos: list, asr_model: str = "small", log=print) -> dict:
-    """Transcribe `videos`, all indexed without speech. `refresh_segments` then
-    puts the words into their segments, whose vectors stay as they are.
+def add_speech(manifest: Manifest, videos: list, folder=None, asr_model: str = "small",
+               log=print) -> dict:
+    """Transcribe `videos` of `folder`, all indexed without speech.
+    `refresh_segments` then puts the words into their segments, whose vectors
+    stay as they are. A drive that is gone ends it, see `index_pending`.
 
     One that fails stays marked as indexed, because a failed video is embedded
     again; without a transcript it comes back in the next run."""
-    counts = {"spoken": 0, "wordless": 0, "errors": 0}
+    counts = {"spoken": 0, "wordless": 0, "errors": 0, "not_found": 0}
     for i, row in enumerate(videos, 1):
         t_start = time.time()
         log(f"[{i}/{len(videos)}] {on_host(row['path'])} ({row['duration']:.0f}s): adding speech")
         try:
             lines = _add_transcript(manifest, row, probe(row["path"]), asr_model)
         except Exception as e:
-            counts["errors"] += 1
             log(f"    ERROR: {e}")
+            if _drive_gone(manifest, folder):
+                counts["not_found"] = len(videos) - i + 1
+                break
+            manifest.speech_failed(row["id"], f"{type(e).__name__}: {e}")
+            counts["errors"] += 1
             continue
         counts["spoken" if lines else "wordless"] += 1
         log(f"    {lines} lines of speech in {time.time() - t_start:.1f}s")

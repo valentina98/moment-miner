@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -9,6 +10,7 @@ import pytest
 from click.testing import CliRunner
 
 from moment_miner.cli import _confirm, main
+from moment_miner.manifest import Manifest
 
 from .conftest import requires_ffmpeg
 
@@ -105,6 +107,98 @@ def test_index_of_a_folder_whose_videos_all_match_skip_does_not_fail(tmp_path):
                  "--skip", "*-merged-*")
     assert result.exit_code == 0, result.output
     assert "skipped: 1 video(s) matching --skip" in result.output
+
+
+@requires_ffmpeg
+def test_an_index_run_that_left_videos_out_ends_with_an_error(tmp_path, synthetic_video):
+    (synthetic_video.parent / "broken.mp4").write_bytes(b"x" * 64)
+    result = _mm(tmp_path / "mm_data", "index", str(synthetic_video.parent), "--backend", "mock",
+                 "--no-asr", "--no-estimate")
+    assert "'indexed': 1" in result.output
+    assert result.exit_code == 1 and "1 video(s) could not be read" in result.output
+    assert "[1/2] " in result.output and "/broken.mp4\n" in result.output
+    assert "ERROR: not a video that can be read: Invalid data found" in result.output
+
+
+@requires_ffmpeg
+def test_a_drive_that_drops_out_ends_the_command_in_one_error(tmp_path, synthetic_video, monkeypatch):
+    from moment_miner import indexer
+
+    data_dir, drive = _indexed(tmp_path, synthetic_video), tmp_path / "drive"
+    drive.mkdir()
+    # Another video, so that it is no copy of the one indexed.
+    (drive / "b.mp4").write_bytes(synthetic_video.read_bytes() + b"more")
+
+    def unplugged(*_, **__):
+        drive.rename(tmp_path / "unplugged")
+        return iter(())
+
+    monkeypatch.setattr(indexer, "extract_windows", unplugged)
+    result = _mm(data_dir, "index", str(drive), "--backend", "mock", "--no-asr", "--no-estimate")
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert "is the drive still connected?" in result.output
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("others", [True, False])
+def test_an_indexed_video_that_is_hidden_now_leaves_the_index(tmp_path, synthetic_video, others):
+    data_dir, trash = _indexed(tmp_path, synthetic_video), synthetic_video.parent / ".Trashes"
+    trash.mkdir()
+    old = trash / "old.mp4"
+    old.write_bytes(synthetic_video.read_bytes() + b"more")
+    assert _mm(data_dir, "index", str(trash), "--backend", "mock", "--no-asr").exit_code == 0
+    if not others:
+        assert _mm(data_dir, "prune", "--yes").exit_code == 0
+        Manifest(data_dir / "manifest.db").forget(str(synthetic_video))
+        synthetic_video.unlink()
+    result = _mm(data_dir, "index", str(synthetic_video.parent), "--backend", "mock", "--no-asr")
+    assert result.exit_code == 0, result.output
+    assert f"removed: {old} (hidden, or deleted on its drive)" in result.output
+    assert Manifest(data_dir / "manifest.db").paths() == [str(synthetic_video)] * others
+
+
+@requires_ffmpeg
+def test_deleted_videos_of_which_one_had_failed_are_no_lost_drive(tmp_path, synthetic_video):
+    (synthetic_video.parent / "broken.mp4").write_bytes(b"x" * 64)
+    index = ("index", str(synthetic_video.parent), "--backend", "mock", "--no-asr")
+    assert _mm(tmp_path / "mm_data", *index).exit_code == 1
+    for video in synthetic_video.parent.iterdir():
+        video.unlink()
+    result = _mm(tmp_path / "mm_data", *index)
+    assert result.exit_code == 0 and "kept: all 2 indexed video(s)" in result.output
+
+
+@requires_ffmpeg
+def test_a_name_that_is_not_utf8_costs_only_its_own_video(tmp_path, synthetic_video):
+    with open(os.fsencode(synthetic_video.parent) + b"/bad\xff.mp4", "wb") as f:
+        f.write(b"x" * 64)
+    result = _mm(tmp_path / "mm_data", "index", str(synthetic_video.parent), "--backend", "mock",
+                 "--no-asr")
+    assert "bad\\xff.mp4 (its name is not valid UTF-8: rename it)" in result.output
+    assert result.exit_code == 1 and "'indexed': 1, 'errors': 0" in result.output
+
+
+def test_a_deleted_video_leaves_the_index_beside_a_folder_that_cannot_be_opened(tmp_path):
+    from moment_miner.cli import _forget_missing
+    m, folder = _two_indexed(tmp_path)
+    (folder / "b.mp4").unlink()
+    counts = m.scan(folder)
+    counts.update(unchanged=0, unreadable={str(folder / "a.mp4"): "Permission denied"})
+    _forget_missing(m, counts, tmp_path / "data", folder)
+    assert [Path(p).name for p in m.paths()] == ["a.mp4"]
+
+
+@requires_ffmpeg
+def test_locate_names_a_video_whose_reading_was_killed(tmp_path, synthetic_video, monkeypatch):
+    from moment_miner import cli, ffbin
+
+    def killed(*_):
+        ffbin.check_not_killed("ffmpeg", -9)
+
+    monkeypatch.setattr(cli, "_score_video", killed)
+    result = _mm(tmp_path / "mm_data", "locate", "-q", "x", "-v", str(synthetic_video),
+                 "--backend", "mock")
+    assert result.exit_code == 1 and f"Error: {synthetic_video}: ffmpeg was killed" in result.output
 
 
 def _indexed(tmp_path, synthetic_video):
@@ -512,7 +606,8 @@ def test_speech_is_added_to_indexed_videos_without_a_new_vector(speech):
     assert "words2.mp4" in speech.mm("search", "watch", "--backend", "mock", "-k", "1").output
 
     again = speech.index()
-    assert again.exit_code == 0 and "speech" not in again.output
+    assert again.exit_code == 0 and "speech: " not in again.output
+    assert "without speech" not in again.output
     assert speech.heard == []
     assert "without speech" not in speech.mm("status").output
 
@@ -549,14 +644,52 @@ def test_a_speech_pass_that_is_stopped_or_fails_goes_on_in_the_next_run(speech):
     assert speech.index("--yes").exit_code == 1
     speech.says["words2.mp4"] = RuntimeError("no memory")
     failed = speech.index("--yes")
-    assert failed.exit_code == 0 and "ERROR: no memory" in failed.output
+    assert failed.exit_code == 1 and "ERROR: no memory" in failed.output
+    assert "the speech of 1 video(s) could not be read" in failed.output
     assert "added to 0 video(s) indexed earlier, 0 without a spoken word, 1 failed" in failed.output
     speech.says["words2.mp4"] = words
-    assert speech.index("--yes").exit_code == 0
+    # Unasked: the run that failed was to add it.
+    assert speech.index().exit_code == 0
     assert speech.heard == ["words2.mp4"]
     said = {Path(s["path"]).name: s["text"].partition("mock caption")[0] for s in speech.segments()}
     assert said == {"quiet.mp4": "psst ", "silent.mp4": "", "words2.mp4": "watch this "}
     assert speech.vectors() == vectors
+
+
+@requires_ffmpeg
+def test_a_drive_that_drops_out_stops_the_speech_pass(speech, tmp_path, monkeypatch):
+    import moment_miner.asr
+
+    folder = Path(speech.segments()[0]["path"]).parent
+
+    def unplugged(*_, **__):
+        folder.rename(tmp_path / "unplugged")
+        raise FileNotFoundError("No such file or directory")
+
+    monkeypatch.setattr(moment_miner.asr, "transcribe", unplugged)
+    result = speech.index("--yes")
+    assert result.exit_code == 1 and "is the drive still connected?" in result.output
+    assert "1 failed" not in result.output and "speech of" not in result.output
+
+
+@requires_ffmpeg
+def test_failed_speech_is_tried_again_unasked_also_with_a_copy(speech, tmp_path):
+    from moment_miner.indexer import index_settings
+
+    speech.says["words2.mp4"] = RuntimeError("no memory")
+    assert speech.index("--yes").exit_code == 1
+    video = next(Path(s["path"]) for s in speech.segments() if s["path"].endswith("words2.mp4"))
+    assert "words2.mp4: indexed without speech: RuntimeError: no memory" in speech.mm(
+        "status", "--errors").output
+    # A copy holds the same content, so its segments need no new vector here.
+    copy = video.with_name("z_copy.mp4")
+    shutil.copy(video, copy)
+    manifest = Manifest(tmp_path / "mm_data" / "manifest.db")
+    manifest.scan(video.parent)
+    manifest.mark_done(str(copy), 10.0, index_settings("mock", 8.0, 4.0))
+    speech.says["words2.mp4"] = [(1.0, 9.0, "watch this")]
+    again = speech.index(answer="")
+    assert again.exit_code == 0 and speech.heard == ["words2.mp4"], again.output
 
 
 @requires_ffmpeg
@@ -856,6 +989,20 @@ def test_prune_asks_and_removes_what_index_keeps(tmp_path):
     assert m.conn.execute("SELECT count(*) FROM videos").fetchone()[0] == 0
 
 
+def test_prune_keeps_a_video_that_cannot_be_reached(tmp_path, monkeypatch):
+    m, folder = _two_indexed(tmp_path)
+    stat = os.stat
+
+    def no_permission(path, *args, **kwargs):
+        if str(path).endswith("a.mp4"):
+            raise PermissionError(13, "Permission denied")
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", no_permission)
+    result = _mm(tmp_path / "data", "prune", str(folder), "--yes")
+    assert result.exit_code == 0 and "nothing to prune" in result.output
+
+
 def test_prune_keeps_what_is_on_disk_and_stays_inside_its_folder(tmp_path):
     m, folder = _two_indexed(tmp_path)
     data_dir = tmp_path / "data"
@@ -880,13 +1027,13 @@ def test_a_copy_that_leaves_takes_no_segments_from_the_other(tmp_path, synthetic
     data_dir, folder = tmp_path / "data", synthetic_video.parent
     copies = [folder / name for name in ("a.mp4", "b.mp4", "c.mp4")]
 
-    def run(*args):
+    def run(*args, exit_code=0):
         result = CliRunner().invoke(main, ["--data-dir", str(data_dir), *args])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == exit_code, result.output
         return result.output
 
-    def index():
-        run("index", str(folder), "--backend", "mock", "--no-asr")
+    def index(exit_code=0):
+        run("index", str(folder), "--backend", "mock", "--no-asr", exit_code=exit_code)
         return [r["path"] for r in SegmentStore(data_dir, "mock").segments()]
 
     for copy in copies:
@@ -907,7 +1054,7 @@ def test_a_copy_that_leaves_takes_no_segments_from_the_other(tmp_path, synthetic
     shutil.copy(copies[1], copies[2])
     index()
     copies[2].write_bytes(b"no video")
-    assert index() == segments
+    assert index(exit_code=1) == segments
 
 
 @requires_ffmpeg

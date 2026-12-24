@@ -1,6 +1,7 @@
 import hashlib
 import os
 import sqlite3
+import stat
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -88,6 +89,10 @@ def _settings_match(row: sqlite3.Row | None, settings: dict) -> bool:
 
 def _prefix(folder: str | Path) -> str:
     return str(Path(folder).resolve()).rstrip("/") + "/"
+
+
+def _is_hidden(name: str) -> bool:
+    return name.startswith(".") or name.lower() in WINDOWS_OWN
 
 
 def fingerprint(path: str, chunk: int = 1 << 20) -> str:
@@ -214,34 +219,60 @@ class Manifest:
 
         `skip` holds .gitignore-style patterns, matched against each video's
         path relative to folder; a match is never indexed. `skipped` lists the
-        matches, and `excluded` those of them still in the index, for the
-        caller to forget. `missing` lists known videos under folder whose file
-        is gone; the caller decides whether to `forget` them.
+        matches. `excluded` lists the videos still in the index that match, and
+        `hidden` those with a hidden name or folder, both for the caller to
+        forget. `missing` lists the other known videos under folder that were
+        not found; the caller decides whether to `forget` them. `unreadable` maps
+        each video and subfolder that could not be read to the reason; what the
+        index holds of them is not missing.
         """
         counts = {"new": 0, "changed": 0, "unchanged": 0}
         exported = set(self.exported())
         root = Path(folder).resolve()
         spec = pathspec.GitIgnoreSpec.from_lines(skip)
-        seen, skipped = set(), set()
-        for p in sorted(root.rglob("*")):
-            if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS or p.name.startswith(PARTIAL):
-                continue
-            if not WINDOWS_OWN.isdisjoint(p.relative_to(root).as_posix().lower().split("/")):
+        seen, skipped, unreadable, files = set(), set(), {}, []
+
+        def cannot_list(e: OSError) -> None:
+            if not spec.match_file(Path(e.filename).relative_to(root).as_posix() + "/"):
+                unreadable[e.filename] = e.strerror
+
+        # Not Path.rglob: it takes a folder it cannot list for an empty one.
+        for parent, folders, names in os.walk(root, onerror=cannot_list):
+            # Hidden ones too: a Mac leaves a `._` file beside each video on a
+            # card, and deleted videos lie in `.Trashes` or `.Trash-1000`.
+            folders[:] = [f for f in folders if not _is_hidden(f)]
+            files += [Path(parent, name) for name in names if not _is_hidden(name)]
+        for p in sorted(files):
+            if p.suffix.lower() not in VIDEO_EXTS:
                 continue
             if on_host(p) in exported:
                 continue
             if spec.match_file(p.relative_to(root).as_posix()):
                 skipped.add(str(p))
                 continue
-            seen.add(str(p))
-            st = p.stat()
+            # Linux takes any bytes for a name, the database and a terminal do not.
+            printable = os.fsencode(p).decode(errors="backslashreplace")
+            if printable != str(p):
+                unreadable[printable] = "its name is not valid UTF-8: rename it"
+                continue
             row = self.conn.execute(
                 "SELECT id, size, mtime FROM videos WHERE path = ?", (str(p),)
             ).fetchone()
-            if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
-                counts["unchanged"] += 1
+            try:
+                st = os.stat(p)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                seen.add(str(p))
+                if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
+                    counts["unchanged"] += 1
+                    continue
+                vid = fingerprint(str(p))
+            except OSError as e:
+                # A file listed a moment ago and gone now is no deletion yet: a
+                # drive that drops out looks the same. Only a link to nothing is.
+                if not (isinstance(e, FileNotFoundError) and p.is_symlink()):
+                    unreadable[str(p)] = e.strerror
                 continue
-            vid = fingerprint(str(p))
             with self.conn:
                 if row:
                     # A file can be written again with the same content.
@@ -261,9 +292,17 @@ class Manifest:
         prefix = _prefix(folder)
         known = [r["path"] for r in self.conn.execute("SELECT path FROM videos ORDER BY path")
                  if r["path"].startswith(prefix)]
-        counts["missing"] = [p for p in known if p not in seen and p not in skipped]
-        counts["skipped"] = sorted(skipped)
-        counts["excluded"] = [p for p in known if p in skipped]
+        # Of a video that is unreadable itself, the path is in `unreadable`.
+        inside = tuple(f"{p}/" for p in unreadable)
+        counts.update(missing=[], skipped=sorted(skipped), excluded=[], hidden=[],
+                      unreadable=unreadable)
+        for p in known:
+            if p in seen or p in unreadable or p.startswith(inside):
+                continue
+            name = p[len(prefix):]
+            why = ("hidden" if any(map(_is_hidden, name.split("/")))
+                   else "excluded" if spec.match_file(name) else "missing")
+            counts[why].append(p)
         return counts
 
     def paths(self, folder: str | Path | None = None) -> list[str]:
@@ -441,6 +480,13 @@ class Manifest:
                 "INSERT INTO transcripts (video_id, start, end, text) VALUES (?,?,?,?)",
                 [(vid, s, e, t) for s, e, t in segments],
             )
+
+    def speech_failed(self, vid: str, error: str):
+        """Of an indexed video, which stays indexed: `not_transcribed` returns
+        it, with this `error`, until its speech is stored."""
+        with self.conn:
+            self.conn.execute("DELETE FROM transcribed_videos WHERE video_id=?", (vid,))
+            self.conn.execute("UPDATE videos SET error=? WHERE id=?", (error, vid))
 
     def not_transcribed(self, folder: str | Path | None = None) -> list[sqlite3.Row]:
         """The indexed videos, or those under folder, that speech recognition

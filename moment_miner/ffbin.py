@@ -1,6 +1,7 @@
 import functools
 import os
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -39,6 +40,16 @@ class FFmpegTimeout(RuntimeError):
     pass
 
 
+class FFmpegKilled(RuntimeError):
+    """The system ended ffmpeg, so what it left unread says nothing about the file."""
+
+
+def check_not_killed(cmd: str, returncode: int) -> None:
+    if returncode == -signal.SIGKILL:
+        raise FFmpegKilled(f"{Path(cmd).name} was killed while it read the file, "
+                           "as happens when memory runs out")
+
+
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     """subprocess.run with TIMEOUT_S; the hung process is killed, not left behind."""
     try:
@@ -46,6 +57,9 @@ def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     except subprocess.TimeoutExpired:
         raise FFmpegTimeout(
             f"{Path(cmd[0]).name} gave no result in {TIMEOUT_S:.0f} s") from None
+    except subprocess.CalledProcessError as e:
+        check_not_killed(cmd[0], e.returncode)
+        raise
 
 
 def run_while_growing(cmd: list[str], out: str | Path, **kwargs) -> subprocess.CompletedProcess:
