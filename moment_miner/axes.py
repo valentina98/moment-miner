@@ -20,6 +20,11 @@ from .hostpaths import in_container, on_host
 AXES_FILE = "axes.yaml"
 DEFAULT_PROMPT = "general"
 UNKNOWN = "unclear"
+# The share of a video's captions that has to agree on a `per-clip` value. In
+# takes from one place the light flickered between two guesses at 82% and
+# changed with the clouds at 64%.
+# revisit: the first captioned film with several places
+SETTLED = 0.8
 # What a prompt has the model answer when an axis does not apply to the segment
 # (no named move in it). Search stores that as an empty value: the word would be
 # shown in every such hit and matched by a query that holds it.
@@ -144,17 +149,16 @@ class Axes:
         same = [x for x in values if x.lower() == v]
         return next(iter(same + [x for x in values if v and v in x.lower()]), UNKNOWN)
 
-    def vote(self, rows: list[dict]) -> dict[str, str]:
-        """The value each per-clip axis should carry, by plurality of its windows.
-
-        `unclear` never wins: it is an abstention, so it is only the answer when a
-        clip has nothing else to offer.
-        """
+    def settled(self, rows: list[dict]) -> dict[str, str]:
+        """The `per-clip` values that nearly all captions of one video agree on;
+        an axis they disagree on is left out, because a film can have several
+        places. `unclear` is an abstention, not another value."""
         out = {}
         for axis in (a for a, d in self.defined.items() if d.get("per-clip")):
             counts = Counter(r[axis] for r in rows if r.get(axis) and r[axis] != UNKNOWN)
-            asked = any(r.get(axis) for r in rows)
-            out[axis] = counts.most_common(1)[0][0] if counts else (UNKNOWN if asked else "")
+            for value, n in counts.most_common(1):
+                if n >= SETTLED * counts.total():
+                    out[axis] = value
         return out
 
 

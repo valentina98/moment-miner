@@ -19,7 +19,8 @@
 #   list:    several things, separated by commas; goes last in a prompt
 #
 # The answer "none" says that the axis does not apply, and is not searched.
-# `per-clip: true` gives every segment of a video the value most of them got.
+# With `per-clip: true`, search gives every segment of a video the value that at
+# least 4 of 5 of them got, when there is one. The answers stay as they came.
 
 axes:
   action:
