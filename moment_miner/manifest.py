@@ -91,6 +91,10 @@ def _prefix(folder: str | Path) -> str:
     return str(Path(folder).resolve()).rstrip("/") + "/"
 
 
+def _is_hidden(name: str) -> bool:
+    return name.startswith(".") or name.lower() in WINDOWS_OWN
+
+
 def fingerprint(path: str, chunk: int = 1 << 20) -> str:
     # Hash size + first/last MB instead of whole file: archives are TBs.
     st = os.stat(path)
@@ -215,9 +219,10 @@ class Manifest:
 
         `skip` holds .gitignore-style patterns, matched against each video's
         path relative to folder; a match is never indexed. `skipped` lists the
-        matches, and `excluded` those of them still in the index, for the
-        caller to forget. `missing` lists known videos under folder whose file
-        is gone; the caller decides whether to `forget` them. `unreadable` maps
+        matches. `excluded` lists the videos still in the index that match, and
+        `hidden` those with a hidden name or folder, both for the caller to
+        forget. `missing` lists the other known videos under folder that were
+        not found; the caller decides whether to `forget` them. `unreadable` maps
         each video and subfolder that could not be read to the reason; what the
         index holds of them is not missing.
         """
@@ -235,9 +240,8 @@ class Manifest:
         for parent, folders, names in os.walk(root, onerror=cannot_list):
             # Hidden ones too: a Mac leaves a `._` file beside each video on a
             # card, and deleted videos lie in `.Trashes` or `.Trash-1000`.
-            folders[:] = [f for f in folders
-                          if not f.startswith(".") and f.lower() not in WINDOWS_OWN]
-            files += [Path(parent, name) for name in names if not name.startswith(".")]
+            folders[:] = [f for f in folders if not _is_hidden(f)]
+            files += [Path(parent, name) for name in names if not _is_hidden(name)]
         for p in sorted(files):
             if p.suffix.lower() not in VIDEO_EXTS:
                 continue
@@ -245,6 +249,11 @@ class Manifest:
                 continue
             if spec.match_file(p.relative_to(root).as_posix()):
                 skipped.add(str(p))
+                continue
+            # Linux takes any bytes for a name, the database and a terminal do not.
+            printable = os.fsencode(p).decode(errors="backslashreplace")
+            if printable != str(p):
+                unreadable[printable] = "its name is not valid UTF-8: rename it"
                 continue
             row = self.conn.execute(
                 "SELECT id, size, mtime FROM videos WHERE path = ?", (str(p),)
@@ -285,11 +294,15 @@ class Manifest:
                  if r["path"].startswith(prefix)]
         # Of a video that is unreadable itself, the path is in `unreadable`.
         inside = tuple(f"{p}/" for p in unreadable)
-        counts["missing"] = [p for p in known if p not in seen and p not in skipped
-                             and p not in unreadable and not p.startswith(inside)]
-        counts["skipped"] = sorted(skipped)
-        counts["excluded"] = [p for p in known if p in skipped]
-        counts["unreadable"] = unreadable
+        counts.update(missing=[], skipped=sorted(skipped), excluded=[], hidden=[],
+                      unreadable=unreadable)
+        for p in known:
+            if p in seen or p in unreadable or p.startswith(inside):
+                continue
+            name = p[len(prefix):]
+            why = ("hidden" if any(map(_is_hidden, name.split("/")))
+                   else "excluded" if spec.match_file(name) else "missing")
+            counts[why].append(p)
         return counts
 
     def paths(self, folder: str | Path | None = None) -> list[str]:
