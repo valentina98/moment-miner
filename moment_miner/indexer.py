@@ -156,11 +156,15 @@ def index_pending(
     ETA estimate's) to the error; they are marked failed without a second
     wait on the same hung probe, and the next run retries them.
 
+    When a video fails and neither it nor any video after it can be found, the
+    drive is gone: the run stops there and `not_found` counts them. They stay
+    pending.
+
     A video longer than `max_duration` seconds is left pending, so a run
     without the limit indexes it, and so is one whose id is in `kept`: by id,
     because identical files share their segments."""
     counts = {"indexed": 0, "errors": 0, "segments": 0, "too_long": 0,
-              "partly_unreadable": 0}
+              "partly_unreadable": 0, "not_found": 0, "speech_failed": 0}
     settings = index_settings(backend.name, win, stride, frames_per_window)
     failed = failed or {}
     videos = []
@@ -185,9 +189,17 @@ def index_pending(
                 continue
             log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.0f}s): "
                 f"{manifest.why_pending(row, settings)}")
+            if duration <= 0:
+                raise RuntimeError("the file does not say how long it is, as after a recording "
+                                   "that broke off; a copy made with ffmpeg does")
             # Without a sound track there is nothing to add later either.
             if use_asr or not info["has_audio"]:
-                _add_transcript(manifest, row, info, asr_model)
+                try:
+                    _add_transcript(manifest, row, info, asr_model)
+                except Exception as e:
+                    # Without a transcript the next run offers to add it.
+                    counts["speech_failed"] += 1
+                    log(f"    speech left out: {e}")
             rows, full, short = [], [], []
             unreadable = 0
             spans = windows(duration, win, stride)
@@ -223,6 +235,11 @@ def index_pending(
             if captions is not None:
                 _fill_captions(manifest, captions, axis_store, path, rows)
             broken_at = _unreadable_from(path, info, full, short)
+            # A drive that drops out looks like a file that breaks off, and a
+            # video marked done is not read again.
+            now = os.stat(path)
+            if (now.st_size, now.st_mtime) != (row["size"], row["mtime"]):
+                raise RuntimeError("the file changed while it was read")
             manifest.forget_settings(path, backend.name)
             store.delete_path(path)
             store.add(rows)
@@ -238,9 +255,13 @@ def index_pending(
         except WriteRefused:
             raise
         except Exception as e:
+            log(f"    ERROR: {e}")
+            left = videos[i - 1:]
+            if not any(os.path.exists(r["path"]) for r in left):
+                counts["not_found"] = len(left)
+                break
             manifest.mark_error(path, f"{type(e).__name__}: {e}")
             counts["errors"] += 1
-            log(f"    ERROR: {e}")
     if counts["segments"]:
         store.rebuild_fts()
         if axis_store is not None:

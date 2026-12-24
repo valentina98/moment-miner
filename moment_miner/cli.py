@@ -140,10 +140,14 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
         raise click.ClickException(str(e)) from e
     manifest = Manifest(data_dir / "manifest.db")
     counts = manifest.scan(folder, skip)
+    unreadable = counts.pop("unreadable")
+    for path, why in unreadable.items():
+        click.echo(f"cannot be opened: {on_host(path)} ({why})")
     # Docker Desktop binds an unmounted drive as an empty folder, so an empty
     # scan with nothing indexed there before is a mistake, not a no-op. A video
     # left out by --skip was still found.
-    if not any(counts[k] for k in ("new", "changed", "unchanged", "missing", "skipped", "excluded")):
+    if not unreadable and not any(counts[k] for k in (
+            "new", "changed", "unchanged", "missing", "skipped", "excluded")):
         raise click.ClickException(
             f"no videos found under {on_host(folder)} -- is the drive mounted?")
     be = get_backend(backend)
@@ -213,9 +217,10 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
             kept=kept,
         )
     minutes = (time.time() - started) / 60
-    if speechless:
+    if speechless and not result["not_found"]:
         started = time.time()
         speech = add_speech(manifest, speechless, asr_model, log=click.echo)
+        result["speech_failed"] += speech["errors"]
         click.echo(f"speech: added to {speech['spoken']} video(s) indexed earlier, "
                    f"{speech['wordless']} without a spoken word, {speech['errors']} failed; "
                    f"took {(time.time() - started) / 60:.1f} min, no vector was computed again")
@@ -229,6 +234,22 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     if eta is not None:
         took += f", estimated {eta / 60:.1f}"
     click.echo(f"done: {result}{took if pending else ''}")
+    left_out = []
+    if unreadable:
+        left_out.append(f"{len(unreadable)} file(s) or folder(s) could not be opened, named above; "
+                        "what the index holds of them is kept, and --skip leaves them out")
+    if result["errors"]:
+        left_out.append(f"{result['errors']} video(s) could not be read: `mm status --errors` "
+                        "names them, and the next `mm index` tries them again")
+    if result["speech_failed"]:
+        left_out.append(f"the speech of {result['speech_failed']} video(s) could not be read; "
+                        "the next `mm index` offers to add it")
+    if result["not_found"]:
+        left_out.append(f"stopped, because the last {result['not_found']} video(s) cannot be found "
+                        "any more -- is the drive still connected? The next `mm index` goes on "
+                        "with them")
+    if left_out:
+        raise click.ClickException("\n  ".join(["not everything was indexed:", *left_out]))
 
 
 class _PaidRun:

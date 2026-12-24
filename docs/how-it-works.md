@@ -23,6 +23,10 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 **Only the folder you name is touched.** A video of that folder that is gone leaves the index. When every video of it is gone, nothing is removed, because an unplugged drive looks the same; `mm prune` removes them after asking.
 
+**A run says what it left out.** A file or subfolder that cannot be opened is named, the others are indexed, and what the index already holds of it stays. A video whose speech cannot be read is indexed by its picture. When the drive disappears during a run, `mm index` stops, and the next run goes on from there. After any of this, and when a video could not be read, the run ends with an error and exit code 1, so a script does not go on as if all were done.
+
+Hidden files and folders, whose names start with a dot, are left out without a word, and so are deleted videos in the recycle bin of a drive.
+
 **Captions are paid for once.** They are stored apart from the index, by the content of the video. After you rename or move a video, `mm index` finds its captions again and buys nothing.
 
 **Some videos can wait.** `--max-duration SECONDS` leaves longer videos out of one run, so that a few long takes do not hold up a folder of short clips. A later run without it indexes them. `--skip PATTERN` leaves videos out and removes them from the index if they are in it. It counts for that run only, so give it every time or put it into a profile.

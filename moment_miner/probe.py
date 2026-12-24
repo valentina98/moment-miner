@@ -1,4 +1,5 @@
 import json
+import subprocess
 
 from . import ffbin
 from .ffbin import ffprobe_exe
@@ -6,11 +7,15 @@ from .timefmt import parse_ts
 
 
 def probe(path: str) -> dict:
-    out = ffbin.run(
-        [ffprobe_exe(), "-v", "error", "-print_format", "json",
-         "-show_format", "-show_streams", path],
-        capture_output=True, text=True, check=True,
-    ).stdout
+    try:
+        out = ffbin.run(
+            [ffprobe_exe(), "-v", "error", "-print_format", "json",
+             "-show_format", "-show_streams", path],
+            capture_output=True, text=True, check=True,
+        ).stdout
+    except subprocess.CalledProcessError as e:
+        why = (e.stderr.strip().splitlines() or ["no reason given"])[-1].removeprefix(f"{path}: ")
+        raise RuntimeError(f"not a video that can be read: {why}") from e
     info = json.loads(out)
     v = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
     if v is None:

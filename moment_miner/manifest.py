@@ -216,32 +216,50 @@ class Manifest:
         path relative to folder; a match is never indexed. `skipped` lists the
         matches, and `excluded` those of them still in the index, for the
         caller to forget. `missing` lists known videos under folder whose file
-        is gone; the caller decides whether to `forget` them.
+        is gone; the caller decides whether to `forget` them. `unreadable` maps
+        each video and subfolder that could not be read to the reason; what the
+        index holds of them is not missing.
         """
         counts = {"new": 0, "changed": 0, "unchanged": 0}
         exported = set(self.exported())
         root = Path(folder).resolve()
         spec = pathspec.GitIgnoreSpec.from_lines(skip)
-        seen, skipped = set(), set()
-        for p in sorted(root.rglob("*")):
-            if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS or p.name.startswith(PARTIAL):
-                continue
-            if not WINDOWS_OWN.isdisjoint(p.relative_to(root).as_posix().lower().split("/")):
+        seen, skipped, unreadable, files = set(), set(), {}, []
+
+        def cannot_list(e: OSError) -> None:
+            if not spec.match_file(Path(e.filename).relative_to(root).as_posix() + "/"):
+                unreadable[e.filename] = e.strerror
+
+        # Not Path.rglob: it takes a folder it cannot list for an empty one.
+        for parent, folders, names in os.walk(root, onerror=cannot_list):
+            # Hidden ones too: a Mac leaves a `._` file beside each video on a
+            # card, and deleted videos lie in `.Trashes` or `.Trash-1000`.
+            folders[:] = [f for f in folders
+                          if not f.startswith(".") and f.lower() not in WINDOWS_OWN]
+            files += [Path(parent, name) for name in names if not name.startswith(".")]
+        for p in sorted(files):
+            if p.suffix.lower() not in VIDEO_EXTS:
                 continue
             if on_host(p) in exported:
                 continue
             if spec.match_file(p.relative_to(root).as_posix()):
                 skipped.add(str(p))
                 continue
-            seen.add(str(p))
-            st = p.stat()
             row = self.conn.execute(
                 "SELECT id, size, mtime FROM videos WHERE path = ?", (str(p),)
             ).fetchone()
-            if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
-                counts["unchanged"] += 1
+            try:
+                if not p.is_file():
+                    continue
+                seen.add(str(p))
+                st = p.stat()
+                if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
+                    counts["unchanged"] += 1
+                    continue
+                vid = fingerprint(str(p))
+            except OSError as e:
+                unreadable[str(p)] = e.strerror
                 continue
-            vid = fingerprint(str(p))
             with self.conn:
                 if row:
                     # A file can be written again with the same content.
@@ -261,9 +279,13 @@ class Manifest:
         prefix = _prefix(folder)
         known = [r["path"] for r in self.conn.execute("SELECT path FROM videos ORDER BY path")
                  if r["path"].startswith(prefix)]
-        counts["missing"] = [p for p in known if p not in seen and p not in skipped]
+        # Of a video that is unreadable itself, the path is in `unreadable`.
+        inside = tuple(f"{p}/" for p in unreadable)
+        counts["missing"] = [p for p in known if p not in seen and p not in skipped
+                             and p not in unreadable and not p.startswith(inside)]
         counts["skipped"] = sorted(skipped)
         counts["excluded"] = [p for p in known if p in skipped]
+        counts["unreadable"] = unreadable
         return counts
 
     def paths(self, folder: str | Path | None = None) -> list[str]:
