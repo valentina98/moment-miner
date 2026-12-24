@@ -923,13 +923,13 @@ def test_a_copy_that_leaves_takes_no_segments_from_the_other(tmp_path, synthetic
     data_dir, folder = tmp_path / "data", synthetic_video.parent
     copies = [folder / name for name in ("a.mp4", "b.mp4", "c.mp4")]
 
-    def run(*args):
+    def run(*args, exit_code=0):
         result = CliRunner().invoke(main, ["--data-dir", str(data_dir), *args])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == exit_code, result.output
         return result.output
 
-    def index():
-        run("index", str(folder), "--backend", "mock", "--no-asr")
+    def index(exit_code=0):
+        run("index", str(folder), "--backend", "mock", "--no-asr", exit_code=exit_code)
         return [r["path"] for r in SegmentStore(data_dir, "mock").segments()]
 
     for copy in copies:
@@ -950,7 +950,7 @@ def test_a_copy_that_leaves_takes_no_segments_from_the_other(tmp_path, synthetic
     shutil.copy(copies[1], copies[2])
     index()
     copies[2].write_bytes(b"no video")
-    assert index() == segments
+    assert index(exit_code=1) == segments
 
 
 @requires_ffmpeg

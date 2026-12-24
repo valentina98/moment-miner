@@ -239,8 +239,12 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
     monkeypatch.setattr(indexer, "extract_windows",
                         lambda path, spans, **k: ((t0, t1, frames(8)) for t0, t1 in spans))
 
+    video = tmp_path / "a.mp4"
+    video.write_bytes(b"x")
+    row = {"id": "a", "path": str(video), "size": 1, "mtime": video.stat().st_mtime}
+
     class M:
-        def pending(self, settings=None, folder=None): return [{"id": "a", "path": str(tmp_path / "a.mp4")}]
+        def pending(self, settings=None, folder=None): return [row]
         def why_pending(self, row, settings): return "new or changed file"
         def transcript_between(self, *a): return "spoken words"
         def forget_settings(self, *a): pass
