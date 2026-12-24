@@ -10,6 +10,8 @@ from click.testing import CliRunner
 
 from moment_miner import indexer
 from moment_miner.cli import main
+from moment_miner.manifest import Manifest
+from moment_miner.marks import MarkStore
 
 from .conftest import requires_ffmpeg
 
@@ -61,6 +63,14 @@ def test_no_command_changes_anything_but_the_data_and_output_folders(
     (src / "gone.mp4").unlink()  # the user deletes a video
     before = _world(tmp_path, data, out)
     assert "removed: " in unchanged(before, *index).output
+
+    short = out / "short"
+    marks, manifest = MarkStore(data), Manifest(data / "manifest.db")
+    for name, kept in (("test_video", [(2, 3)]), ("second", [])):
+        marks.put(manifest.video(str(src / f"{name}.mp4"))["id"], 10.0, kept, "mock")
+    unchanged(before, "shorten", str(src), "-o", str(short))
+    unchanged(before, "cut", "--join", str(short / "test_video-short.llc"), "-o", str(short))
+    assert "2 listed" in unchanged(before, "shorten", str(src), "-o", str(short)).output
 
     unchanged(before, "search", "test pattern", "--backend", "mock", "-k", "2",
               "-o", str(out))

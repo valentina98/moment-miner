@@ -23,7 +23,7 @@ The search prints where the moments are and writes the projects:
 project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 ```
 
-`make search` cuts nothing. Open the project in [LosslessCut](https://github.com/mifi/lossless-cut) to check or move the cuts, then cut there or with `make cut`. Leave the project where it was written, because it names its video by a relative path.
+`make search` cuts nothing. Open the project in [LosslessCut](https://github.com/mifi/lossless-cut) to check or move the cuts, then cut there or, after [exporting the project over the same file](docs/cutting.md), with `make cut`. Leave the project where it was written, because it names its video by a relative path.
 
 ## Commands
 
@@ -34,7 +34,8 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 | `mm cut PROJECT.llc…` | cut every segment of a project into a clip, or with `--join` all of them into one video ([cutting](docs/cutting.md)) |
 | `mm locate -q QUERY -v VIDEO` | find where inside one video the action is ([cutting](docs/cutting.md#finding-the-cut-mm-locate)) |
 | `mm caption FOLDER` | describe each indexed segment in words, so that search finds it by word; paid, half the price with `--batch` ([captions](docs/captions.md)) |
-| `mm mark FOLDER` | mark the segments worth captioning, for `mm caption --only-marked`; paid |
+| `mm mark FOLDER` | find the seconds worth keeping in each video, for `mm shorten` and `mm caption --only-marked`; paid |
+| `mm shorten FOLDER` | write a project with only the parts worth keeping for each video, and list the videos that could go ([shortening](docs/shorten.md)) |
 | `mm caption-compare SET SET…` | show several caption sets side by side for judging |
 | `mm caption-export [SET]` | write a caption set as a CSV file |
 | `mm annotate FOLDER` | write down by hand which moment answers which query, for `mm eval` ([labels](docs/labels.md)) |
@@ -51,7 +52,7 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 | Variable | Meaning |
 |---|---|
 | `VIDEOS` | the footage folder, the same one for every target |
-| `SUB` | one folder in it; for `caption` and `mark` also one video |
+| `SUB` | one folder in it; for `caption`, `mark` and `shorten` also one video |
 | `K` | the number of hits, for `search` |
 | `ARGS` | any other option, such as `ARGS="--no-asr"` to index without speech recognition |
 | `GPUS=--gpus=all` | use the GPU |
@@ -84,7 +85,7 @@ Everything goes to the data folder, `~/.mm_data` unless `mm --data-dir` (`DATA=`
 | index | `manifest.db`, `lance/` |
 | captions and marks | `captions.db` |
 | labels | `labels.csv` |
-| projects, clips and pages | `cuts/<name>_<timestamp>/`, or the folder of `-o` |
+| projects, clips, pages and the list of `mm shorten` | `cuts/<name>_<timestamp>/`, or the folder of `-o` |
 
 - An existing file is never replaced. A name that is taken is skipped and listed at the end.
 - `mm index` leaves out the clips the tool cut. Leave out others with `--skip PATTERN`, written as in `.gitignore`, on every run or in a profile. The patterns for LosslessCut's own exports are `*-??.??.??.*-??.??.??.*` and `*-merged-[0-9]*`.

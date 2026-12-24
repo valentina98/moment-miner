@@ -555,8 +555,8 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
 @_yes_option
 @click.pass_obj
 def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, footage, keep, yes):
-    """Mark which indexed segments under FOLDER, or of one video, are worth
-    captioning, so `mm caption --only-marked` can leave the rest out.
+    """Find which seconds of the indexed videos under FOLDER, or of one video,
+    are worth keeping, for `mm shorten` and `mm caption --only-marked`.
 
     One request per video: the model sees the whole video as numbered grids
     of one still a second (81 to an image) and names the stills worth
@@ -564,8 +564,7 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, f
     second request asks whether the whole video can go; two answers of none
     mark it as holding nothing worth keeping. About 59 image tokens a second
     of video and request on Claude 4.7 and later models; older ones see each
-    grid shrunk to 1456x815. Optional: nothing reads the marks except
-    `mm caption --only-marked`.
+    grid shrunk to 1456x815.
     """
     from .captions import get_caption_backend, model_price
     from .indexer import mark_indexed
@@ -792,13 +791,15 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
         out_dir = output or _cut_dir(data_dir, Path(project).stem)
         try:
             if join:
-                out, video, parts = join_project(project, out_dir)
+                out, video, parts = join_project(project, out_dir, manifest.find_video)
                 manifest.add_export(out)
+                manifest.add_cut(video)
+                manifest.add_joined(project, video, out, parts)
                 click.echo(f"{on_host(out)}  <- {on_host(video)} {len(parts)} part(s), "
                            f"{fmt_ts(sum(b - a for a, b in parts))}")
                 continue
-            written, project_taken, project_failed = cut_project(project, out_dir, smart=smart,
-                                                                 encode=encode)
+            written, project_taken, project_failed = cut_project(
+                project, out_dir, smart=smart, encode=encode, find=manifest.find_video)
         except guard.WriteRefused:
             raise
         except NameTaken as e:
@@ -809,10 +810,72 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             continue
         for out, video, a0, a1 in written:
             manifest.add_export(out)
+            manifest.add_cut(video)
             click.echo(f"{on_host(out)}  <- {on_host(video)} {fmt_ts(a0)} - {fmt_ts(a1)}")
         taken += project_taken
         failed += project_failed
     _end_run(taken=taken, failed=failed)
+
+
+@main.command()
+@click.argument("folder", type=UserPath(exists=True))
+@click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
+              help="Folder for the projects and the list [default: DATA_DIR/cuts/shorten_<time>/].")
+@click.option("--protect", multiple=True, metavar="PATTERN",
+              help="Never list a video that matches PATTERN, written as in .gitignore: a folder "
+                   "name such as `family/`, a path in FOLDER or a whole path. Repeatable; a "
+                   "profile's patterns count too.")
+@click.option("--labels", default=None, type=UserPath(dir_okay=False),
+              help="Labels CSV: a video in it is never listed as useless, nor when its shorter "
+                   "version lacks a labelled moment [default: DATA_DIR/labels.csv].")
+@click.pass_context
+def shorten(ctx, folder, output, protect, labels):
+    """Turn what `mm mark` found worth keeping into shorter videos.
+
+    Writes one LosslessCut project per video under FOLDER, or for one video,
+    with only the parts worth keeping: check it in LosslessCut, then
+    `mm cut --join` makes one shorter video of it. Videos with nothing worth
+    keeping, and originals whose shorter version is there and whole, go on a
+    list, so that you can free the space. Spends nothing and deletes nothing.
+    """
+    from .evaluate import load_labels
+    from .marks import MarkStore
+    from .shorten import shorten as run_shorten
+
+    data_dir = ctx.obj
+    # One pattern typed must not switch off those a profile protects with.
+    protect = dict.fromkeys([*protect, *((ctx.default_map or {}).get("protect") or ())])
+    if labels and not Path(labels).is_file():
+        raise click.ClickException(f"no labels file at {on_host(labels)}")
+    labels = Path(labels or data_dir / "labels.csv")
+    if output:
+        guard.output(output)
+        guard.output_folder(output)
+    try:
+        labelled = {}
+        for row in load_labels(str(labels), timed=False) if labels.is_file() else ():
+            spans = labelled.setdefault(Path(row["video"]).name, [])
+            if row["t0"] is not None:
+                spans.append((row["t0"], row["t1"]))
+        click.echo(f"labels: {on_host(labels)}, {len(labelled)} video(s)" if labels.is_file()
+                   else f"labels: none at {on_host(labels)}")
+        manifest = Manifest(data_dir / "manifest.db")
+        guard.check_database(manifest.conn)
+        result = run_shorten(manifest, MarkStore(data_dir), folder,
+                             output or _cut_dir(data_dir, "shorten"),
+                             labelled=labelled, protect=protect, log=click.echo)
+    except (ValueError, OSError, RuntimeError, sqlite3.Error) as e:
+        raise click.ClickException(str(e)) from e
+    if result["shortened"]:
+        click.echo("next: check the projects in LosslessCut, then `mm cut --join` them")
+    if result["protected"]:
+        click.echo(f"protected: {result['protected']}")
+    if result["list"]:
+        click.echo(f"could go: {on_host(result['list'])}")
+    click.echo(f"done: {result['shortened']} shortened, {result['waiting']} with a project from "
+               f"an earlier run, {result['listed']} listed, {result['whole']} kept whole, "
+               f"{result['not_judged']} not judged")
+    _end_run(taken=result["taken"])
 
 
 @main.command()
@@ -1313,7 +1376,16 @@ def _profile_section(command: str, keys: dict) -> dict:
         # click would turn the list into its Python text.
         raise ValueError(f"profile section {command!r}: {', '.join(lists)} takes one value, "
                          "not a list")
-    return {names[k]: v for k, v in keys.items()}
+    many = {p.name for p in cmd.params if p.multiple}
+    for k, v in keys.items():
+        for x in v if isinstance(v, list) else [v]:
+            # YAML reads 2024_05 as the number 202405, so the text is lost here.
+            if names[k] in many and v is not None and not isinstance(x, str):
+                raise ValueError(f"profile section {command!r}: {k} holds {x!r}, which is no "
+                                 "text; put the value in quotes")
+    # One value for a repeatable option: click would take a string's letters.
+    return {names[k]: [v] if names[k] in many and isinstance(v, str) else v
+            for k, v in keys.items()}
 
 
 for _name, _cmd in main.commands.items():

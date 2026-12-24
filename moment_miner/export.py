@@ -2,6 +2,7 @@ import json
 import os
 import re
 from collections import defaultdict
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -311,7 +312,6 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path,
     to the video — open the files in place, do not move them. Inside a
     container it is computed between the host paths, see `on_host`.
     """
-    target_dir = output_folder(out_dir)
     # A hit is the search's guess, so its name says so: "kong vault? #2".
     by_video: dict[str, list[tuple[int, dict]]] = defaultdict(list)
     for rank, h in enumerate(hits, 1):
@@ -319,27 +319,47 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path,
     written: list[str] = []
     taken: list[str] = []
     for path, video_hits in by_video.items():
-        video = Path(path)
-        project = {
-            "version": 2,
-            "mediaFileName": os.path.relpath(on_host(path), on_host(target_dir)),
-            "cutSegments": [
-                {"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
-                for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])
-            ],
-        }
-        name = f"{video.stem}-{slug(query)}"
-        out = target_dir / f"{name}.llc"
-        n = 1
-        while str(out) in written:
-            n += 1
-            out = target_dir / f"{name}_{n}.llc"
+        out = project_file(out_dir, f"{Path(path).stem}-{slug(query)}", written)
         if out.exists():
             taken.append(str(out))
             continue
-        write_text(out, json.dumps(project, indent=2))
+        write_project(out, path, [
+            {"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
+            for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])])
         written.append(str(out))
     return written, taken
+
+
+def project_file(out_dir: str | Path, name: str, others: Iterable[str]) -> Path:
+    """`<name>.llc` in `out_dir`, numbered past the projects of `others`, which
+    belong to another video of the same name."""
+    target_dir = output_folder(out_dir)
+    out = target_dir / f"{name}.llc"
+    n = 1
+    while str(out) in others:
+        n += 1
+        out = target_dir / f"{name}_{n}.llc"
+    return out
+
+
+def write_project(out: Path, path: str, segments: list[dict]) -> None:
+    """Every segment needs a `name`, or LosslessCut does not open the project."""
+    write_text(out, json.dumps({
+        "version": 2,
+        "mediaFileName": os.path.relpath(on_host(path), on_host(out.parent)),
+        "cutSegments": segments,
+    }, indent=2))
+
+
+def merge_spans(spans) -> list[tuple[float, float]]:
+    """Spans in time order, those that overlap or touch made one."""
+    out: list[tuple[float, float]] = []
+    for start, end in sorted(spans):
+        if out and start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out
 
 
 RANK = re.compile(r"#(\d+)\s*$")
@@ -369,9 +389,15 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float | No
     return video, segments
 
 
-def _open_project(project: str | Path) -> tuple[str, list[tuple[float, float, str]]]:
-    """`read_project`, with the video checked and every segment's end known."""
+def _open_project(project: str | Path, find: Callable[[str | Path, str], str | None] | None = None
+                  ) -> tuple[str, list[tuple[float, float, str]]]:
+    """`read_project`, with the video checked and every segment's end known.
+    `find(project, name)` looks for a video that is not in the project's own
+    folder, because LosslessCut exports a project with the video's bare name."""
     video, segments = read_project(project)
+    beside = os.path.dirname(on_host(video)) == os.path.dirname(on_host(project))
+    if find and beside and not os.path.isfile(video):
+        video = find(project, Path(video).name) or video
     if not os.path.isfile(video):
         raise click.ClickException(
             f"{on_host(project)}: its video {on_host(video)} is not there")
@@ -385,7 +411,7 @@ def _open_project(project: str | Path) -> tuple[str, list[tuple[float, float, st
 
 
 def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
-                encode: Encode | None = None):
+                encode: Encode | None = None, find=None):
     """Cut every segment of a project into `out_dir`, exactly as it is.
 
     A segment whose name ends in a rank (`kong vault? #2`) gets it in front,
@@ -393,7 +419,7 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
     taken name or a failed cut is recorded and the next segment still runs.
     Returns (written, taken, failed): written as (clip, video, start, end).
     """
-    video, segments = _open_project(project)
+    video, segments = _open_project(project, find)
     target = output_folder(out_dir)
     written, taken, failed = [], [], []
     for start, end, name in segments:
@@ -414,23 +440,19 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
     return written, taken, failed
 
 
-def join_project(project: str | Path,
-                 out_dir: str | Path) -> tuple[str, str, list[tuple[float, float]]]:
+def join_project(project: str | Path, out_dir: str | Path,
+                 find=None) -> tuple[str, str, list[tuple[float, float]]]:
     """Write a project's segments as one video, `<project><ext>`, cut as
     `cut_project` cuts by default. They follow each other as in the source,
     and where two overlap, as widened search hits can, the moment is in it
     once. One segment that cannot be cut ends it, so a joined video never
     lacks a part. Returns (file, video, the parts it holds)."""
-    video, segments = _open_project(project)
-    parts: list[tuple[float, float]] = []
-    for start, end, _ in sorted(segments):
+    video, segments = _open_project(project, find)
+    for start, end, _ in segments:
         if end <= start:
             raise click.ClickException(
                 f"{on_host(project)}: segment ends at {end:.3f} s, before its start")
-        if parts and start <= parts[-1][1]:
-            first, last = parts.pop()
-            start, end = first, max(last, end)
-        parts.append((start, end))
+    parts = merge_spans((start, end) for start, end, _ in segments)
     if not parts:
         raise click.ClickException(f"{on_host(project)}: has no segment to join")
     out = str(output_folder(out_dir) / (Path(project).stem + Path(video).suffix))

@@ -2,6 +2,8 @@
 
 `mm search` writes a LosslessCut project per video, with each hit widened by one second on both sides (`--pad`). `mm cut` cuts exactly what the project says and adds nothing. It takes projects saved in LosslessCut too.
 
+**After changing a project in LosslessCut, export it over the same file:** *File > Export project (LLC)*. LosslessCut also saves by itself, but as `<video>-proj.llc` beside the video or in its working directory, and `mm cut` cuts the file you name. An exported project holds only the video's name, not its folder; `mm cut` then takes the indexed video of that name, when there is just one.
+
 A clip is named `<video>-<from>-<to>`, as LosslessCut names it, with the rank of the hit in front: `02_2M4A8050-00.01.12.345-00.01.20.678.MP4`. So a folder sorts best match first. A clip that fails, a clip whose name is taken or a project that cannot be read does not stop the rest.
 
 ## Which cut to use

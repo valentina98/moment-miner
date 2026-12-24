@@ -16,10 +16,10 @@ DATA     ?= $(HOME)/.mm_data
 CACHE    ?= $(HOME)/.cache/moment-miner
 SUB      ?= .
 # SUB is the folder under VIDEOS a command works on (a video, for `calibrate`;
-# a folder or one video, for `caption`).
+# a folder or one video, for `caption`, `mark` and `shorten`).
 # It reaches mm as make gets it: `make index "SUB=my clips"` or `SUB=my\ clips`
 # both work, while a backslash inside quotes (`"SUB=my\ clips"`) reaches mm.
-# LABELS is the labels file `annotate` writes and `eval` scores, a host path under
+# LABELS is the labels file `annotate` writes, `eval` scores and `shorten` reads, a host path under
 # DATA or VIDEOS [default: DATA/labels.csv].
 LABELS   ?=
 # One prompt per line. Relative to the repo, not to VIDEOS, which often points
@@ -81,7 +81,7 @@ RUN = $(RUN_NO_KEYS) \
 	-e ANTHROPIC_API_KEY \
 	-e TYPESAFE_API_KEY
 
-.PHONY: image dev-image test calibrate index caption mark search cut annotate eval status models prune probe serve shell
+.PHONY: image dev-image test calibrate index caption mark shorten search cut annotate eval status models prune probe serve shell
 
 image:
 	docker build --target runtime -t $(IMAGE) .
@@ -112,9 +112,13 @@ ASK = $(if $(filter --yes,$(ARGS)),,-i)
 caption: image
 	$(RUN) $(ASK) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
 
-# Marks the segments worth captioning, for `mm caption --only-marked`.
+# Finds the seconds worth keeping, for `shorten` and `mm caption --only-marked`.
 mark: image
 	$(RUN) $(ASK) $(IMAGE) mark "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(PROFILE_OPT) $(ARGS)
+
+# Projects of the parts worth keeping, and the list of videos that could go.
+shorten: image
+	$(RUN_NO_KEYS) $(IMAGE) shorten "/videos/$(SUB)" $(OUT_OPT) $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
 
 search: image
 	$(RUN_NO_KEYS) $(IMAGE) search "$(Q)" -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)

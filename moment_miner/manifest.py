@@ -53,6 +53,21 @@ CREATE TABLE IF NOT EXISTS model_settings (
 CREATE TABLE IF NOT EXISTS exports (
     path TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS cut_videos (
+    video_id TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS shorter_versions (
+    project TEXT PRIMARY KEY,
+    video_id TEXT NOT NULL,
+    found TEXT NOT NULL,
+    file TEXT,
+    checksum TEXT,
+    parts TEXT,
+    checked TEXT
+);
+CREATE TABLE IF NOT EXISTS joined_videos (
+    video_id TEXT PRIMARY KEY
+);
 """
 
 # Every one of these feeds the segment geometry, and segment ids are
@@ -82,6 +97,20 @@ def fingerprint(path: str, chunk: int = 1 << 20) -> str:
     return h.hexdigest()[:16]
 
 
+def checksum(path: str) -> str:
+    """Of the whole file, unlike `fingerprint`: damage anywhere changes it."""
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def _text(spans: list[tuple[float, float]]) -> str:
+    return ", ".join(f"{a:.3f}-{b:.3f}" for a, b in spans)
+
+
+def _spans(text: str) -> list[tuple[float, float]]:
+    return [tuple(float(t) for t in s.split("-")) for s in text.split(", ") if s]
+
+
 class Manifest:
     def __init__(self, db_path: str | Path):
         writable(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -95,6 +124,86 @@ class Manifest:
             self.conn.execute("INSERT OR IGNORE INTO exports (path) VALUES (?)",
                               (on_host(Path(path).resolve()),))
 
+    def add_shorter(self, project: str | Path, video_id: str,
+                    found: list[tuple[float, float]]) -> None:
+        """A project `mm shorten` wrote for a video, with the parts found worth
+        keeping. Only a video joined from one of these is a shorter version of
+        it: a joined search result holds what was searched for, not all that is
+        worth keeping."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO shorter_versions (project, video_id, found)"
+                " VALUES (?, ?, ?)", (on_host(Path(project).resolve()), video_id, _text(found)))
+
+    def add_joined(self, project: str | Path, video: str, file: str | Path,
+                   parts: list[tuple[float, float]]) -> None:
+        """Note the video joined from a project, if `mm shorten` wrote that
+        project for the same video. Both are known by their content, because
+        cameras repeat names and another file can lie at either path."""
+        whole = checksum(str(file))
+        with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO joined_videos VALUES (?)",
+                              (fingerprint(str(file)),))
+            self.conn.execute(
+                "UPDATE shorter_versions SET file = ?, checksum = ?, parts = ?, checked = NULL"
+                " WHERE project = ? AND video_id = ?",
+                (on_host(Path(file).resolve()), whole, _text(parts),
+                 on_host(Path(project).resolve()), fingerprint(video)))
+
+    def is_joined(self, video_id: str) -> bool:
+        """Whether a video was joined by `mm cut --join`, wherever it is now and
+        also when its project was joined again since."""
+        return self.conn.execute("SELECT 1 FROM joined_videos WHERE video_id = ?",
+                                 (video_id,)).fetchone() is not None
+
+    def _ids(self, video: str) -> set[str]:
+        # By host path: a container can see one folder under two mounts.
+        return {r["id"] for r in self.conn.execute("SELECT id, path FROM videos")
+                if on_host(r["path"]) == on_host(video)}
+
+    def add_cut(self, video: str) -> None:
+        """Remember that the user cut something out of a video."""
+        with self.conn:
+            self.conn.executemany("INSERT OR IGNORE INTO cut_videos VALUES (?)",
+                                  [(i,) for i in self._ids(video)])
+
+    def was_cut(self, video_id: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM cut_videos WHERE video_id = ?",
+                                 (video_id,)).fetchone() is not None
+
+    def find_video(self, project: str | Path, name: str) -> str | None:
+        """The indexed video called `name` that a project is about: the one
+        `mm shorten` wrote the project for, else the only one of that name."""
+        rows = [r for r in self.conn.execute("SELECT id, path FROM videos ORDER BY path")
+                if Path(r["path"]).name == name and Path(r["path"]).is_file()]
+        known = self.conn.execute("SELECT video_id FROM shorter_versions WHERE project = ?",
+                                  (on_host(Path(project).resolve()),)).fetchone()
+        if known:
+            rows = [r for r in rows if r["id"] == known["video_id"]]
+        return rows[0]["path"] if len({r["id"] for r in rows}) == 1 else None
+
+    def shorter_versions(self, video_id: str) -> list[dict]:
+        """`project`, `file`, `checksum` and `checked`, with `found` and
+        `parts` as spans."""
+        rows = self.conn.execute(
+            "SELECT * FROM shorter_versions WHERE video_id = ? ORDER BY project", (video_id,))
+        return [{**r, "found": _spans(r["found"]), "parts": _spans(r["parts"] or "")}
+                for r in map(dict, rows)]
+
+    def projects_of_others(self, video_id: str) -> list[str]:
+        """The projects `mm shorten` wrote for any other video."""
+        return [r["project"] for r in self.conn.execute(
+            "SELECT project FROM shorter_versions WHERE video_id != ?", (video_id,))]
+
+    def exported(self) -> list[str]:
+        return [r["path"] for r in self.conn.execute("SELECT path FROM exports")]
+
+    def shorter_checked(self, project: str, state: str) -> None:
+        """The joined video of `project` was found whole in this state of its file."""
+        with self.conn:
+            self.conn.execute("UPDATE shorter_versions SET checked = ? WHERE project = ?",
+                              (state, project))
+
     def scan(self, folder: str | Path, skip: Iterable[str] = ()) -> dict:
         """Register new/changed videos under folder. Returns counts.
 
@@ -105,7 +214,7 @@ class Manifest:
         is gone; the caller decides whether to `forget` them.
         """
         counts = {"new": 0, "changed": 0, "unchanged": 0}
-        exported = {r[0] for r in self.conn.execute("SELECT path FROM exports")}
+        exported = set(self.exported())
         root = Path(folder).resolve()
         spec = pathspec.GitIgnoreSpec.from_lines(skip)
         seen, skipped = set(), set()
@@ -151,12 +260,15 @@ class Manifest:
         return counts
 
     def paths(self, folder: str | Path | None = None) -> list[str]:
-        """Every indexed video's path, or those under folder."""
+        """Every indexed video's path, or those under folder, or the one video
+        it names."""
         rows = [r["path"] for r in self.conn.execute("SELECT path FROM videos ORDER BY path")]
         if folder is None:
             return rows
         prefix = _prefix(folder)
-        return [p for p in rows if p.startswith(prefix)]
+        # A video is stored under its folder's real path and its own name.
+        one = str(Path(folder).parent.resolve() / Path(folder).name)
+        return [p for p in rows if p == one or p.startswith(prefix)]
 
     def forget(self, path: str):
         """Drop a video that is no longer on disk."""
