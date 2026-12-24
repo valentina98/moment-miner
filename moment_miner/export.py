@@ -241,9 +241,9 @@ def _mark_open_gops(container, start: float, end: float) -> None:
             if packet.pts is None or not packet.is_keyframe:
                 continue
             t = float(packet.pts * packet.time_base)
-            if t > end + 1:
-                break
             gop = int(np.searchsorted(shown, t, side="right")) - 1
+            if shown[gop] > end:
+                break
             if gop > 0 and gop not in seen:
                 seen.add(gop)
                 nal = get_h264_nal_unit_type(b"".join(map(bytes, annexb.filter(packet))))
@@ -306,7 +306,9 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
         # With only keyframes, as in ProRes, the next frame's time gives the
         # same picture and leaves nothing to encode, which smartcut cannot do
         # in every such codec.
-        return container.get_frame_time_at_or_after(t) if only_keyframes else t
+        if only_keyframes:
+            return times[i] - container.start_time if i < len(times) else container.duration
+        return t
 
     def keep_date(output):
         # smartcut copies no tags. A factory is its one hook that gets the
