@@ -1,6 +1,7 @@
 import hashlib
 import os
 import sqlite3
+import stat
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -249,16 +250,19 @@ class Manifest:
                 "SELECT id, size, mtime FROM videos WHERE path = ?", (str(p),)
             ).fetchone()
             try:
-                if not p.is_file():
+                st = os.stat(p)
+                if not stat.S_ISREG(st.st_mode):
                     continue
                 seen.add(str(p))
-                st = p.stat()
                 if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
                     counts["unchanged"] += 1
                     continue
                 vid = fingerprint(str(p))
             except OSError as e:
-                unreadable[str(p)] = e.strerror
+                # A file listed a moment ago and gone now is no deletion yet: a
+                # drive that drops out looks the same. Only a link to nothing is.
+                if not (isinstance(e, FileNotFoundError) and p.is_symlink()):
+                    unreadable[str(p)] = e.strerror
                 continue
             with self.conn:
                 if row:
@@ -463,6 +467,13 @@ class Manifest:
                 "INSERT INTO transcripts (video_id, start, end, text) VALUES (?,?,?,?)",
                 [(vid, s, e, t) for s, e, t in segments],
             )
+
+    def speech_failed(self, vid: str, error: str):
+        """Of an indexed video, which stays indexed: `not_transcribed` returns
+        it, with this `error`, until its speech is stored."""
+        with self.conn:
+            self.conn.execute("DELETE FROM transcribed_videos WHERE video_id=?", (vid,))
+            self.conn.execute("UPDATE videos SET error=? WHERE id=?", (error, vid))
 
     def not_transcribed(self, folder: str | Path | None = None) -> list[sqlite3.Row]:
         """The indexed videos, or those under folder, that speech recognition

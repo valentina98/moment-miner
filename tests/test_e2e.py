@@ -162,15 +162,15 @@ def test_a_file_cut_off_part_way_is_indexed_up_to_the_break(tmp_path, name, seco
     assert manifest.pending(index_settings("mock")) == []
 
 
-def _three_videos_and(tmp_path, monkeypatch, happens):
-    """Index three videos; `happens(folder)` is called while the second is read."""
+def _three_videos_and(tmp_path, monkeypatch, happens, during="b.mp4"):
+    """Index three videos; `happens(folder)` is called while `during` is read."""
     for name in ("a.mp4", "b.mp4", "c.mp4"):
         _video(tmp_path / "archive" / name, 20, "-metadata", f"title={name}")
     real = indexer.extract_windows
 
     def windows_of(path, *args, **kwargs):
         for i, window in enumerate(real(path, *args, **kwargs)):
-            if path.endswith("b.mp4") and i == 1:
+            if path.endswith(during) and i == 1:
                 happens(tmp_path / "archive")
             yield window
 
@@ -192,9 +192,10 @@ def test_a_drive_that_drops_out_stops_the_run_and_leaves_the_rest_to_do(tmp_path
 
 
 @requires_ffmpeg
-def test_a_video_deleted_while_it_is_read_does_not_stop_the_run(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["b.mp4", "c.mp4"])  # c is the last one
+def test_a_video_deleted_while_it_is_read_does_not_stop_the_run(tmp_path, monkeypatch, name):
     manifest, _, result = _three_videos_and(
-        tmp_path, monkeypatch, lambda folder: (folder / "b.mp4").unlink())
+        tmp_path, monkeypatch, lambda folder: (folder / name).unlink(), during=name)
     assert (result["indexed"], result["errors"], result["not_found"]) == (2, 1, 0)
 
 
@@ -232,7 +233,40 @@ def test_a_video_whose_speech_cannot_be_read_is_indexed_by_its_picture(tmp_path,
     manifest.scan(tmp_path / "archive")
     result = index_pending(manifest, store, MockBackend(), log=lambda *_: None)
     assert (result["indexed"], result["errors"], result["speech_failed"]) == (1, 0, 1)
+    [video] = manifest.not_transcribed()
+    assert "unknown sound format" in video["error"]
+
+    # Speech stored by an earlier run does not hide that this one failed.
+    manifest.add_transcript(video["id"], [(0.0, 5.0, "watch this")])
+    manifest.reset(tmp_path / "archive", "mock")
+    index_pending(manifest, store, MockBackend(), log=lambda *_: None)
     assert len(manifest.not_transcribed()) == 1
+
+
+def test_a_drive_gone_during_the_estimate_leaves_every_video_to_do(tmp_path):
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    for name in ("a.mp4", "b.mp4"):
+        (archive / name).write_bytes(name.encode() * 100)
+    manifest = Manifest(tmp_path / "mm.db")
+    manifest.scan(archive)
+    archive.rename(tmp_path / "unplugged")
+    result = index_pending(manifest, SegmentStore(tmp_path / "data", "mock"), MockBackend(),
+                           failed=dict.fromkeys(manifest.paths(), "no such file"),
+                           log=lambda *_: None)
+    assert (result["errors"], result["not_found"]) == (0, 2) and manifest.errors() == []
+
+
+@requires_ffmpeg
+def test_a_video_that_is_not_done_leaves_its_captions_alone(tmp_path, monkeypatch):
+    filled = []
+    monkeypatch.setattr(indexer, "_fill_captions", lambda *args: filled.append(Path(args[3]).name))
+    real = indexer.index_pending
+    monkeypatch.setitem(globals(), "index_pending",
+                        lambda *args, **kwargs: real(*args, captions=object(), **kwargs))
+    _three_videos_and(tmp_path, monkeypatch,
+                      lambda folder: (folder / "b.mp4").open("ab").write(b"more"))
+    assert filled == ["a.mp4", "c.mp4"]
 
 
 @requires_ffmpeg

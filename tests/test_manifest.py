@@ -372,3 +372,14 @@ def test_a_video_that_cannot_be_opened_does_not_stop_the_scan(tmp_path, monkeypa
     counts = m.scan(archive)
     assert counts["new"] == 1 and counts["missing"] == []
     assert list(counts["unreadable"]) == [path, str(archive / "b.mp4")]
+
+
+def test_a_video_gone_between_the_listing_and_the_reading_is_not_missing_yet(tmp_path, monkeypatch):
+    m, path = _indexed(tmp_path)
+    link = Path(path).with_name("link.mp4")
+    link.symlink_to(tmp_path / "elsewhere.mp4")
+    for error in (errno.ENOENT, errno.EIO):
+        with monkeypatch.context() as patch:
+            patch.setattr(manifest.os, "stat", _failing(os.stat, path, error))
+            counts = m.scan(Path(path).parent)
+        assert counts["missing"] == [] and list(counts["unreadable"]) == [path]
