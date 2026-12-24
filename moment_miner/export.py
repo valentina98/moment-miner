@@ -305,11 +305,14 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
             return near
         # With only keyframes, as in ProRes, the next frame's time gives the
         # same picture and leaves nothing to encode, which smartcut cannot do
-        # in every such codec. Behind a frame that is held for longer, it would
-        # give the clip another length.
+        # in most such codecs. Behind a frame that is held for longer, it would
+        # give the clip another length, so there H.264 and HEVC are encoded, and
+        # the others fail once it is a second or more.
         if only_keyframes:
             following = times[i] - container.start_time if i < len(times) else container.duration
-            if (following - t) * container.video_stream.guessed_rate < 1.5:
+            held = (Fraction(3, 2) / container.video_stream.guessed_rate
+                    if source_codec in ("h264", "hevc") else 1)
+            if following - t < held:
                 return following
         return t
 
