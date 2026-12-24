@@ -463,6 +463,23 @@ def test_a_cut_beside_a_frame_held_for_seconds_is_as_long_as_asked(tmp_path, sta
 
 
 @requires_ffmpeg
+def test_prores_is_cut_where_its_picture_ends_before_its_sound_but_not_beside_a_held_frame(tmp_path):
+    """The picture ends at 2 s, the sound at 2.1; the frame at 3 s stays until 6 s."""
+    for name, picture, sound, frames in (("tail.mov", 2, 2.1, "1"),
+                                         ("held.mov", 7, 7, "not(between(t,3.01,5.99))")):
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi",
+             "-i", f"testsrc2=duration={picture}:size=192x128:rate=25",
+             "-f", "lavfi", "-i", f"sine=duration={sound}", "-vf", f"select='{frames}'",
+             "-fps_mode", "vfr", "-c:v", "prores_ks", "-c:a", "pcm_s16le", str(tmp_path / name)],
+            check=True, capture_output=True)
+    out, _, _ = export_clip(str(tmp_path / "tail.mov"), 1, 2, str(tmp_path / "clip.mov"))
+    assert len(_frame_times(out)) == 25
+    with pytest.raises(RuntimeError, match="smart cut failed: .*; try single clips with --re-encode$"):
+        export_clip(str(tmp_path / "held.mov"), 4, 7, str(tmp_path / "no.mov"))
+
+
+@requires_ffmpeg
 def test_a_title_in_another_encoding_does_not_stop_a_cut(tmp_path):
     video = _made(tmp_path, "cafe.mp4", "-c:v", "libx264", "-g", "25", "-metadata", b"title=Caf\xe9")
     out, _, _ = export_clip(str(video), 1.2, 3.32, str(tmp_path / "clip.mp4"))
