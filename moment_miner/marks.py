@@ -73,7 +73,7 @@ NOTHING_PROMPT = _STILLS + (
 )
 
 _SCHEMA = """
-CREATE TABLE IF NOT EXISTS video_marks (
+CREATE TABLE IF NOT EXISTS video_parts (
     video_id TEXT PRIMARY KEY,
     judged REAL NOT NULL,
     dull TEXT NOT NULL,
@@ -121,7 +121,7 @@ class MarkStore:
 
     def of(self, video_id: str) -> Mark | None:
         """The mark of a video, None for one never marked."""
-        row = self.conn.execute("SELECT judged, dull, best FROM video_marks WHERE video_id = ?",
+        row = self.conn.execute("SELECT judged, dull, best FROM video_parts WHERE video_id = ?",
                                 (video_id,)).fetchone()
         return row and Mark(row[0], spans_from(row[1]), *spans_from(row[2]))
 
@@ -137,10 +137,12 @@ class MarkStore:
                        for a, b in mark.dull)
 
     def put(self, video_id: str, mark: Mark, model: str) -> None:
+        # Rounded as the parts are, so that a part that ends with the video still does.
+        judged = round(mark.judged, 3)
         with self.conn:
             self.conn.execute(
-                "INSERT OR REPLACE INTO video_marks VALUES (?, ?, ?, ?, ?, ?)",
-                (video_id, mark.judged, spans_text(mark.dull), spans_text([mark.best]), model,
+                "INSERT OR REPLACE INTO video_parts VALUES (?, ?, ?, ?, ?, ?)",
+                (video_id, judged, spans_text(mark.dull), spans_text([mark.best]), model,
                  date.today().isoformat()))
 
 

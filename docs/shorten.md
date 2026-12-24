@@ -42,7 +42,7 @@ Two videos of the same name get `-short.llc` and `-short_2.llc`, and a space in 
 | 16 min, 10 cuts | 22 and 40 s, one answer refused | nothing is lost |
 | 30 min, 21 cuts | 24 s | one loses 15 of its 35 s |
 
-The best part met one of the cuts in 7 of 11 answers, so look at it before you keep nothing else. The answers vary a little, and `mm mark --force` asks again.
+The best part met one of the cuts in 7 of 11 answers, and a labelled moment in 9 of 10 shorter videos, so look at it before you keep nothing else. The answers vary a little, and `mm mark --force` asks again.
 
 A project that is there is not written again, because it may hold your corrections. After `mm mark --force`, move it and its shorter version away first.
 
@@ -51,7 +51,7 @@ A project that is there is not written again, because it may hold your correctio
 `free-space_<time>.txt` is written when at least one video could go. It holds, largest first:
 
 1. **Nothing worth keeping found.** The model would leave out the whole video, and to a second question it answered again that the whole video can go. Three stills of each are in the folder of the same name.
-2. **Originals with a shorter version,** either one joined video or a clip of every part. Each file must be byte for byte the one that `mm cut` made from the project of `mm shorten`, be as long as its parts and play to its end without errors. Together they must hold all that is worth keeping: every part of the project as it is now, what this run keeps, the moments of your labels, and the parts of a LosslessCut project of the video that lies beside it. A project that LosslessCut saved in its working directory is seen only when that is the folder of `-o`. Clips cut with `--no-smart` or `--re-encode` do not count, and neither does a project of which a part could not be cut. After `mm shorten --best`, the clip of the best part counts only with `--best`. The first run after a cut plays each new file once, which takes a while.
+2. **Originals with a shorter version,** either one joined video or a clip of every part. Each file must be byte for byte the one that `mm cut` made from the project of `mm shorten`, be as long as its parts and play to its end without errors. Together they must hold every part of the project as it is now, the moments of your labels, and the parts of a LosslessCut project of the video that lies beside it. A project that LosslessCut saved in its working directory is seen only when that is the folder of `-o`. After `mm mark --force`, a shorter version whose project left out something that would be kept now does not count. Clips cut with `--no-smart` or `--re-encode` do not count, and neither does a project of which a part could not be cut: cut it again into another folder. After `mm shorten --best`, the clip of the best part counts only with `--best`, and the list says that only this part was kept. The first run after a cut plays each new file once, which takes a while.
 
 The list only says what could go. Look at each video before you delete it, by hand.
 

@@ -22,7 +22,7 @@ from .guard import output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import VIDEO_EXTS, Manifest, checksum
 from .marks import MarkStore, best_part, worth_keeping
-from .probe import probe
+from .probe import last_frame_end, probe
 from .timefmt import fmt_ts
 
 # How far one cut may move a joined video's length: one frame, taken as 0.05 s
@@ -52,10 +52,8 @@ def fault_of(file: str, expected: float, n_parts: int) -> str | None:
         info = probe(file)
     except Exception as e:
         return f"cannot be opened ({e})"
-    allowed = n_parts * max(FRAME_S, 1 / info["fps"] if info["fps"] else 0)
-    long = info["video_duration"] or info["duration"]
-    if abs(long - expected) > allowed:
-        return f"is {long:.1f} s long, and its parts are {expected:.1f} s"
+    frame = 1 / info["fps"] if info["fps"] else 0
+    allowed = n_parts * max(FRAME_S, frame)
     with tempfile.TemporaryDirectory() as d:
         # ffmpeg reports how far it is into a file, which also shows a hang.
         # The file's own time base, because in a coarser one two frames of a
@@ -76,6 +74,16 @@ def fault_of(file: str, expected: float, n_parts: int) -> str | None:
         return f"does not play without errors ({result.stderr.strip()[:200]})"
     if not reached or reached[-1] < expected - allowed:
         return f"plays only to {reached[-1] if reached else 0:.1f} s of {expected:.1f} s"
+    # What was reached can be sound. The length in the file's header is no
+    # measure of the picture: that of a cut can be two frames short.
+    try:
+        end = last_frame_end(file, max(0.0, expected - allowed - 1), expected + allowed + 1,
+                             info["start_time"])
+    except RuntimeError as e:
+        return f"cannot be read to its end ({e})"
+    # Some files do not say how long their last frame is shown.
+    if end is None or not -allowed - frame <= end - expected <= allowed:
+        return f"does not end after the {expected:.1f} s of its parts"
     return None
 
 
@@ -171,7 +179,8 @@ def _outdated(row: dict, video, parts: Spans, labels: Spans, out_dir: Path) -> s
         return ("lacks some of what this run keeps, because it was made with --best or before the "
                 "last `mm mark`; use --best again, or move it and its project away and run this "
                 "again")
-    held = [p for f in row["files"] for p in f["parts"]]
+    # One, because a part that the user split is in two clips.
+    held = merge_spans(p for f in row["files"] for p in f["parts"])
     if lacks(held, labels):
         return "lacks a moment that you labelled"
     path, project = Path(video["path"]), Path(in_container(row["project"]))
@@ -254,7 +263,7 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             continue
         mark = marks.of(video["id"])
         parts = worth_keeping(mark, video["duration"])
-        if best and parts:
+        if best and mark.dull and parts:
             parts = [best_part(mark, video["duration"])]
         earlier = manifest.shorter_versions(video["id"])
         whole = None
@@ -270,7 +279,8 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
         waiting = next((r for r in earlier if os.path.isfile(in_container(r["project"]))
                         and not lacks(r["found"], parts) and not lacks(parts, r["found"])), None)
         if whole and listable:
-            replaced.append((video, whole))
+            only_best = lacks(whole["found"], worth_keeping(mark, video["duration"]))
+            replaced.append((video, whole, only_best))
         elif whole:
             result["whole"] += 1
         elif not parts:
@@ -297,7 +307,12 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             name = f"{Path(path).stem}-{'best' if best else 'short'}".replace(" ", "_")
             project = project_file(out_dir, name, others)
             if project.exists():
-                result["taken"].append(str(project))
+                if on_host(project) in {r["project"] for r in earlier}:
+                    log(f"{on_host(project)} is from before the last `mm mark`: move it away "
+                        "and run this again for one of the parts as they are now")
+                    result["waiting"] += 1
+                else:
+                    result["taken"].append(str(project))
                 continue
             # Noted first: a project written by a run that then stopped would
             # never be known as this video's.
@@ -353,11 +368,12 @@ def _write_list(nothing: list, replaced: list, folder, out_dir, protected: str) 
         lines.append("")
     if replaced:
         lines += [f"2. ORIGINALS WITH A SHORTER VERSION: {len(replaced)} video(s), "
-                  f"{_size(sum(v['size'] for v, _ in replaced))}",
+                  f"{_size(sum(v['size'] for v, *_ in replaced))}",
                   "   Each new file is as long as its parts and plays to its end without errors.",
                   ""]
-        for i, (v, row) in enumerate(replaced, 1):
-            lines += [f"{i:03d}  {fmt_ts(v['duration'])}  {_size(v['size']):>9}  {on_host(v['path'])}",
+        for i, (v, row, only_best) in enumerate(replaced, 1):
+            lines += [f"{i:03d}  {fmt_ts(v['duration'])}  {_size(v['size']):>9}  {on_host(v['path'])}"
+                      + "  (ONLY ITS BEST PART WAS KEPT)" * only_best,
                       *(f"     {fmt_ts(length(f['parts']))}  "
                         f"{_size(os.path.getsize(in_container(f['file']))):>9}  {f['file']}"
                         for f in row["files"])]

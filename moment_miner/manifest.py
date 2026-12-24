@@ -143,12 +143,14 @@ class Manifest:
         """A project `mm shorten` wrote for a video, with the parts found worth
         keeping. Only what is cut from one of these is a shorter version of it:
         a search result holds what was searched for, not all that is worth
-        keeping."""
+        keeping. Files cut from an earlier project of that name are no longer
+        one of this project."""
+        name = on_host(Path(project).resolve())
         with self.conn:
+            self.conn.execute("DELETE FROM shorter_files WHERE project = ?", (name,))
             self.conn.execute(
                 "INSERT OR REPLACE INTO shorter_versions (project, video_id, found)"
-                " VALUES (?, ?, ?)",
-                (on_host(Path(project).resolve()), video_id, spans_text(found)))
+                " VALUES (?, ?, ?)", (name, video_id, spans_text(found)))
 
     def add_shorter_files(self, project: str | Path, video: str,
                           files: list[tuple[str, list[tuple[float, float]]]]) -> None:

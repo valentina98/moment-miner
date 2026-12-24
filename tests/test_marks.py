@@ -58,6 +58,9 @@ def test_a_segment_is_left_out_when_one_dull_part_holds_all_of_it(tmp_path):
         return marks.get({"video_id": "v", "t0": t0, "t1": t1})
 
     assert (get(4.0, 12.0), get(3.0, 11.0), get(9.0, 17.0)) == (False, True, True)
+    # A length of more than three decimals, as at 29.97 frames a second.
+    marks.put("odd", Mark(60.043367, [(0.0, 60.043367)], (0.0, 1.0)), "mock")
+    assert worth_keeping(marks.of("odd"), 60.043367) == []
     # Another window can end a little later, and one far past it was never judged.
     assert (get(32.0, 40.2), get(36.0, 44.0)) == (False, None)
     assert marks.get({"video_id": "other", "t0": 0.0, "t1": 8.0}) is None

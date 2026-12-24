@@ -50,7 +50,7 @@ def world(tmp_path, synthetic_video):
         return texts[-1] if texts else ""
 
     def joined():
-        """The seconds around 2-3 and 7-8 as one shorter video."""
+        """What `cut` cuts as one shorter video."""
         cut("--join")
 
     def cut(*args):
@@ -160,6 +160,13 @@ def test_a_video_that_names_all_its_frames_but_holds_half_of_them_is_no_shorter_
     for f in (cut_off, zeroed):
         assert "play" in fault_of(str(f), 10.0, 1)
 
+    # A picture that ends early under whole sound, and one that goes on.
+    early = tmp_path / "early.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-t", "9.5", "-i", str(synthetic_video), "-i", str(synthetic_video),
+                    "-map", "0:v", "-map", "1:a", "-c", "copy", str(early)], check=True)
+    assert "does not end after the 10.0 s" in fault_of(str(early), 10.0, 1)
+    assert "does not end after the 8.0 s" in fault_of(str(whole), 8.0, 1)
+
     # ffmpeg reports this one's lost frames and still ends as if all was well.
     hole = tmp_path / "hole.mp4"
     hole.write_bytes(data[:len(data) // 2] + bytes(64) + data[len(data) // 2 + 64:])
@@ -192,7 +199,7 @@ def test_a_shorter_version_moved_into_the_footage_is_never_listed(world):
     assert f"not judged: {best}: was cut by `mm cut` itself" in output and "0 listed" in output
 
     # Also when the same project was joined again since.
-    world.mark((2, 3), (4, 5))
+    world.mark((2, 3), (8, 9))
     (world.out / "test_video-short.llc").unlink()
     world.shorten()
     world.mm("cut", "--join", world.out / "test_video-short.llc", "-o", world.out)
@@ -389,7 +396,13 @@ def test_a_clip_of_every_part_is_a_shorter_version_too(world):
     assert "00:00:10" in text and text.count("00:00:03  ") == 2
     assert text.count(f"{world.out}/test_video-00") == 2
 
-    first = min(world.out.glob("test_video-00*.mp4"))
+    # The user split one of the parts.
+    project = world.out / "test_video-short.llc"
+    _llc(project, world.video, (1.0, 2.0), (2.0, 4.0), (6.0, 9.0))
+    world.mm("cut", project, "-o", world.out / "split")
+    assert "1 listed" in world.shorten()
+
+    first = min(world.out.glob("split/test_video-00*.mp4"))
     clip = world.video.with_name("clip.mp4")
     shutil.copy(first, clip)
     first.unlink()
@@ -429,6 +442,23 @@ def test_only_the_best_part_counts_as_a_shorter_version_when_asked_for(world):
     assert "1 listed" in world.shorten("--best")
     output = world.shorten()
     assert "made with --best or before the last `mm mark`" in output and "0 listed" in output
+    assert "ONLY ITS BEST PART WAS KEPT" in world.listed()
+    # Marked again, and now nothing in it is to be left out.
+    world.mark((0, 10))
+    assert "0 listed" in world.shorten("--best")
+
+
+@requires_ffmpeg
+def test_files_cut_from_an_earlier_project_do_not_count_for_a_new_one(world, monkeypatch):
+    world.joined()  # holds 1-4 and 6-9 s
+    world.mark((2, 8))
+    project = world.out / "test_video-short.llc"
+    project.unlink()
+    with monkeypatch.context() as m:
+        m.setattr(module, "write_project", lambda *a: (_ for _ in ()).throw(OSError("disk is full")))
+        world.shorten(code=1)
+    assert not project.exists()
+    assert "0 listed" in world.shorten()
 
 
 @requires_ffmpeg

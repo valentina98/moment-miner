@@ -1,3 +1,4 @@
+import math
 import os
 import sqlite3
 import time
@@ -689,7 +690,8 @@ def mark_indexed(
             if len(dull) == n and (named := kept_numbers(reply_to(NOTHING_PROMPT), n)):
                 dull, best = dull - named, named
             nothing = len(dull) == n
-            mark = Mark(dur, [(a, b) for a, b in spans_of(dull, n, dur) if nothing or b - a >= DULL_S],
+            mark = Mark(dur, [(a, b) for a, b in spans_of(dull, n, dur)
+                              if nothing or math.ceil(b - a) >= DULL_S],
                         max(spans_of(best, n, dur), key=lambda p: p[1] - p[0]))
             marks.put(rows[0]["video_id"], mark, backend.name)
             important = sum(marks.get(r) for r in rows)

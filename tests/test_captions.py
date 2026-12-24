@@ -705,7 +705,7 @@ def _mm(monkeypatch, tmp_path, command, folder, *args, answer=None):
 @requires_ffmpeg
 @pytest.mark.parametrize("command, reply, what", [
     ("caption", CAPTION, "2 captions by claude-haiku-5-5 from 16 stills"),
-    ("mark", "1, 2", "marks for 1 video(s) by claude-haiku-5-5 from 10 stills")])
+    ("mark", "best 1-2", "marks for 1 video(s) by claude-haiku-5-5 from 10 stills")])
 def test_a_paid_run_asks_first_and_the_next_one_knows_what_it_costs(
         tmp_path, synthetic_video, monkeypatch, command, reply, what):
     _indexed(tmp_path, synthetic_video)
@@ -848,7 +848,7 @@ def test_captions_bought_before_the_credits_ran_out_are_kept_and_indexed(
     ("caption", _bought(CAPTION, 1_200_000), 2, "$1.2000", "$0.6000"),
     # Two videos at $1.00: the first reaches it exactly. So does the second
     # run's only request, which leaves nothing to buy, so that run ends normally.
-    ("mark", _bought("1", 2_000_000), 1, "$1.0000", "$1.0000"),
+    ("mark", _bought("best 1", 2_000_000), 1, "$1.0000", "$1.0000"),
 ])
 def test_a_spent_budget_ends_the_command_and_the_next_run_buys_the_rest(
         tmp_path, synthetic_video, monkeypatch, command, reply, requests, spent, spent_after):
