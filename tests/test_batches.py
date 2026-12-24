@@ -11,7 +11,7 @@ from moment_miner import batches
 from moment_miner.captions import CaptionCache
 
 from .conftest import requires_ffmpeg
-from .test_captions import CAPTION, _add_first_video, _bought, _fts, _indexed, _mm
+from .test_captions import CAPTION, _add_first_video, _bought, _five_segments, _fts, _indexed, _mm
 
 class Api:
     """A local stand-in for the batch endpoints. `answer(n)` gives the result of
@@ -195,7 +195,7 @@ def test_a_caption_that_fails_twice_is_an_error_and_the_next_run_buys_it(
     api.answer = lambda n: _succeeded(CAPTION) if n in (1, 3) else broken
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert "ERROR: 1 caption(s) not made: Could not process image" in result.output
-    assert result.exit_code == 1 and "Error: 1 caption(s) were not made" in result.output
+    assert result.exit_code == 1 and "1 segment(s) got no caption: the same command tries" in result.output
     assert "'videos': 0, 'captioned': 1, 'reused': 0, 'errors': 1" in result.output
     again = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert "'videos': 1, 'captioned': 1, 'reused': 1, 'errors': 0" in again.output
@@ -266,7 +266,7 @@ def test_new_captions_on_the_way_are_fetched_before_force_buys_others(
     plain = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
     assert plain.exit_code == 0 and "2 captions of set 'default' are on the way" in plain.output
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
-    assert result.exit_code == 1 and "Error: 1 caption(s) were not made" in result.output
+    assert result.exit_code == 1 and "1 segment(s) keep an older caption: only --force" in result.output
     assert "1 caption(s) not made: a part of it is missing, and the older one stays" in result.output
     assert "'captioned': 1, 'reused': 1, 'errors': 1, 'unfilled': 0" in result.output
     assert len(_fts(store, "flip")) == 1 and len(_fts(store, "vault")) == 1
@@ -335,6 +335,44 @@ def test_a_batch_that_cannot_be_noted_is_named(tmp_path, synthetic_video, monkey
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert result.exit_code == 1
     assert "Error: msgbatch_1 is sent, but captions.db cannot take it in" in result.output
+
+
+@requires_ffmpeg
+def test_a_full_disk_after_a_batch_is_sent_does_not_hide_its_number(
+        tmp_path, synthetic_video, monkeypatch, api):
+    from moment_miner.store import SegmentStore
+
+    _indexed(tmp_path, synthetic_video)
+    assert _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch").exit_code == 0
+    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
+        db.execute("DELETE FROM captions WHERE id LIKE '%:0.0'")
+        db.execute("CREATE TRIGGER full BEFORE INSERT ON batched BEGIN"
+                   " SELECT RAISE(FAIL, 'database or disk is full'); END")
+
+    def full(*_):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(SegmentStore, "rebuild_fts", full)
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 1
+    assert "Error: msgbatch_2 is sent, but captions.db cannot take it in" in result.output
+
+
+@requires_ffmpeg
+def test_three_unreadable_segments_leave_out_the_rest_of_their_video_only(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _, _, folder = _five_segments(tmp_path, synthetic_video, "a.mp4", "b.mp4")
+    read = batches.extract_stills
+
+    def damaged(path, times, *args):
+        if path.endswith("a.mp4") or times[0] < 1:
+            raise RuntimeError("damaged")
+        return read(path, times, *args)
+
+    monkeypatch.setattr(batches, "extract_stills", damaged)
+    result = _mm(monkeypatch, tmp_path, "caption", folder, "--batch")
+    assert "'captioned': 4, 'reused': 0, 'errors': 4" in result.output
+    assert "6 segment(s) got no caption" in result.output
 
 
 @requires_ffmpeg

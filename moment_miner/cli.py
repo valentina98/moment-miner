@@ -619,13 +619,18 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
     click.echo(f"spent: ${caption_backend.spent_usd:.4f}")
     if caption_set != "default":
         click.echo(f"set {caption_set!r} is kept in the cache only; search reads 'default'")
-    if result["not_made"]:
-        raise click.ClickException(
-            f"{result['not_made']} caption(s) were not made, and those segments keep what they had. "
-            + ("With --force the same command buys every caption again; name one video to buy only "
-               "its captions." if force else "The same command buys them."))
-    if result["errors"]:
-        raise click.ClickException("captions of videos outside FOLDER failed, see above")
+    failed = []
+    if result["without_caption"]:
+        failed.append(f"{result['without_caption']} segment(s) got no caption: the same command"
+                      + (", without --force," if force and result["captioned"] else "")
+                      + " tries them again")
+    if result["older_kept"]:
+        failed.append(f"{result['older_kept']} segment(s) keep an older caption: only --force buys "
+                      "them again, and it buys every caption of the video or folder you name")
+    if result["errors"] and not failed:
+        failed.append("captions that an earlier run sent failed, see above")
+    if failed:
+        raise click.ClickException("\n  ".join(["not every caption was made:", *failed]))
 
 
 @main.command()
