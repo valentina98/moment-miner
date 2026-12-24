@@ -438,9 +438,11 @@ def test_an_open_gop_is_copied_only_behind_the_one_before(
 
 
 @requires_ffmpeg
-def test_a_prores_cut_between_two_frames_starts_and_ends_at_the_next(tmp_path):
-    video = _made(tmp_path, "pro.mov", "-c:v", "prores_ks")
-    out, _, _ = export_clip(str(video), 6.14, 7.22, str(tmp_path / "clip.mov"))
+@pytest.mark.parametrize("ticks", ["12800", "25"])
+def test_a_prores_cut_between_two_frames_starts_and_ends_at_the_next(tmp_path, ticks):
+    """Also where the file's clock ticks once a frame."""
+    video = _made(tmp_path, "pro.mov", "-c:v", "prores_ks", "-video_track_timescale", ticks)
+    out, _, _ = export_clip(str(video), 6.13, 7.21, str(tmp_path / "clip.mov"))
     assert _closest(_frames(out), _frames(video)) == list(range(154, 181))
 
 
