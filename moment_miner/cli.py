@@ -323,9 +323,11 @@ def _index_again(manifest, data_dir, be, again, settings, asr, estimate) -> bool
     from .indexer import windows
 
     reasons = Counter((manifest.why_pending(r, settings),
-                       manifest.recorded_settings(r["path"], be.name) is not None) for r in again)
-    for (reason, replaces), n in reasons.items():
-        click.echo(f"indexed earlier: {n} video(s) need indexing again ({reason})"
+                       manifest.recorded_settings(r["path"], be.name) is not None,
+                       r["status"] == "pending") for r in again)
+    for (reason, replaces, new_copy), n in reasons.items():
+        click.echo(f"indexed earlier{' as an identical file elsewhere' if new_copy else ''}: "
+                   f"{n} video(s) need indexing again ({reason})"
                    + (", which replaces the segments they have" if replaces else ""))
     takes = ""
     if estimate:
