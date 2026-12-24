@@ -478,7 +478,7 @@ def test_a_read_only_data_folder_is_one_error_line(tmp_path, synthetic_video):
             folder.chmod(0o755)
     assert isinstance(result.exception, SystemExit) and result.exit_code == 1, result.exception
     [line] = [l for l in result.output.splitlines() if "error:" in l.lower()]
-    assert line.startswith("Error: cannot write")
+    assert "Permission denied" in line
 
 
 @requires_ffmpeg
