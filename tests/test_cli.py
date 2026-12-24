@@ -928,7 +928,8 @@ def test_a_copy_does_not_change_the_length_of_the_segments_unasked(tmp_path, syn
     copy.parent.mkdir()
     shutil.copy(synthetic_video, copy)
     no = index(copy.parent, *short, "--max-duration", "60", answer="n\n")
-    assert ("1 video(s) need indexing again (settings differ: win 8.0 -> 4.0, stride 4.0 -> 3.0), "
+    assert ("indexed earlier as an identical file elsewhere: "
+            "1 video(s) need indexing again (settings differ: win 8.0 -> 4.0, stride 4.0 -> 3.0), "
             "which replaces the segments they have") in no
     assert re.search(r"Index these 1 video\(s\) again, ~\d+\.\d min\?", no)
     assert "left as is: 1 video(s) outside" in no and segments() == first
@@ -938,7 +939,8 @@ def test_a_copy_does_not_change_the_length_of_the_segments_unasked(tmp_path, syn
     replaced = segments()
     assert {(path, round(t1 - t0)) for path, t0, t1 in replaced} == {(str(copy), 4)}
 
-    assert "(settings differ: win 4.0 -> 8.0, stride 3.0 -> 4.0)" in index(folder, answer="n\n")
+    assert ("indexed earlier: 1 video(s) need indexing again "
+            "(settings differ: win 4.0 -> 8.0, stride 3.0 -> 4.0)") in index(folder, answer="n\n")
     assert segments() == replaced
     assert "'indexed': 1" in index(folder, answer="y\n") and segments() == first
     # The segments it shares have the length asked for.
