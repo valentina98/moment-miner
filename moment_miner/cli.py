@@ -349,14 +349,21 @@ def _add_speech_too(videos) -> bool:
     click.echo(f"indexed without speech: {len(videos)} video(s), {minutes:.1f} min of video")
     return _confirm("Add their speech, at about a minute per minute of video on a laptop's CPU? "
                     "No leaves them as they are and goes on with the others",
-                    "--yes adds the speech without asking, --no-asr leaves it out")
+                    "--yes adds the speech without asking, --no-asr leaves it out",
+                    unanswered_is_no=True)
 
 
-def _confirm(question, unanswered) -> bool:
+def _confirm(question, unanswered, unanswered_is_no=False) -> bool:
+    """`unanswered_is_no`: go on when nobody can answer, as in a run without a
+    terminal. Ctrl-C at the question ends the run either way."""
     try:
         return click.confirm(question)
-    except click.Abort:
+    except click.Abort as e:
         click.echo()  # the question has not ended its line
+        # click raises the same Abort for both; its context tells which it was.
+        if unanswered_is_no and isinstance(e.__context__, EOFError):
+            click.echo(f"no answer counts as no; {unanswered}")
+            return False
         raise click.ClickException(f"no answer, so nothing was indexed; {unanswered}") from None
 
 

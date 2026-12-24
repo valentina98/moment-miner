@@ -4,10 +4,11 @@ import re
 import shutil
 from pathlib import Path
 
+import click
 import pytest
 from click.testing import CliRunner
 
-from moment_miner.cli import main
+from moment_miner.cli import _confirm, main
 
 from .conftest import requires_ffmpeg
 
@@ -520,13 +521,24 @@ def test_speech_is_added_to_indexed_videos_without_a_new_vector(speech):
 def test_index_asks_before_it_adds_speech(speech):
     no = speech.index(answer="n\n")
     assert no.exit_code == 0 and "left without speech: 2 video(s)" in no.output
+    # Nobody can answer a run without a terminal; its new videos are still indexed.
     unanswered = speech.index(answer="")
-    assert unanswered.exit_code == 1
-    assert "nothing was indexed; --yes adds the speech without asking, --no-asr" in unanswered.output
+    assert unanswered.exit_code == 0, unanswered.output
+    assert "no answer counts as no; --yes adds the speech without asking" in unanswered.output
+    assert "left without speech: 2 video(s)" in unanswered.output and "done:" in unanswered.output
     for options in (("--no-asr",), ("--max-duration", "1")):
         assert "without speech" not in speech.index(*options).output
     assert speech.heard == []
     assert "speech: added to 1 video(s)" in speech.index("--yes").output
+
+
+def test_ctrl_c_at_a_question_ends_the_run_also_where_no_answer_counts_as_no(monkeypatch):
+    def interrupted(_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("click.termui.visible_prompt_func", interrupted)
+    with pytest.raises(click.ClickException):
+        _confirm("Go on?", "", unanswered_is_no=True)
 
 
 @requires_ffmpeg
