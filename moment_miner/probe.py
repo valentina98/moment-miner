@@ -34,7 +34,9 @@ def probe(path: str) -> dict:
         "shot_at": (info["format"].get("tags") or {}).get("creation_time"),
         "width": v.get("width"),
         "height": v.get("height"),
+        "container": info["format"].get("format_name", ""),
         "codec": v.get("codec_name"),
+        "b_frames": bool(v.get("has_b_frames")),
         "profile": v.get("profile"),
         "bit_rate": int(v["bit_rate"]) if v.get("bit_rate") else None,
         "timecode": timecode,
@@ -57,6 +59,16 @@ def _duration_tag(stream: dict) -> float | None:
             except ValueError:
                 pass
     return None
+
+
+def has_picture(path: str) -> bool:
+    """Whether a file just written holds a video packet. ffmpeg calls one of
+    sound alone, or of nothing, a success."""
+    return bool(ffbin.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=size",
+         "-of", "csv=p=0", "-read_intervals", "%+#1", path],
+        capture_output=True, text=True,
+    ).stdout.strip())
 
 
 def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> float | None:
@@ -102,7 +114,7 @@ def _keyframe_pts(path: str, start: float, end: float) -> list[float]:
     out = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0",
-         "-read_intervals", f"{start}%{end}", path],
+         "-read_intervals", f"{start:.6f}%{end:.6f}", path],
         capture_output=True, text=True, check=True,
     ).stdout
     pts = []
@@ -117,15 +129,16 @@ def _keyframe_pts(path: str, start: float, end: float) -> list[float]:
     return sorted(pts)
 
 
-def keyframe_before(path: str, t: float, lookback: float = 30.0) -> float:
-    """Latest keyframe timestamp <= t (for lossless stream-copy cuts).
+def keyframe_before(path: str, t: float, offset: float = 0.0, lookback: float = 30.0) -> float:
+    """Latest keyframe timestamp <= t. `offset` is the file's `start_time`.
 
     Widens the search window once for long-GOP files before giving up
     and returning 0.0.
     """
     for lb in (lookback, lookback * 10):
         start = max(0.0, t - lb)
-        candidates = [p for p in _keyframe_pts(path, start, t + 0.5) if p <= t + 1e-3]
+        candidates = [p - offset for p in _keyframe_pts(path, start + offset, t + 0.5 + offset)
+                      if p - offset <= t + 1e-3]
         if candidates:
             return max(candidates)
         if start == 0.0:

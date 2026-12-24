@@ -2,10 +2,13 @@ import csv
 import json
 import re
 import shutil
+from pathlib import Path
 
+import click
+import pytest
 from click.testing import CliRunner
 
-from moment_miner.cli import main
+from moment_miner.cli import _confirm, main
 
 from .conftest import requires_ffmpeg
 
@@ -397,7 +400,7 @@ def test_a_no_leaves_the_segments_as_they_are_beside_a_new_copy_or_another_model
     # Identical files share their segments, so indexing the copy would replace them.
     shutil.copy(synthetic_video, folder / "copy.mp4")
     no = index("n\n", "--window", "4")
-    assert "left as is: 1 video(s)" in no.output and "'indexed': 0" in no.output
+    assert "left as is: 2 video(s)" in no.output and "'indexed': 0" in no.output
     assert SegmentStore(data_dir, "mock").segments() == first
     (folder / "copy.mp4").unlink()
 
@@ -428,6 +431,160 @@ def test_a_video_whose_segments_were_being_replaced_is_indexed_again_without_a_q
     assert SegmentStore(data_dir, "mock").count() == 0
     resumed = index("--window", "4")
     assert resumed.exit_code == 0 and "'indexed': 1" in resumed.output, resumed.output
+
+
+@pytest.fixture
+def speech(tmp_path, synthetic_video, silent_video, monkeypatch):
+    """`mm` over videos indexed and captioned without speech: `quiet.mp4`, in
+    which nobody speaks, `silent.mp4`, which has no sound track, `words.mp4`
+    and its copy `words2.mp4`. `says` holds what is heard in each, or raised,
+    and `heard` what the last run transcribed. A new vector fails the run."""
+    import subprocess
+
+    import moment_miner.asr
+    from moment_miner.embeddings.mock import MockBackend
+    from moment_miner.store import SegmentStore
+
+    data_dir, folder = tmp_path / "mm_data", synthetic_video.parent
+    synthetic_video.rename(folder / "words.mp4")
+    shutil.copy(folder / "words.mp4", folder / "words2.mp4")
+    silent_video.rename(folder / "silent.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(folder / "words.mp4"), "-t", "5",
+                    str(folder / "quiet.mp4")], check=True, capture_output=True)
+
+    class Speech:
+        says = {"quiet.mp4": [], "words2.mp4": [(1.0, 9.0, "watch this")]}
+        heard = []
+
+        def mm(self, *args, answer=None):
+            self.heard = []
+            return CliRunner().invoke(main, ["--data-dir", str(data_dir), *args], input=answer)
+
+        def index(self, *options, answer=None):
+            return self.mm("index", str(folder), "--backend", "mock", "--no-estimate", *options,
+                           answer=answer)
+
+        def segments(self):
+            rows = SegmentStore(data_dir, "mock").table.to_arrow().to_pylist()
+            return sorted(rows, key=lambda s: s["id"])
+
+        def vectors(self):
+            return [(s["id"], s["vector"]) for s in self.segments()]
+
+    run = Speech()
+
+    def transcribe(path, model_size):
+        run.heard.append(Path(path).name)
+        said = run.says[Path(path).name]
+        if isinstance(said, BaseException):
+            raise said
+        return said
+
+    def embed(*_):
+        raise AssertionError("a vector was computed again")
+
+    monkeypatch.setattr(moment_miner.asr, "transcribe", transcribe)
+    assert run.index("--no-asr").exit_code == 0
+    assert run.mm("caption", str(folder), "--model", "mock", "--backend", "mock").exit_code == 0
+    monkeypatch.setattr(MockBackend, "embed_segment", embed)
+    return run
+
+
+@requires_ffmpeg
+def test_speech_is_added_to_indexed_videos_without_a_new_vector(speech):
+    before, vectors = speech.segments(), speech.vectors()
+    assert "indexed without speech: 3 of the done videos" in speech.mm("status").output
+
+    added = speech.index(answer="y\n")
+    assert added.exit_code == 0, added.output
+    # Identical files share their speech, and a file without sound has none.
+    assert "indexed without speech: 2 video(s), 0.2 min of video" in added.output
+    assert sorted(speech.heard) == ["quiet.mp4", "words2.mp4"]
+    assert ("speech: added to 1 video(s) indexed earlier, 1 without a spoken word, 0 failed"
+            in added.output)
+    assert "'indexed': 0, 'errors': 0" in added.output
+
+    assert speech.vectors() == vectors
+    for old, new in zip(before, speech.segments()):
+        assert "mock caption" in old["text"]
+        words = "watch this " if Path(new["path"]).name == "words2.mp4" else ""
+        assert new["text"] == words + old["text"]
+    assert "words2.mp4" in speech.mm("search", "watch", "--backend", "mock", "-k", "1").output
+
+    again = speech.index()
+    assert again.exit_code == 0 and "speech" not in again.output
+    assert speech.heard == []
+    assert "without speech" not in speech.mm("status").output
+
+
+@requires_ffmpeg
+def test_index_asks_before_it_adds_speech(speech):
+    no = speech.index(answer="n\n")
+    assert no.exit_code == 0 and "left without speech: 2 video(s)" in no.output
+    # Nobody can answer a run without a terminal; its new videos are still indexed.
+    unanswered = speech.index(answer="")
+    assert unanswered.exit_code == 0, unanswered.output
+    assert "no answer counts as no; --yes adds the speech without asking" in unanswered.output
+    assert "left without speech: 2 video(s)" in unanswered.output and "done:" in unanswered.output
+    for options in (("--no-asr",), ("--max-duration", "1")):
+        assert "without speech" not in speech.index(*options).output
+    assert speech.heard == []
+    assert "speech: added to 1 video(s)" in speech.index("--yes").output
+
+
+def test_ctrl_c_at_a_question_ends_the_run_also_where_no_answer_counts_as_no(monkeypatch):
+    def interrupted(_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("click.termui.visible_prompt_func", interrupted)
+    with pytest.raises(click.ClickException):
+        _confirm("Go on?", "", unanswered_is_no=True)
+
+
+@requires_ffmpeg
+def test_a_speech_pass_that_is_stopped_or_fails_goes_on_in_the_next_run(speech):
+    vectors, words = speech.vectors(), speech.says["words2.mp4"]
+    speech.says["quiet.mp4"] = [(0.0, 5.0, "psst")]
+    speech.says["words2.mp4"] = KeyboardInterrupt()
+    assert speech.index("--yes").exit_code == 1
+    speech.says["words2.mp4"] = RuntimeError("no memory")
+    failed = speech.index("--yes")
+    assert failed.exit_code == 0 and "ERROR: no memory" in failed.output
+    assert "added to 0 video(s) indexed earlier, 0 without a spoken word, 1 failed" in failed.output
+    speech.says["words2.mp4"] = words
+    assert speech.index("--yes").exit_code == 0
+    assert speech.heard == ["words2.mp4"]
+    said = {Path(s["path"]).name: s["text"].partition("mock caption")[0] for s in speech.segments()}
+    assert said == {"quiet.mp4": "psst ", "silent.mp4": "", "words2.mp4": "watch this "}
+    assert speech.vectors() == vectors
+
+
+@requires_ffmpeg
+def test_speech_leaves_a_caption_in_search_whose_captions_db_is_gone(speech, tmp_path):
+    before = {s["id"]: s["text"] for s in speech.segments() if s["path"].endswith("words2.mp4")}
+    (tmp_path / "mm_data" / "captions.db").unlink()
+    assert "added to 1 video(s)" in speech.index("--yes").output
+    after = {s["id"]: s["text"] for s in speech.segments() if s["id"] in before}
+    assert after == {i: f"watch this {text}" for i, text in before.items()}
+
+
+@requires_ffmpeg
+def test_speech_reaches_the_segments_that_a_copy_in_another_folder_holds(tmp_path, synthetic_video,
+                                                                         monkeypatch):
+    import moment_miner.asr
+    from moment_miner.store import SegmentStore
+
+    copy = tmp_path / "other" / "copy.mp4"
+    copy.parent.mkdir()
+    shutil.copy(synthetic_video, copy)
+    data_dir = _indexed(tmp_path, synthetic_video)
+    index = ("--backend", "mock", "--no-estimate")
+    assert "'indexed': 1" in _mm(data_dir, "index", str(copy.parent), *index, "--no-asr").output
+
+    monkeypatch.setattr(moment_miner.asr, "transcribe", lambda *_, **__: [(0.0, 10.0, "watch this")])
+    assert "added to 1 video(s)" in _mm(data_dir, "index", str(synthetic_video.parent), *index, "--yes").output
+    segments = SegmentStore(data_dir, "mock").segments()
+    assert {(s["path"], s["text"]) for s in segments} == {(str(copy), "watch this")}
 
 
 @requires_ffmpeg
@@ -751,6 +908,50 @@ def test_a_copy_that_leaves_takes_no_segments_from_the_other(tmp_path, synthetic
     index()
     copies[2].write_bytes(b"no video")
     assert index() == segments
+
+
+@requires_ffmpeg
+def test_a_copy_does_not_change_the_length_of_the_segments_unasked(tmp_path, synthetic_video,
+                                                                   monkeypatch):
+    from moment_miner.store import SegmentStore
+
+    def index(folder, *options, answer=""):
+        return CliRunner().invoke(main, ["--data-dir", str(data_dir), "index", str(folder), "--backend",
+                                         "mock", "--no-asr", *options], input=answer).output
+
+    def segments():
+        return sorted((s["path"], s["t0"], s["t1"]) for s in SegmentStore(data_dir, "mock").segments())
+
+    data_dir = _indexed(tmp_path, synthetic_video)
+    first, folder, short = segments(), synthetic_video.parent, ("--window", "4", "--stride", "3")
+    copy = tmp_path / "other" / "copy.mp4"
+    copy.parent.mkdir()
+    shutil.copy(synthetic_video, copy)
+    no = index(copy.parent, *short, "--max-duration", "60", answer="n\n")
+    assert ("indexed earlier as an identical file elsewhere: "
+            "1 video(s) need indexing again (settings differ: win 8.0 -> 4.0, stride 4.0 -> 3.0), "
+            "which replaces the segments they have") in no
+    assert re.search(r"Index these 1 video\(s\) again, ~\d+\.\d min\?", no)
+    assert "left as is: 1 video(s) outside" in no and segments() == first
+
+    yes = index(copy.parent, *short, answer="y\n")
+    assert "'indexed': 1" in yes and "outside" not in yes
+    replaced = segments()
+    assert {(path, round(t1 - t0)) for path, t0, t1 in replaced} == {(str(copy), 4)}
+
+    assert ("indexed earlier: 1 video(s) need indexing again "
+            "(settings differ: win 4.0 -> 8.0, stride 3.0 -> 4.0)") in index(folder, answer="n\n")
+    assert segments() == replaced
+    assert "'indexed': 1" in index(folder, answer="y\n") and segments() == first
+    # The segments it shares have the length asked for.
+    assert "'indexed': 0" in index(copy.parent)
+
+    # Stopped before the other length is complete, neither folder counts as indexed.
+    with monkeypatch.context() as m:
+        m.setattr(SegmentStore, "delete_copies", lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+        index(copy.parent, "--window", "4", "--stride", "2", "--yes")
+    assert {path for path, *_ in segments()} == {str(copy)}
+    assert "'indexed': 1" in index(folder) and segments() == first
 
 
 @requires_ffmpeg

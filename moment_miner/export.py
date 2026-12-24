@@ -17,7 +17,7 @@ from .ffbin import ffmpeg_exe
 from .guard import WriteRefused, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
-from .probe import keyframe_before, probe
+from .probe import has_picture, keyframe_before, probe
 
 
 class NameTaken(click.ClickException):
@@ -49,6 +49,9 @@ ENCODERS = {"h264": "libx264", "h265": "libx265", "prores": "prores_ks"}
 _SOURCE_CODEC = {"h264": "h264", "hevc": "h265", "prores": "prores"}
 # prores_ks profile numbers by the name ffprobe gives a ProRes source's profile.
 _PRORES_PROFILES = {"Proxy": 0, "LT": 1, "Standard": 2, "HQ": 3, "4444": 4, "4444 XQ": 5}
+# A time this close to a frame means that frame: LosslessCut and others write
+# the time of a frame with 3 or 6 digits, and rounding to 3 moves it this far.
+ROUNDED_S = 0.0005
 
 
 @dataclass(frozen=True)
@@ -97,7 +100,7 @@ def export_clip(
             raise RuntimeError(f"cannot re-encode to the source's codec {source['codec']!r}; "
                                f"name one: --codec {' / '.join(ENCODERS)}")
     elif not smart:
-        start = keyframe_before(path, start)
+        start = keyframe_before(path, start, probe(path)["start_time"])
     if Path(out).is_dir():
         out = str(Path(out) / clip_name(path, start, end, prefix))
         if codec == "prores":
@@ -132,6 +135,16 @@ def _new_clip(out: str):
 
 
 def _stream_copy(path: str, start: float, end: float, out: str) -> None:
+    """Copy [start, end] of `path`, where `start` is a keyframe's time."""
+    # A seek to just before the keyframe goes to the one before it, and ffmpeg
+    # seeks 3/23 s early in a file with B-frames. MP4 and MOV are excepted from
+    # that, and MPEG-TS, which has no index, needs it to land ahead of the keyframe.
+    source = probe(path)
+    early = 3 / 23 if source["b_frames"] and source["container"] in ("matroska,webm", "flv") else 0.0
+    seek = start + early + ROUNDED_S
+    # shortcut: a clip shorter than `early` ends a few frames late;
+    # end it another way once so short a copy matters.
+    length = max(ROUNDED_S, end - ROUNDED_S - seek)
     # Camera files may carry data streams (e.g. Canon timed metadata,
     # codec "none") that cannot be muxed back into MP4; fall back to
     # video+audio only if copying everything fails. `-y` only lets the
@@ -139,12 +152,14 @@ def _stream_copy(path: str, start: float, end: float, out: str) -> None:
     errors = []
     for mapping in (["-map", "0", "-ignore_unknown"], ["-map", "0:v", "-map", "0:a?"]):
         result = ffbin.run_while_growing(
-            [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", path,
-             "-t", f"{end - start:.3f}", *mapping, "-c", "copy",
+            [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{seek:.6f}", "-i", path,
+             "-t", f"{length:.6f}", *mapping, "-c", "copy",
              "-avoid_negative_ts", "make_zero", out],
             out, text=True,
         )
         if result.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 1024:
+            if not has_picture(out):
+                raise RuntimeError(f"no picture between {start:.3f} and {end:.3f} s")
             return
         errors.append(result.stderr.strip())
     raise RuntimeError("ffmpeg export failed: " + " | ".join(errors))
@@ -212,8 +227,16 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
     _fill_packet_durations(VideoCutter)
 
     container = MediaContainer(path)
-    spans = [(Fraction(start).limit_denominator(1000), Fraction(end).limit_denominator(1000))
-             for start, end in spans]
+
+    def exact(t: float) -> Fraction:
+        """The time of the frame that `t` means, or `t` between two frames.
+        smartcut compares exactly, and a rounded time is off its frame."""
+        t, times = Fraction(t), container.video_frame_times
+        i = np.searchsorted(times, t + container.start_time)
+        near = min((f - container.start_time for f in times[max(0, i - 1):i + 1]),
+                   key=lambda f: abs(f - t), default=t)
+        # The file's start is itself rounded to a microsecond.
+        return near if abs(near - t) <= ROUNDED_S + 1e-6 else t
 
     def keep_date(output):
         # smartcut copies no tags. A factory is its one hook that gets the
@@ -223,6 +246,7 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
         return _NoPackets()
 
     try:
+        spans = [(exact(start), exact(end)) for start, end in spans]
         for start, end in spans:
             # smartcut writes such a part without a picture and reports nothing.
             first, last = np.searchsorted(container.video_frame_times, [
@@ -251,13 +275,22 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
               source: dict, codec: str) -> None:
     """The clip encoded again with ffmpeg, from the exact start frame.
 
-    Seeking before the input decodes from the keyframe before `start` and
-    drops what precedes it, so both ends are exact. Without --crf the clip
+    Both ends are exact because ffmpeg starts to decode ahead of the keyframe
+    before `start` and drops what precedes `start`. Without --crf the clip
     targets the source's bitrate, the one setting a constant-quality scale
     cannot copy. Audio is copied, not re-encoded.
     """
-    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", path,
-           "-t", f"{end - start:.3f}", "-map", "0:v:0"]
+    # MPEG-TS has no index, so a seek can land on the keyframe after the time it
+    # is given; a second of room makes that the one before `start` at the latest.
+    # -copyts keeps the file's own times, which ffmpeg otherwise shifts in a TS
+    # whose sound is left out. They count from `offset`, but the seek from 0.
+    offset = source["start_time"]
+    seek = max(0.0, keyframe_before(path, start, offset) - 1)
+    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-copyts"]
+    # Without a seek to 0, after which an FLV gives no picture.
+    cmd += ["-ss", f"{seek:.6f}"] if seek else []
+    cmd += ["-i", path, "-ss", f"{max(0.0, start + offset - ROUNDED_S):.6f}",
+            "-t", f"{end - start:.6f}", "-map", "0:v:0"]
     cmd += ["-map", "0:a?", "-c:a", "copy"] if encode.audio else ["-an"]
     cmd += ["-c:v", ENCODERS[codec]]
     if codec == "prores":
@@ -266,16 +299,25 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         cmd += ["-crf", str(encode.crf)]
     elif source.get("bit_rate"):
         cmd += ["-b:v", str(source["bit_rate"])]
+    # -t counts from the first frame kept, which can be later than `start`.
+    filters = [f"trim=end={end + offset - ROUNDED_S:.6f}"]
     if encode.size:
-        cmd += ["-vf", "scale={}:{}".format(*encode.size)]
+        filters.append("scale={}:{}".format(*encode.size))
+    cmd += ["-vf", ",".join(filters)]
     if encode.fps:
         cmd += ["-r", f"{encode.fps:g}"]
+    else:
+        # Every frame at its own time. ffmpeg otherwise moves them to a constant
+        # rate, which repeats or drops one when `start` is between two frames.
+        cmd += ["-fps_mode", "vfr", "-enc_time_base", "1:90000"]
     cmd += ["-map_metadata", "0"]
     if source.get("timecode") and source.get("fps"):
         cmd += ["-timecode", shift_timecode(source["timecode"], source["fps"], start)]
     result = ffbin.run_while_growing(cmd + [out], out, text=True)
     if result.returncode != 0 or not os.path.isfile(out):
         raise RuntimeError(f"ffmpeg re-encode failed: {result.stderr.strip()}")
+    if not has_picture(out):
+        raise RuntimeError(f"no picture between {start:.3f} and {end:.3f} s")
 
 
 def shift_timecode(timecode: str, fps: float, seconds: float) -> str:
