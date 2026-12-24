@@ -117,15 +117,16 @@ def _keyframe_pts(path: str, start: float, end: float) -> list[float]:
     return sorted(pts)
 
 
-def keyframe_before(path: str, t: float, lookback: float = 30.0) -> float:
-    """Latest keyframe timestamp <= t.
+def keyframe_before(path: str, t: float, offset: float = 0.0, lookback: float = 30.0) -> float:
+    """Latest keyframe timestamp <= t. `offset` is the file's `start_time`.
 
     Widens the search window once for long-GOP files before giving up
     and returning 0.0.
     """
     for lb in (lookback, lookback * 10):
         start = max(0.0, t - lb)
-        candidates = [p for p in _keyframe_pts(path, start, t + 0.5) if p <= t + 1e-3]
+        candidates = [p - offset for p in _keyframe_pts(path, start + offset, t + 0.5 + offset)
+                      if p - offset <= t + 1e-3]
         if candidates:
             return max(candidates)
         if start == 0.0:
