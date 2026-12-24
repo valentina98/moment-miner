@@ -444,7 +444,7 @@ def test_failed_captions_of_another_folder_are_not_said_to_have_an_older_one(
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.with_name("first.mp4"),
                  "--batch")
     assert "2 of the failed captions belong to videos outside" in result.output
-    assert result.exit_code == 1 and "captions of videos outside FOLDER failed" in result.output
+    assert result.exit_code == 1 and "captions that an earlier run sent failed" in result.output
 
 
 def test_batches_need_a_claude_model(tmp_path, monkeypatch):
