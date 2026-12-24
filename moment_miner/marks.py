@@ -1,18 +1,18 @@
-"""Marks: a score from 0 to 9 for each second of a video, from which `mm shorten`
-keeps the best part, and `mm caption --only-marked` captions the same part.
+"""Marks: the parts of a video in which nothing is going on, which `mm shorten`
+leaves out and `mm caption --only-marked` does not caption, and its best part.
 
-A score is judged against the rest of the video, not segment by segment, which
+A part is judged against the rest of the video, not segment by segment, which
 is why the model sees the whole video at once, as numbered grids of one still a
-second. It scores and does not choose, because how much it would keep changes
-from answer to answer, and which seconds are better than others changes less.
+second. It is asked what can go and not how good each part is, because its
+answers to that agree with each other and leave the moves alone.
 """
 import math
 import re
 import sqlite3
-from bisect import bisect_right
 from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -21,6 +21,7 @@ from .export import merge_spans
 from .frames import extract_stills
 from .guard import check_database, writable
 from .hostpaths import on_host
+from .manifest import spans_from, spans_text
 
 # One still a second, 81 tiles of 286x160 on a 2576-px page: the setting that
 # caught 71-100% of the hand-cut moves on its tuning videos (check 1c).
@@ -40,15 +41,10 @@ THINKING_ROOM = 8192
 # shorter part second can lie past it and find no still. Every segment is
 # longer than this, so the second before it covers the same segment.
 TAIL_MIN_S = 0.25
-# How much of a video is kept unless the user says otherwise. On four videos
-# with 48 cuts made by hand, the best half touched 90 to 100% of them, the best
-# 30% only 62% in one video.
-SHARE = 0.5
-# No video is shortened below this: the scores are for stretches of up to 10 s
-# and say nothing about where to cut inside one.
-SHORTEST_S = 10.0
-# Room before and after each part, as `mm search --pad` gives a hit. Two parts
-# at most twice this apart grow together.
+# A shorter part stays in, unless it is the whole video: PROMPT asks for this
+# length, and some answers name shorter parts too.
+DULL_S = 10
+# Room before and after each part that is kept, as `mm search --pad` gives a hit.
 # revisit: a test against cuts made by hand
 PAD_S = 1.0
 
@@ -57,19 +53,17 @@ _STILLS = (
     "across all images; still k shows the moment k - 0.5 seconds into the video. "
 )
 PROMPT = _STILLS + (
-    "An editor wants to cut this video down to the sections worth keeping: {keep}"
-    "anything a viewer would want to see. Divide the whole video into stretches in which "
-    "about the same thing happens, none longer than 10 stills, and give each a score: "
-    "0 nothing happens, 3 ordinary, 6 worth keeping, 9 the best moments of this video. Use "
-    "the whole scale, and judge each stretch against the rest of the video; a striking shot "
-    "in which nothing happens can score high too. Answer with the stretches only, from the "
-    "first still to the last without a gap, one per line, as first-last:score, for example 1-8:2"
+    "Raw footage often holds long parts that nobody would miss: the camera runs while people "
+    "wait, stand around or walk to a place, or it films the ground or the dark. An editor wants "
+    "to cut those out and keep {keep}anything a viewer would want to see, a beautiful shot in "
+    "which nothing happens included. List the parts of at least 10 stills in which obviously "
+    "nothing is going on, one per line, as cut first-last, for example cut 12-40. A video of "
+    "fewer stills can be one such part as a whole. Leave a part out when in doubt; many videos "
+    "have none. Then give the best part of the video on a last line, as best first-last. "
+    "Answer with these lines only."
 )
-# Asked when no stretch reaches this score. Such a video may be thrown away, and
-# a real clip can score as low as a blank wall, so this question does not compare
-# the parts with each other, and a doubt keeps the video.
-# revisit: a video of nothing that scores 6
-WORTH_KEEPING = 6
+# Asked when the first answer cuts the whole video. Such a video may be thrown
+# away, so this question asks about each still, and a doubt keeps the video.
 NOTHING_PROMPT = _STILLS + (
     "Its owner wants to know whether the whole video can be thrown away. Judge each "
     "still on its own, not against the rest of the video. List the numbers of the stills "
@@ -79,24 +73,33 @@ NOTHING_PROMPT = _STILLS + (
 )
 
 _SCHEMA = """
-CREATE TABLE IF NOT EXISTS video_scores (
+CREATE TABLE IF NOT EXISTS video_marks (
     video_id TEXT PRIMARY KEY,
     judged REAL NOT NULL,
-    scores TEXT NOT NULL,
+    dull TEXT NOT NULL,
+    best TEXT NOT NULL,
     model TEXT NOT NULL,
     written TEXT NOT NULL
 );
 """
 
+Span = tuple[float, float]
+
+
+class Mark(NamedTuple):
+    """`dull` holds the parts in which nothing is going on, one part from 0 to
+    `judged` for a video with nothing worth keeping. `judged` is the second up
+    to which the model saw the video."""
+    judged: float
+    dull: list[Span]
+    best: Span
+
 
 class MarkStore:
-    """The scores of each video, beside the captions in `<data-dir>/captions.db`:
-    they are paid for like a caption, so they outlive a re-index the same way,
-    keyed by the video's content fingerprint.
-
-    Kept as one digit for each second, so that segments of any length and parts
-    of any share come from one answer, and with `judged`, the second up to which
-    the model saw the video. All 0 for a video with nothing worth keeping."""
+    """The mark of each video, beside the captions in `<data-dir>/captions.db`:
+    it is paid for like a caption, so it outlives a re-index the same way,
+    keyed by the video's content fingerprint. Kept as times, so that it holds
+    for segments of any length."""
 
     def __init__(self, data_dir: str | Path):
         path = Path(data_dir) / CAPTIONS_DB
@@ -116,48 +119,52 @@ class MarkStore:
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write marks to {self.path}: {e}") from e
 
-    def best(self, video_id: str, share: float = SHARE) -> list[int] | None:
-        """`best_seconds` of a video, none for one with nothing worth keeping;
-        None for one never marked."""
-        row = self.conn.execute(
-            "SELECT judged, scores FROM video_scores WHERE video_id = ?", (video_id,)).fetchone()
-        return row and best_seconds([int(s) for s in row[1]], row[0], share)
+    def of(self, video_id: str) -> Mark | None:
+        """The mark of a video, None for one never marked."""
+        row = self.conn.execute("SELECT judged, dull, best FROM video_marks WHERE video_id = ?",
+                                (video_id,)).fetchone()
+        return row and Mark(row[0], spans_from(row[1]), *spans_from(row[2]))
 
     def get(self, segment: dict) -> bool | None:
-        """Whether some of the best half of its video falls in a segment; None
-        when its video was never marked, or was judged only up to a second before
-        the segment's end: another window can reach further into a video that
-        breaks off."""
-        row = self.conn.execute("SELECT judged FROM video_scores WHERE video_id = ?",
-                                (segment["video_id"],)).fetchone()
-        if row is None or segment["t1"] > row[0] + TAIL_MIN_S:
+        """Whether something is going on in a segment: False when one dull part
+        holds all of it. None when its video was never marked, or was judged only
+        up to a second before the segment's end: another window can reach further
+        into a video that breaks off."""
+        mark = self.of(segment["video_id"])
+        if mark is None or segment["t1"] > mark.judged + TAIL_MIN_S:
             return None
-        return any(s < segment["t1"] and s + 1 > segment["t0"]
-                   for s in self.best(segment["video_id"]))
+        return not any(a <= segment["t0"] and min(segment["t1"], mark.judged) <= b
+                       for a, b in mark.dull)
 
-    def put(self, video_id: str, judged: float, scores: list[int], model: str) -> None:
+    def put(self, video_id: str, mark: Mark, model: str) -> None:
         with self.conn:
             self.conn.execute(
-                "INSERT OR REPLACE INTO video_scores VALUES (?, ?, ?, ?, ?)",
-                (video_id, judged, "".join(map(str, scores)), model, date.today().isoformat()))
+                "INSERT OR REPLACE INTO video_marks VALUES (?, ?, ?, ?, ?, ?)",
+                (video_id, mark.judged, spans_text(mark.dull), spans_text([mark.best]), model,
+                 date.today().isoformat()))
 
 
-def with_room(seconds: Iterable[int], duration: float) -> list[tuple[float, float]]:
-    """The parts of a video that hold these seconds, with PAD_S around each."""
-    return merge_spans((max(0.0, s - PAD_S), min(duration, s + 1 + PAD_S)) for s in seconds)
+def worth_keeping(mark: Mark, duration: float) -> list[Span]:
+    """What is left of a video without its dull parts, with PAD_S of room at
+    each cut; nothing when it is all dull."""
+    parts, start = [], 0.0
+    for a, b in mark.dull:
+        if a > 0:
+            parts.append((start, a + PAD_S))
+        if b >= mark.judged:
+            return parts
+        start = b - PAD_S
+    return [*parts, (start, duration)]
 
 
-def best_seconds(scores: list[int], duration: float, share: float) -> list[int]:
-    """The seconds with the highest scores that, with their room, fill at most
-    `share` of a video, or SHORTEST_S when that is more. Among equal scores
-    those with better neighbours go first, which makes longer parts. A second in
-    which nothing happens is not kept to fill up the share."""
-    around = [sum(scores[max(0, i - 2):i + 3]) for i in range(len(scores))]
-    order = sorted((i for i, s in enumerate(scores) if s),
-                   key=lambda i: (scores[i], around[i]), reverse=True)
-    most = max(share * duration, SHORTEST_S)
-    return order[:bisect_right(range(1, len(order) + 1), most, key=lambda n: sum(
-        b - a for a, b in with_room(order[:n], duration)))]
+def best_part(mark: Mark, duration: float) -> Span:
+    return max(0.0, mark.best[0] - PAD_S), min(duration, mark.best[1] + PAD_S)
+
+
+def spans_of(stills: Iterable[int], n: int, dur: float) -> list[Span]:
+    """The seconds that these of the n stills of a video stand for."""
+    return [(float(a), dur if b == n else float(b))
+            for a, b in merge_spans((k - 1, k) for k in stills)]
 
 
 def still_times(dur: float) -> list[float]:
@@ -168,20 +175,23 @@ def still_times(dur: float) -> list[float]:
     return [(k + min(k + STEP_S, dur)) / 2 for k in (i * STEP_S for i in range(n))]
 
 
-def read_scores(reply: str, n: int) -> list[int]:
-    """The score of each of n stills from a reply to PROMPT, stretches such as
-    4-7:3. Anything else, and a reply that leaves out a still, is refused: a gap
-    would be cut from the video although nobody judged it."""
-    scores: list[int | None] = [None] * n
-    for x in re.split(r"[\s,]+", re.sub(r"\s*([:\u2013-])\s*", r"\1", reply.strip())):
-        m = re.fullmatch(r"(\d+)(?:[-\u2013](\d+))?:(\d)", x)
-        if not m:
-            raise ValueError(f"the reply is not a list of scores: {reply[:120]!r}")
-        first, last = int(m[1]), min(n, int(m[2] or m[1]))
-        scores[max(first, 1) - 1:last] = [int(m[3])] * (last - max(first, 1) + 1)
-    if None in scores:
-        raise ValueError(f"the reply has no score for still {scores.index(None) + 1} of {n}")
-    return scores
+def read_parts(reply: str, n: int) -> tuple[set[int], set[int]]:
+    """The stills a reply to PROMPT cuts and those of its best part, of which
+    none is cut unless all are. Any other reply is refused. So is one with a
+    line that lacks its first word, which happens: it can mean either."""
+    dull, best = set(), []
+    for line in filter(str.strip, reply.splitlines()):
+        m = re.fullmatch(r"\s*(cut|best)\s+(\d+)(?:\s*[-\u2013]\s*(\d+))?\s*", line, re.IGNORECASE)
+        stills = set(range(int(m[2]), min(n, int(m[3] or m[2])) + 1)) if m else set()
+        if not stills or 0 in stills:
+            raise ValueError(f"the reply is not a list of parts: {reply[:120]!r}")
+        if m[1].lower() == "cut":
+            dull |= stills
+        else:
+            best.append(stills)
+    if len(best) != 1:
+        raise ValueError(f"the reply does not name one best part: {reply[:120]!r}")
+    return (dull if len(dull) == n else dull - best[0]), best[0]
 
 
 def kept_numbers(reply: str, n: int) -> set[int]:

@@ -11,7 +11,7 @@ from click.testing import CliRunner
 from moment_miner import shorten as module
 from moment_miner.cli import main
 from moment_miner.manifest import Manifest
-from moment_miner.marks import MarkStore
+from moment_miner.marks import Mark, MarkStore
 from moment_miner.shorten import Protected, fault_of, lacks
 
 from .conftest import requires_ffmpeg
@@ -32,8 +32,10 @@ def world(tmp_path, synthetic_video):
             manifest.mark_done(p, 10.0, SETTINGS, **kw)
 
     def mark(*kept, judged=10.0, video=synthetic_video):
-        scores = [9 * any(a <= s < b for a, b in kept) for s in range(10)]
-        MarkStore(data).put(manifest.video(str(video))["id"], judged, scores, "mock")
+        edges = [0, *(t for part in kept for t in part), judged]
+        dull = [(float(a), float(b)) for a, b in zip(edges[::2], edges[1::2]) if b > a]
+        MarkStore(data).put(manifest.video(str(video))["id"],
+                            Mark(judged, dull, kept[0] if kept else (0.0, judged)), "mock")
 
     def mm(*args, code=0):
         result = CliRunner().invoke(main, ["--data-dir", str(data), *map(str, args)])
@@ -49,14 +51,18 @@ def world(tmp_path, synthetic_video):
 
     def joined():
         """The seconds around 2-3 and 7-8 as one shorter video."""
+        cut("--join")
+
+    def cut(*args):
+        """The seconds around 2-3 and 7-8 as a clip each."""
         mark((2, 3), (7, 8))
         shorten()
-        mm("cut", "--join", out / "test_video-short.llc", "-o", out)
+        return mm("cut", *args, out / "test_video-short.llc", "-o", out)
 
     index()
     return types.SimpleNamespace(video=synthetic_video, data=data, out=out, manifest=manifest,
                                  index=index, mark=mark, mm=mm, shorten=shorten, listed=listed,
-                                 joined=joined)
+                                 joined=joined, cut=cut)
 
 
 def _llc(path, video, *segments):
@@ -91,7 +97,7 @@ def test_a_long_take_gets_a_project_of_the_parts_worth_keeping(world):
 
     # The project may hold the user's corrections by now, so it is not written again.
     again = world.shorten()
-    assert "waits for `mm cut --join`" in again and "0 shortened, 1 with a project" in again
+    assert "waits for `mm cut`: " in again and "0 shortened, 1 with a project" in again
     assert list(world.out.glob("*.llc")) == [project]
 
 
@@ -126,7 +132,7 @@ def test_a_whole_shorter_version_lists_its_original_and_is_checked_once(world, m
 @requires_ffmpeg
 @pytest.mark.parametrize("damage, reason", [
     (lambda f: f.unlink(), "is not found"),
-    (lambda f: f.write_bytes(f.read_bytes()[:20_000]), "is not the file that `mm cut --join` wrote"),
+    (lambda f: f.write_bytes(f.read_bytes()[:20_000]), "is not the file that `mm cut` wrote"),
     (lambda f: shutil.copy(f.parent.parent / "archive" / "test_video.mp4", f), "is not the file"),
     (lambda f: f.write_bytes(f.read_bytes()[:-1] + b"x"), "or was damaged since"),
 ])
@@ -183,7 +189,7 @@ def test_a_shorter_version_moved_into_the_footage_is_never_listed(world):
     world.index()
     world.mark(video=best)
     output = world.shorten()
-    assert f"not judged: {best}: is a shorter version itself" in output and "0 listed" in output
+    assert f"not judged: {best}: was cut by `mm cut` itself" in output and "0 listed" in output
 
     # Also when the same project was joined again since.
     world.mark((2, 3), (4, 5))
@@ -191,7 +197,7 @@ def test_a_shorter_version_moved_into_the_footage_is_never_listed(world):
     world.shorten()
     world.mm("cut", "--join", world.out / "test_video-short.llc", "-o", world.out)
     output = world.shorten()
-    assert f"not judged: {best}: is a shorter version itself" in output and "1 listed" in output
+    assert f"not judged: {best}: was cut by `mm cut` itself" in output and "1 listed" in output
 
 
 @requires_ffmpeg
@@ -367,25 +373,62 @@ def test_a_video_not_judged_whole_is_named_and_not_listed(world, state, reason):
 
 
 @requires_ffmpeg
-def test_a_video_worth_keeping_almost_whole_is_left_as_it_is(world):
-    world.mark((0, 8))  # with its room 9 of 10 s, which is not more than 90%
-    assert "1 shortened" in world.shorten()
-    shutil.rmtree(world.out)
-    world.mark((0, 9))
-    assert "0 shortened" in (output := world.shorten()) and "1 kept whole" in output
+def test_a_video_without_a_part_to_leave_out_is_left_as_it_is(world):
+    world.mark((0, 10))
+    for options in ((), ("--best",)):
+        output = world.shorten(*options)
+        assert "0 shortened" in output and "1 kept whole" in output
+    assert not list(world.out.glob("*.llc"))
 
 
 @requires_ffmpeg
-def test_the_wanted_length_costs_no_other_answer(world, monkeypatch):
-    monkeypatch.setattr("moment_miner.marks.SHORTEST_S", 1.0)
-    MarkStore(world.data).put(world.manifest.video(str(world.video))["id"], 10.0,
-                              [0, 0, 9, 0, 0, 0, 0, 5, 0, 0], "mock")
-    assert "00:00:10 -> 00:00:03" in world.shorten("--percent", 30)
-    world.mm("cut", "--join", world.out / "test_video-short.llc", "-o", world.out)
-    assert "1 listed" in world.shorten("--percent", 30)
-    # The best 60% is more than the shorter version holds.
-    assert "a smaller --percent" in (output := world.shorten("--percent", 60))
-    assert "0 listed" in output
+def test_a_clip_of_every_part_is_a_shorter_version_too(world):
+    assert world.cut().count("test_video-00") == 2
+    assert "0 shortened, 0 with a project from an earlier run, 1 listed" in world.shorten()
+    text = world.listed()
+    assert "00:00:10" in text and text.count("00:00:03  ") == 2
+    assert text.count(f"{world.out}/test_video-00") == 2
+
+    first = min(world.out.glob("test_video-00*.mp4"))
+    clip = world.video.with_name("clip.mp4")
+    shutil.copy(first, clip)
+    first.unlink()
+    output = world.shorten()
+    assert f"has {first}, which is not found" in output and "0 listed" in output
+    # The clip may be the only copy left, so it is not judged.
+    world.index()
+    world.mark(video=clip)
+    assert f"not judged: {clip}: was cut by `mm cut` itself" in world.shorten()
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("options", [["--no-smart"], ["--re-encode", "--crf", "40"], None])
+def test_clips_that_are_not_every_part_in_full_quality_list_nothing(world, options):
+    if options is None:  # the name of one part is taken
+        world.out.mkdir()
+        (world.out / "test_video-00.00.01.000-00.00.04.000.mp4").write_bytes(b"mine")
+        world.mark((2, 3), (7, 8))
+        world.shorten()
+        world.mm("cut", world.out / "test_video-short.llc", "-o", world.out, code=1)
+    else:
+        world.cut(*options)
+    output = world.shorten()
+    assert "waits for `mm cut`: " in output and "0 listed" in output
+
+
+@requires_ffmpeg
+def test_only_the_best_part_counts_as_a_shorter_version_when_asked_for(world):
+    world.mark((2, 3), (7, 8))
+    assert "00:00:10 -> 00:00:06" in world.shorten()
+    # The project of all parts does not stand in the way of the other one.
+    assert "00:00:10 -> 00:00:03" in world.shorten("--best")
+    project = world.out / "test_video-best.llc"
+    [segment] = json.loads(project.read_text())["cutSegments"]
+    assert (segment["start"], segment["end"]) == (1.0, 4.0)
+    world.mm("cut", project, "-o", world.out)
+    assert "1 listed" in world.shorten("--best")
+    output = world.shorten()
+    assert "made with --best or before the last `mm mark`" in output and "0 listed" in output
 
 
 @requires_ffmpeg
@@ -470,7 +513,7 @@ def test_what_is_worth_keeping_is_compared_to_a_twentieth_of_a_second():
     ("the original can no longer be read", "its original, which cannot be read"),
     ("the project holds more now", "lacks parts that"),
     ("a project that cannot be read", "cannot be compared with"),
-    ("marked again", "lacks some of the best parts"),
+    ("marked again", "lacks some of what this run keeps"),
 ])
 def test_a_shorter_version_that_lacks_something_worth_keeping_lists_nothing(world, change, reason):
     world.joined()
@@ -574,8 +617,9 @@ def test_projects_in_a_container_are_noted_by_their_host_path(world, monkeypatch
     world.shorten()
     world.mm("cut", "--join", "/host/out/test_video-short.llc", "-o", "/host/out")
     [row] = world.manifest.shorter_versions(world.manifest.video(str(world.video))["id"])
-    assert (row["project"], row["file"]) == ("/host/out/test_video-short.llc",
-                                             "/host/out/test_video-short.mp4")
+    [file] = row["files"]
+    assert (row["project"], file["file"]) == ("/host/out/test_video-short.llc",
+                                              "/host/out/test_video-short.mp4")
     assert "1 listed" in world.shorten("--protect", "archive/")
     assert "/host/films/test_video.mp4" in world.listed()
     assert "for /host/films\n" in world.listed()
@@ -596,6 +640,8 @@ def test_a_join_counts_when_the_output_folder_is_also_the_footage_folder(world, 
     world.manifest.add_shorter(project, row_id, [(1.0, 4.0)])
     monkeypatch.setenv("MM_HOST_PATHS", f"{world.video.parent}=/host/films;{second}=/host/films")
     (second / "j.mp4").write_bytes(b"joined")
-    world.manifest.add_joined(project, str(second / world.video.name), second / "j.mp4", [(1.0, 4.0)])
+    world.manifest.add_shorter_files(project, str(second / world.video.name),
+                                     [(second / "j.mp4", [(1.0, 4.0)])])
     [row] = world.manifest.shorter_versions(row_id)
-    assert row["parts"] == [(1.0, 4.0)] and row["file"] == "/host/films/j.mp4"
+    [file] = row["files"]
+    assert file["parts"] == [(1.0, 4.0)] and file["file"] == "/host/films/j.mp4"

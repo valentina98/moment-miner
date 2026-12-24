@@ -213,10 +213,9 @@ class MockCaptionBackend(CaptionBackend):
         return {a: known.get(a, f"mock {a}") for a in self.axes}
 
     def ask(self, images: list[np.ndarray], text: str, max_tokens: int) -> str:
-        # Every odd-numbered still the question counts is worth keeping, so that
-        # tests can tell which segments a reply marks.
-        n = int(re.search(r"(\d+) stills", text).group(1))
-        return "\n".join(f"{k}:{6 * (k % 2)}" for k in range(1, n + 1))
+        # Nothing to cut, so that every segment of a video is marked important.
+        n = re.search(r"(\d+) stills", text).group(1)
+        return f"best 1-{n}"
 
 
 def still_times(t0: float, t1: float,

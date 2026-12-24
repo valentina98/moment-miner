@@ -656,14 +656,15 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
 @_yes_option
 @click.pass_obj
 def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, footage, keep, yes):
-    """Score every second of the indexed videos under FOLDER, or of one video,
-    for `mm shorten` and `mm caption --only-marked`.
+    """Find the long parts of the indexed videos under FOLDER, or of one video,
+    in which nothing is going on, for `mm shorten` and
+    `mm caption --only-marked`.
 
     One request per video: the model sees the whole video as numbered grids
-    of one still a second (81 to an image) and scores each stretch from 0 to
-    9, judged against the rest of the video. When no stretch is worth
-    keeping, a second request asks whether the whole video can go, and only
-    then is it marked as holding nothing. About 59 image tokens a second
+    of one still a second (81 to an image) and names the parts of 10 seconds or
+    more that nobody would miss, and the best part. When it would leave out the
+    whole video, a second request asks whether the video can go, and only then
+    is it marked as holding nothing. About 59 image tokens a second
     of video and request on Claude 4.7 and later models; older ones see each
     grid shrunk to 1456x815.
     """
@@ -947,8 +948,9 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             if join:
                 out, video, parts = join_project(project, out_dir, manifest.find_video)
                 manifest.add_export(out)
+                manifest.add_own(out)
                 manifest.add_cut(video)
-                manifest.add_joined(project, video, out, parts)
+                manifest.add_shorter_files(project, video, [(out, parts)])
                 click.echo(f"{on_host(out)}  <- {on_host(video)} {len(parts)} part(s), "
                            f"{fmt_ts(sum(b - a for a, b in parts))}")
                 continue
@@ -964,8 +966,13 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             continue
         for out, video, a0, a1 in written:
             manifest.add_export(out)
+            manifest.add_own(out)
             manifest.add_cut(video)
             click.echo(f"{on_host(out)}  <- {on_host(video)} {fmt_ts(a0)} - {fmt_ts(a1)}")
+        # Only the default cut holds the project's exact parts in full quality.
+        if written and smart and not (encode or project_taken or project_failed):
+            manifest.add_shorter_files(project, written[0][1],
+                                       [(out, [(a0, a1)]) for out, _, a0, a1 in written])
         taken += project_taken
         failed += project_failed
     _end_run(taken=taken, failed=failed)
@@ -975,9 +982,8 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
 @click.argument("folder", type=UserPath(exists=True))
 @click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
               help="Folder for the projects and the list [default: DATA_DIR/cuts/shorten_<time>/].")
-@click.option("--percent", type=click.IntRange(1, 100), default=50, show_default=True,
-              help="How much of each video to keep at most, the best parts first. No video gets "
-                   "shorter than 10 s. Another value costs nothing.")
+@click.option("--best", is_flag=True,
+              help="Keep only the best part of each of these videos, as <video>-best.llc.")
 @click.option("--protect", multiple=True, metavar="PATTERN",
               help="Never list a video that matches PATTERN, written as in .gitignore: a folder "
                    "name such as `family/`, a path in FOLDER or a whole path. Repeatable; a "
@@ -986,14 +992,16 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
               help="Labels CSV: a video in it is never listed as useless, nor when its shorter "
                    "version lacks a labelled moment [default: DATA_DIR/labels.csv].")
 @click.pass_context
-def shorten(ctx, folder, output, percent, protect, labels):
-    """Turn the scores of `mm mark` into shorter videos.
+def shorten(ctx, folder, output, best, protect, labels):
+    """Suggest shorter versions of videos with long parts in which nothing
+    is going on, as `mm mark` found them.
 
-    Writes one LosslessCut project per video under FOLDER, or for one video,
-    with only its best parts: check it in LosslessCut, then
-    `mm cut --join` makes one shorter video of it. Videos with nothing worth
-    keeping, and originals whose shorter version is there and whole, go on a
-    list, so that you can free the space. Spends nothing and deletes nothing.
+    Writes one LosslessCut project for each such video under FOLDER, or for one
+    video, with the parts that are left: check it in LosslessCut, then `mm cut`
+    writes a clip of each part, or one video of them all with --join. The other
+    videos are left alone. Videos with nothing worth keeping, and originals
+    whose shorter version is there and whole, go on a list, so that you can free
+    the space. Spends nothing and deletes nothing.
     """
     from .evaluate import load_labels
     from .marks import MarkStore
@@ -1020,12 +1028,12 @@ def shorten(ctx, folder, output, percent, protect, labels):
         guard.check_database(manifest.conn)
         result = run_shorten(manifest, MarkStore(data_dir), folder,
                              output or _cut_dir(data_dir, "shorten"),
-                             labelled=labelled, protect=protect, share=percent / 100,
+                             labelled=labelled, protect=protect, best=best,
                              log=click.echo)
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as e:
         raise click.ClickException(str(e)) from e
     if result["shortened"]:
-        click.echo("next: check the projects in LosslessCut, then `mm cut --join` them")
+        click.echo("next: check the projects in LosslessCut, then `mm cut` them")
     if result["protected"]:
         click.echo(f"protected: {result['protected']}")
     if result["list"]:

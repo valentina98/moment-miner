@@ -210,9 +210,9 @@ Never send the file `.env` to anyone: whoever has the key can spend your credit.
 
 ## Optional: shorter versions of long videos, for a small price
 
-The AI model can also say which parts of each video are the best, for less than a cent for a video of a few minutes. This needs the key from above and sends still pictures too. Your videos stay as they are; the shorter versions are new files. More: [shortening](shorten.md), whose own commands are for Linux and macOS.
+The AI model can also find the long parts of a video in which nothing is going on, for less than a cent for a video of a few minutes. This needs the key from above and sends still pictures too. Your videos stay as they are; the shorter versions are new files. More: [shortening](shorten.md), whose own commands are for Linux and macOS.
 
-**1.** Ask how good each part is, and write one LosslessCut project with the best half of each video. For another length, add for example `--percent 30` to the second line. Use a folder inside `Moments`:
+**1.** Ask for these parts, and write one LosslessCut project for each video that has one, without them. With `--best` at the end of the second line, the project holds only the best part. Use a folder inside `Moments`:
 
 ```powershell
 .\mm.cmd mark --allow-paid --paid-budget-usd 1
@@ -221,9 +221,9 @@ The AI model can also say which parts of each video are the best, for less than 
 
 **2.** Open the projects in LosslessCut, as in step 10, and correct the parts if you like. Then save with *File > Export project (LLC)* over the same file.
 
-**3.** Make the shorter videos. The second line also lists the originals that now have a shorter version, so that you can decide which to delete.
+**3.** Make a clip of each part that is left, or with `--join` after `cut` one video of all parts. The second line also lists the originals that now have a shorter version (add `--best` if you used it before), so that you can decide which to delete.
 
 ```powershell
-Get-ChildItem "C:/Users/Anna/Moments/short" -Filter *-short*.llc | ForEach-Object { .\mm.cmd cut --join $_.FullName -o "C:/Users/Anna/Moments/short" }
+Get-ChildItem "C:/Users/Anna/Moments/short/*" -Include *-short*.llc,*-best*.llc | ForEach-Object { .\mm.cmd cut $_.FullName -o "C:/Users/Anna/Moments/short" }
 .\mm.cmd shorten -o "C:/Users/Anna/Moments/short"
 ```

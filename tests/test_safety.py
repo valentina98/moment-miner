@@ -11,7 +11,7 @@ from click.testing import CliRunner
 from moment_miner import indexer
 from moment_miner.cli import main
 from moment_miner.manifest import Manifest
-from moment_miner.marks import MarkStore
+from moment_miner.marks import Mark, MarkStore
 
 from .conftest import requires_ffmpeg
 
@@ -66,8 +66,8 @@ def test_no_command_changes_anything_but_the_data_and_output_folders(
 
     short = out / "short"
     marks, manifest = MarkStore(data), Manifest(data / "manifest.db")
-    for name, scores in (("test_video", [0, 0, 9] + [0] * 7), ("second", [0] * 10)):
-        marks.put(manifest.video(str(src / f"{name}.mp4"))["id"], 10.0, scores, "mock")
+    for name, dull in (("test_video", [(0.0, 2.0), (3.0, 10.0)]), ("second", [(0.0, 10.0)])):
+        marks.put(manifest.video(str(src / f"{name}.mp4"))["id"], Mark(10.0, dull, (2.0, 3.0)), "mock")
     unchanged(before, "shorten", str(src), "-o", str(short))
     unchanged(before, "cut", "--join", str(short / "test_video-short.llc"), "-o", str(short))
     assert "2 listed" in unchanged(before, "shorten", str(src), "-o", str(short)).output
