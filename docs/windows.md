@@ -1,6 +1,6 @@
 # Moment Miner on Windows
 
-This page takes you from an empty Windows 10 or 11 computer to clips cut out of your own videos. You type a few commands; you do not need to know programming. Moment Miner only reads your videos. It never changes, moves or deletes them, and they do not leave your computer.
+This page takes you from an empty Windows 10 or 11 computer to clips cut out of your own videos. You type a few commands; you do not need to know programming. Moment Miner only reads your videos. It never changes, moves or deletes them, and they do not leave your computer, unless you buy [captions](#optional-captions-for-a-small-price).
 
 ## What it needs
 
@@ -54,7 +54,7 @@ The last line downloads about 0.8 GB and takes about 15 minutes (measured on a b
 
 ## Find a moment
 
-**7. Say where your videos are.** Put your own folder between the quotes. Spaces and letters such as `ö` are fine. Folders inside it are searched too.
+**7. Say where your videos are.** Put your own folder between the quotes. Spaces and letters such as `ö` are fine. The folders inside it count too.
 
 ```powershell
 $env:VIDEOS = "C:\Users\Anna\My Videos"
@@ -62,17 +62,17 @@ $env:VIDEOS = "C:\Users\Anna\My Videos"
 
 Nothing is printed. To copy a folder's path, hold Shift, right-click the folder in Explorer and choose *Copy as path*; it comes with its own quotes. For a first try, make a folder with copies of a few short videos: five minutes of video are ready in 10 to 20 minutes.
 
-**8. Index the videos.** The program looks at every video once and remembers what is in it. `/videos` is its name for the folder from step 7; type it as it is.
+**8. Index the videos.** The program looks at every video in the folder once and remembers what is in it.
 
 ```powershell
-.\mm.cmd index /videos
+.\mm.cmd index
 ```
 
 The first run also downloads the models, the files that let it recognise pictures and speech: about 2 GB, 5 to 10 minutes. You can ignore the warnings about `HF_TOKEN` and `Model config`. Then it prints an estimate and one line for each video, and ends with a line that starts with `done:`.
 
 - **To stop, close the window.** Later, start again as under [The next time](#the-next-time) and repeat this step: it goes on, and starts again only the video it was working on.
 - **For new videos**, put them into the folder and run the command again. Only the new ones are indexed.
-- **If nobody speaks in your videos**, add `--no-asr` at the end. It then does not listen for words, which can take minutes for one short clip with wind or music.
+- **If nobody speaks in your videos**, type `.\mm.cmd index --no-asr`. It then does not listen for words, which can take minutes for one short clip with wind or music.
 
 **9. Search**, in English, for what one would see or hear.
 
@@ -88,7 +88,7 @@ C:/Users/Anna/My Videos/beach.mp4
 project: C:/Users/Anna/Moments/children-on-the-beach_2026-07-01_10-15-00/beach-children-on-the-beach.llc
 ```
 
-It always prints its best guesses, also when nothing fits. A project is a small file that lists the moments of one video. Projects are in a new folder, `Moments`, beside your video folder.
+It always prints its best guesses, also when nothing fits. A project is a small file that lists the moments of one video. Projects are in a new folder, `Moments`, beside your video folder: `C:\Users\Anna\Moments` for `C:\Users\Anna\My Videos`, and `D:\Moments` for `D:\Holiday` or the whole drive `D:\`. If Windows does not let you write there, `mm.cmd` stops and [says so](#cannot-make-the-folder-moments).
 
 **10. Look at the moments in LosslessCut.** Start `LosslessCut.exe`. The first time, click *Working dir unset* at the top and choose the `Moments` folder; otherwise LosslessCut puts its own files and clips beside your videos.
 
@@ -112,7 +112,16 @@ $env:VIDEOS = "C:\Users\Anna\My Videos"
 .\mm.cmd search "birthday cake"
 ```
 
-Use the same folder in `$env:VIDEOS` every time. The index remembers one folder, and indexing another one can remove the first from it. All other commands are in the [README](../README.md#commands); write `.\mm.cmd` where it says `mm`, and `/videos` for the folder.
+**For a second folder**, name it and index it. The first one stays in the index:
+
+```powershell
+$env:VIDEOS = "D:\Holiday 2026"
+.\mm.cmd index
+```
+
+A search looks through all folders you have indexed, whichever one is set. To cut a moment, or to open one from another drive in LosslessCut, set `$env:VIDEOS` to the folder of that video and search again, because each folder has its own `Moments` beside it.
+
+The other commands are in the [README](../README.md#commands). Write `.\mm.cmd` where it says `mm`, and leave out `FOLDER`: it is always the one in `$env:VIDEOS`.
 
 ## When something goes wrong
 
@@ -124,6 +133,14 @@ Docker Desktop is not running. Start it and wait for *Engine running*.
 
 This PowerShell window does not know your folder yet, or the folder does not exist. Do step 7 again.
 
+### `Cannot make the folder …\Moments`
+
+The place beside your video folder cannot be written, for example on a read-only drive. Copy the videos into a folder of your own, such as `C:\Users\Anna\My Videos`, and do step 7 with that one.
+
+### `its video … is not there`
+
+The video belongs to another folder than the one in `$env:VIDEOS`. Set `$env:VIDEOS` to its folder and search again.
+
 ### `The term '.\mm.cmd' is not recognized`
 
 PowerShell is in another folder. Type `cd ~\moment-miner-main`.
@@ -134,7 +151,7 @@ It is switched off in the computer's own settings, the BIOS. [Docker explains ho
 
 ### LosslessCut does not find the video
 
-The project or the video was moved after the search. Search again.
+The project or the video was moved after the search, or they are on two drives. Set `$env:VIDEOS` to the folder of the video and search again.
 
 ## Remove everything
 
@@ -145,7 +162,7 @@ docker volume rm moment-miner-data moment-miner-models
 docker image rm moment-miner
 ```
 
-Then delete the folders `moment-miner-main`, `LosslessCut` and `Moments` in Explorer, and the two downloaded files `moment-miner.zip` and `LosslessCut.7z`. Keep `Moments` if you want the clips.
+Then delete the folders `moment-miner-main`, `LosslessCut` and every `Moments` in Explorer, and the two downloaded files `moment-miner.zip` and `LosslessCut.7z`. Keep `Moments` if you want the clips.
 
 Docker keeps the disk space it once took. If you use Docker for nothing else, uninstall *Docker Desktop* in Windows' *Settings > Apps*: [that deletes all its data](https://docs.docker.com/desktop/uninstall/) and gives the space back. Your videos are not touched.
 
@@ -162,10 +179,10 @@ copy .env.example .env
 notepad .env
 ```
 
-**3.** Buy the captions. `1` is the most this run may spend, in dollars. It says what it will buy and waits; type `y` and press Enter.
+**3.** Buy the captions for the folder in `$env:VIDEOS`, after step 8. `1` is the most this run may spend, in dollars. It says what it will buy and waits; type `y` and press Enter.
 
 ```powershell
-.\mm.cmd caption /videos --allow-paid --paid-budget-usd 1
+.\mm.cmd caption --allow-paid --paid-budget-usd 1
 ```
 
 Never send the file `.env` to anyone: whoever has the key can spend your credit.
