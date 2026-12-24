@@ -4,14 +4,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from moment_miner import frames, indexer
+from moment_miner import ffbin, frames, indexer
 from moment_miner.embeddings.mock import MockBackend
 from moment_miner.frames import extract_frames, extract_windows
 from moment_miner.export import export_clip
 from moment_miner.ffbin import FFmpegTimeout
 from moment_miner.indexer import index_pending, index_settings, windows
 from moment_miner.manifest import Manifest
-from moment_miner.probe import probe
+from moment_miner.probe import last_frame_end, probe
 from moment_miner.search import search
 from moment_miner.store import SegmentStore
 
@@ -280,6 +280,12 @@ def test_a_killed_ffmpeg_does_not_pass_for_the_end_of_the_file(tmp_path, monkeyp
     manifest, _, result = _index(tmp_path, tmp_path / "archive")
     assert (result["indexed"], result["errors"]) == (0, 1)
     assert "memory runs out" in manifest.errors()[0]["error"]
+
+
+def test_a_killed_ffprobe_does_not_pass_for_a_break(monkeypatch):
+    monkeypatch.setattr(ffbin, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, -9, "", ""))
+    with pytest.raises(ffbin.FFmpegKilled):
+        last_frame_end("a.mp4", 0.0, 6.0)
 
 
 @requires_ffmpeg

@@ -23,9 +23,9 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 **Only the folder you name is touched.** A video of that folder that is gone leaves the index. When every video of it is gone, nothing is removed, because an unplugged drive looks the same; `mm prune` removes them after asking.
 
-**A run says what it left out.** A file or subfolder that cannot be opened is named, the others are indexed, and what the index already holds of it stays. A video whose speech cannot be read is indexed by its picture, and the next run tries its speech again without asking. When the drive disappears during a run, `mm index` stops, and the next run goes on from there. After any of this, and when a video could not be read, the run ends with an error and exit code 1, so a script does not go on as if all were done.
+**A run says what it left out.** A file or subfolder that cannot be opened is named, the others are indexed, and what the index already holds of it stays. A video whose speech cannot be read is indexed by its picture, and the next run tries its speech again without asking. When the drive disappears during a run, `mm index` stops, and the next run goes on from there. A drive that comes back while the same video is read can leave a gap in it: the line of that video then says how many segments were unreadable, and `--reindex` on its folder reads it again. After any of this, and when a video could not be read, the run ends with an error and exit code 1, so a script does not go on as if all were done.
 
-Hidden files and folders, whose names start with a dot, are left out without a word, and so are deleted videos in the recycle bin of a drive. One that was indexed before leaves the index, and the run names it.
+Hidden files and folders, whose names start with a dot, are left out without a word, and so are deleted videos in the recycle bin of a drive. One that was indexed before leaves the index, and the run names it. Links to folders are not followed.
 
 **Captions are paid for once.** They are stored apart from the index, by the content of the video. After you rename or move a video, `mm index` finds its captions again and buys nothing.
 
