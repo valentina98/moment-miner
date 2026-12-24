@@ -59,7 +59,8 @@ def test_a_matroska_stream_length_is_read_from_its_tag(tags, seconds):
 def test_a_tiny_start_time_is_not_written_as_an_exponent(monkeypatch):
     asked = []
     monkeypatch.setattr(probe_mod.ffbin, "run",
-                        lambda cmd, **_: asked.extend(cmd) or SimpleNamespace(stdout="{}"))
+                        lambda cmd, **_: asked.extend(cmd)
+                        or SimpleNamespace(args=cmd, returncode=0, stdout="{}"))
     probe_mod.last_frame_end("a.mp4", 0.0, 10.0, 0.000011)
     assert "0.000011%10.000011" in asked
     probe_mod.keyframe_before("a.mp4", 2.0, 0.000011)
