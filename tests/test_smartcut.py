@@ -101,7 +101,7 @@ def test_no_smart_snaps_back_to_a_keyframe(tmp_path, fast_video):
     out = tmp_path / "snapped.mp4"
     _, a0, _ = export_clip(str(fast_video), 2.2, 4.0, str(out), smart=False)
     assert abs(a0 - 2.0) < 0.05
-    assert probe(str(out))["duration"] > 1.8
+    assert len(_frames(out)) == 100   # 2.0 to 4.0 s; without B-frames the end is exact too
 
 
 @requires_ffmpeg
@@ -279,7 +279,7 @@ def test_a_cut_on_keyframes_encodes_nothing_again(tmp_path, exact_video, monkeyp
 
 
 @requires_ffmpeg
-@pytest.mark.parametrize("exact_video", ["ts", "mp4"], indirect=True)
+@pytest.mark.parametrize("exact_video", ["ts", "mp4", "mkv"], indirect=True)
 def test_no_smart_starts_at_the_keyframe_it_names(tmp_path, exact_video):
     times = _frame_times(exact_video)
     out, start, _ = export_clip(str(exact_video), times[70], times[100],
@@ -296,9 +296,9 @@ def test_a_stream_copy_without_a_picture_is_refused(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(export.ffbin, "run_while_growing", only_sound)
-    monkeypatch.setattr(export, "probe", lambda _: {"start_time": 0.0})
+    monkeypatch.setattr(export, "probe", lambda _: {
+        "start_time": 0.0, "b_frames": False, "container": "mpegts"})
     monkeypatch.setattr(export, "keyframe_before", lambda *_: 0.0)
-    monkeypatch.setattr(export, "keyframe_after", lambda *_: None)
     with pytest.raises(RuntimeError, match=r"no picture between 0\.000 and 2\.000 s"):
         export_clip(str(tmp_path / "a.ts"), 1.0, 2.0, str(tmp_path / "clip.ts"), smart=False)
     assert list(tmp_path.iterdir()) == []

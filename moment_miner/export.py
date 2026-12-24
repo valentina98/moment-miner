@@ -17,7 +17,7 @@ from .ffbin import ffmpeg_exe
 from .guard import WriteRefused, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
-from .probe import keyframe_after, keyframe_before, probe
+from .probe import has_picture, keyframe_before, probe
 
 
 class NameTaken(click.ClickException):
@@ -135,22 +135,28 @@ def _new_clip(out: str):
 
 
 def _stream_copy(path: str, start: float, end: float, out: str) -> None:
+    """Copy [start, end] of `path`, where `start` is a keyframe's time."""
+    # A seek to just before the keyframe goes to the one before it, and ffmpeg
+    # seeks 3/23 s early in a file with B-frames. MP4 and MOV are excepted from
+    # that, and MPEG-TS, which has no index, needs it to land ahead of the keyframe.
+    source = probe(path)
+    early = 3 / 23 if source["b_frames"] and source["container"] in ("matroska,webm", "flv") else 0.0
+    seek = start + early + ROUNDED_S
+    length = max(ROUNDED_S, end - ROUNDED_S - seek)
     # Camera files may carry data streams (e.g. Canon timed metadata,
     # codec "none") that cannot be muxed back into MP4; fall back to
     # video+audio only if copying everything fails. `-y` only lets the
-    # second try replace the first one's failed file. The seek is a hair
-    # late, because one just before the keyframe goes to the one before.
+    # second try replace the first one's failed file.
     errors = []
     for mapping in (["-map", "0", "-ignore_unknown"], ["-map", "0:v", "-map", "0:a?"]):
         result = ffbin.run_while_growing(
-            [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{start + ROUNDED_S:.6f}", "-i", path,
-             "-t", f"{end - start:.6f}", *mapping, "-c", "copy",
+            [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{seek:.6f}", "-i", path,
+             "-t", f"{length:.6f}", *mapping, "-c", "copy",
              "-avoid_negative_ts", "make_zero", out],
             out, text=True,
         )
         if result.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 1024:
-            # ffmpeg calls a clip of sound alone a success.
-            if keyframe_after(out, -1.0) is None:
+            if not has_picture(out):
                 raise RuntimeError(f"no picture between {start:.3f} and {end:.3f} s")
             return
         errors.append(result.stderr.strip())
@@ -278,7 +284,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     # whose sound is left out. They count from `offset`, but the seek from 0.
     offset = source["start_time"]
     seek = max(0.0, keyframe_before(path, start, offset) - 1)
-    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-progress", "pipe:1", "-copyts"]
+    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-copyts"]
     # Without a seek to 0, after which an FLV gives no picture.
     cmd += ["-ss", f"{seek:.6f}"] if seek else []
     cmd += ["-i", path, "-ss", f"{max(0.0, start + offset - ROUNDED_S):.6f}",
@@ -308,8 +314,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     result = ffbin.run_while_growing(cmd + [out], out, text=True)
     if result.returncode != 0 or not os.path.isfile(out):
         raise RuntimeError(f"ffmpeg re-encode failed: {result.stderr.strip()}")
-    # ffmpeg calls a clip without a picture a success.
-    if not re.search(r"^frame=\s*[1-9]", result.stdout, re.MULTILINE):
+    if not has_picture(out):
         raise RuntimeError(f"no picture between {start:.3f} and {end:.3f} s")
 
 
