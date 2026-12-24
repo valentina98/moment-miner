@@ -27,7 +27,7 @@ Restart the computer when it is done. If WSL was already there, run `wsl --updat
 
 **3. Install Docker Desktop**, the free program that Moment Miner runs in. Download it from [Docker's page for Windows](https://docs.docker.com/desktop/setup/install/windows-install/), open the downloaded file and keep *Use WSL 2 instead of Hyper-V* selected. Then start *Docker Desktop* from the Start menu and accept its terms. It is ready when its window says *Engine running*. It has to be running whenever you use Moment Miner.
 
-**4. Open a normal PowerShell window**: Windows key, type `powershell`, Enter. Close the administrator one.
+**4. Open a normal PowerShell window**: Windows key, type `powershell`, Enter. Close the administrator one if it is still open.
 
 **5. Install LosslessCut**, the free program that shows the found moments in your video. Skip this step if you have it.
 
@@ -140,15 +140,15 @@ Docker Desktop is not running. Start it and wait for *Engine running*.
 
 ### `Name the folder with your videos first`
 
-This PowerShell window does not know your folder yet, or the folder does not exist. Do step 7 again.
+This PowerShell window does not know your folder yet, or the folder does not exist. Do step 7 again. A network folder, whose path starts with `\\`, does not work: copy the videos to this computer first.
 
 ### `Cannot make the folder …\Moments`
 
 The place beside your video folder cannot be written, for example on a read-only drive. Copy the videos into a folder of your own, such as `C:\Users\Anna\My Videos`, and do step 7 with that one.
 
-### `its video … is not there`
+### `its video … is not there`, or `File … does not exist`
 
-The video belongs to another folder than the one in `$env:VIDEOS`. Set `$env:VIDEOS` to its folder and search again.
+The video or its project belongs to another folder than the one in `$env:VIDEOS`. Set `$env:VIDEOS` to that folder and search again. If you typed the path yourself, compare it with the `project:` line: capital letters count.
 
 ### `'roll' is not recognized as an internal or external command`
 

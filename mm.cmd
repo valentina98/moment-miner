@@ -50,13 +50,13 @@ docker run --rm --init -i --read-only --tmpfs /tmp %KEYS% ^
   moment-miner %* %FOLDER%
 set "RESULT=%errorlevel%"
 if "%~1"=="cut" if not "%RESULT%"=="0" (
-  echo mm.cmd reads videos only from "%SRC%" and writes only to "%OUT%".
-  echo To cut a video of another folder, set $env:VIDEOS to that folder and search again.
+  echo If the project or its video belongs to another folder than "%SRC%",
+  echo set $env:VIDEOS to that folder and search again. Clips can only be written in "%OUT%".
 )
 exit /b %RESULT%
 
 :novideos
-echo Name the folder with your videos first, for example:
+echo Name the folder with your videos first, one on a drive with a letter, for example:
 echo   $env:VIDEOS = "C:\Users\Anna\Videos"
 exit /b 1
 
