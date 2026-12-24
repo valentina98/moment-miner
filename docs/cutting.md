@@ -16,6 +16,8 @@ A clip is named `<video>-<from>-<to>`, as LosslessCut names it, with the rank of
 
 A copied stream can only begin on a keyframe, which can be a second before the cut you asked for. It also cannot stop on an exact frame, because a video stores some frames after later ones that they depend on. The default cut therefore encodes the frames next to the two cuts again, at near-lossless quality, and copies everything between them unchanged. It uses [smartcut](https://github.com/skeskinen/smartcut).
 
+Some cameras write H.264 with keyframes that depend on the frames before them (open GOP). The default cut then encodes everything up to the next full keyframe again, which can be the whole clip.
+
 To check a cut, compare its frames with the source. A clip can be several frames out and still have the right length.
 
 `--no-smart` is the fastest and changes no byte of the picture. Use it when an extra second at the start does not matter.

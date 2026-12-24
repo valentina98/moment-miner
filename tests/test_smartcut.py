@@ -392,3 +392,62 @@ def test_a_failed_join_is_reported_and_leaves_no_file(tmp_path, monkeypatch):
         "--join", "-o", str(tmp_path / "out")])
     assert result.exit_code == 1 and "no space left on device" in result.output
     assert list((tmp_path / "out").iterdir()) == []
+
+
+def _made(tmp_path, name, *options) -> Path:
+    """12 s in 320x240, where no two frames look the same."""
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=12:size=320x240:rate=25",
+         *options, str(tmp_path / name)], check=True, capture_output=True)
+    return tmp_path / name
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name, options", [
+    ("open.mp4", ["-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-bf", "3", "-x264-params", "open-gop=1"]),
+    ("open.mkv", ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "keyint=30:log-level=error"]),
+])
+def test_a_cut_through_open_gops_keeps_every_frame(tmp_path, name, options):
+    """Their first frames need the GOP before, which the cut leaves out."""
+    video = _made(tmp_path, name, *options)
+    times, source = _frame_times(video), _frames(video)
+    out = tmp_path / f"out{video.suffix}"
+    smart_cut(str(video), [(times[20], times[100]), (times[165], times[250])], str(out))
+    assert _closest(_frames(out), source) == [*range(20, 100), *range(165, 250)]
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("first, last, encoded", [(0, 80, [3]), (35, 100, [1, 2, 3])])
+def test_an_open_gop_is_copied_only_behind_the_one_before(
+        tmp_path, monkeypatch, first, last, encoded):
+    """The keyframes are 0, 30, 40 and 70. The one at 40, a change of scene, has
+    no frames that need the GOP before, but behind encoded frames a decoder can
+    still show the ones after it in the wrong order."""
+    from smartcut.cut_video import VideoCutter
+
+    again, recode = [], VideoCutter.recode_segment
+    monkeypatch.setattr(VideoCutter, "recode_segment",
+                        lambda self, s: again.append(s.gop_index) or recode(self, s))
+    video = _made(tmp_path, "open.mp4", "-vf", "negate=enable='gte(n,40)'", "-frames:v", "100",
+                  "-c:v", "libx264", "-preset", "veryfast", "-g", "30", "-bf", "3",
+                  "-x264-params", "open-gop=1")
+    times = _frame_times(video)
+    out, _, _ = export_clip(str(video), times[first], [*times, 9.0][last], str(tmp_path / "clip.mp4"))
+    assert _closest(_frames(out), _frames(video)) == list(range(first, last))
+    assert again == encoded
+
+
+@requires_ffmpeg
+def test_a_prores_cut_between_two_frames_starts_and_ends_at_the_next(tmp_path):
+    video = _made(tmp_path, "pro.mov", "-c:v", "prores_ks")
+    out, _, _ = export_clip(str(video), 6.14, 7.22, str(tmp_path / "clip.mov"))
+    assert _closest(_frames(out), _frames(video)) == list(range(154, 181))
+
+
+@requires_ffmpeg
+def test_a_cut_that_smartcut_cannot_do_names_the_way_out(tmp_path, fast_video, monkeypatch):
+    import smartcut.cut_video
+
+    monkeypatch.setattr(smartcut.cut_video, "smart_cut", lambda *_, **__: ValueError("no encoder"))
+    with pytest.raises(RuntimeError, match="no encoder; try single clips with --re-encode"):
+        export_clip(str(fast_video), 0.0, 1.0, str(tmp_path / "clip.mp4"))
