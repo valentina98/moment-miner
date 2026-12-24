@@ -1370,10 +1370,13 @@ def test_requests_that_keep_failing_end_the_run(tmp_path, synthetic_video):
     names = [f"{n}.mp4" for n in range(5)]
     manifest, store, folder = _five_segments(tmp_path, synthetic_video, *names)
     backend = FailsAt(*range(2, 100))
+    lines = []
     with pytest.raises(RuntimeError, match="10 requests failed in a row.*overloaded"):
         caption_indexed(manifest, store, backend, folder, data_dir=tmp_path / "data",
-                        log=lambda *a: None)
+                        log=lines.append)
     assert backend.asked == 11
+    assert lines[-1] == ("24 segment(s) have no caption yet: the same command without --force "
+                         "buys them")
     assert sum("mock caption" in r["text"] for r in store.segments()) == 1
 
 
@@ -1445,7 +1448,42 @@ def test_a_broken_video_costs_the_next_one_only_its_own_damage(tmp_path, synthet
 
 
 @requires_ffmpeg
-def test_a_caption_that_cannot_be_stored_ends_the_run(tmp_path, synthetic_video, monkeypatch):
+def test_a_captioned_segment_between_two_failures_ends_the_row(tmp_path, synthetic_video,
+                                                               monkeypatch):
+    from moment_miner import indexer
+
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, "a.mp4")
+    read = indexer.extract_stills
+
+    def damaged(path, times, *args):
+        if int(times[0]) // 4 in (0, 2, 3):
+            raise RuntimeError("damaged")
+        return read(path, times, *args)
+
+    monkeypatch.setattr(indexer, "extract_stills", damaged)
+    for fails, captioned in ((2,), 1), ((), 1):
+        counts = indexer.caption_indexed(manifest, store, FailsAt(*fails), folder,
+                                         data_dir=tmp_path / "data", log=lambda *a: None)
+        assert counts["captioned"] == captioned
+    assert (counts["reused"], counts["without_caption"]) == (1, 3)
+
+
+@requires_ffmpeg
+def test_a_segment_without_frames_is_not_a_missing_caption(tmp_path, synthetic_video, monkeypatch):
+    from moment_miner import indexer
+
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, "a.mp4")
+    read = indexer.extract_stills
+    monkeypatch.setattr(indexer, "extract_stills", lambda path, times, *args: (
+        [] if int(times[0]) == 8 else read(path, times, *args)))
+    counts = indexer.caption_indexed(manifest, store, FailsAt(), folder,
+                                     data_dir=tmp_path / "data", log=lambda *a: None)
+    assert (counts["captioned"], counts["without_caption"], counts["videos"]) == (4, 0, 1)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("locked", [False, True])
+def test_a_caption_that_cannot_be_stored_ends_the_run(tmp_path, synthetic_video, monkeypatch, locked):
     import sqlite3
 
     from moment_miner.indexer import caption_indexed
@@ -1455,6 +1493,8 @@ def test_a_caption_that_cannot_be_stored_ends_the_run(tmp_path, synthetic_video,
 
     def full(self, *args):
         if self.rows():
+            if locked:
+                monkeypatch.setattr(CaptionCache, "get", full)
             raise sqlite3.OperationalError("database or disk is full")
         put(self, *args)
 
@@ -1464,6 +1504,16 @@ def test_a_caption_that_cannot_be_stored_ends_the_run(tmp_path, synthetic_video,
         caption_indexed(manifest, store, backend, folder, data_dir=tmp_path / "data",
                         log=lambda *a: None)
     assert backend.asked == 2 and len(CaptionCache(tmp_path / "data").rows()) == 1
+
+
+def test_batches_do_not_report_a_segment_without_frames_as_missing(tmp_path, monkeypatch):
+    from moment_miner import batches
+
+    b = batches.Batches(CaptionCache(tmp_path))
+    b.log, b.rate = lambda *a: None, 1.0
+    monkeypatch.setattr(batches, "extract_stills", lambda *args: [])
+    b._send([{"id": "v:0.0", "path": "/a.mp4", "t0": 0.0, "t1": 8.0}])
+    assert b.no_frames == {"v:0.0"} and not b.failed
 
 
 @requires_ffmpeg

@@ -473,10 +473,11 @@ def caption_indexed(
         if not batch:
             log(on_the_way)
         to_buy = [r for r in to_buy if r["id"] not in sent]
-    # The captions this run is to make, whether each has an older one, and which it made.
+    # The captions this run is to make, whether each has an older one, and which
+    # are done: made, or without a frame to show.
     ids = {r["id"] for r in to_buy} | (set(sent) if batch else set())
     due = {r["id"]: cache.get(r) is not None for r in wanted if r["id"] in ids}
-    made = set()
+    done = set()
     refused = None
     if to_buy or (batch and sent):
         caption_backend.preflight()
@@ -492,7 +493,7 @@ def caption_indexed(
         except RuntimeError as e:
             # Raised at the end: what has been fetched goes into the index first.
             refused = e
-        made |= batches.bought
+        done |= batches.bought | batches.no_frames
         here = {r["id"] for rows in by_path.values() for r in rows}
         if elsewhere := len(batches.bought - here):
             log(f"{elsewhere} of the captions belong to videos outside {on_host(folder)}: "
@@ -531,6 +532,7 @@ def caption_indexed(
                     continue
                 if cached.get(r["id"]) is not None:
                     counts["reused"] += 1
+                    failed = 0
                     continue
                 if batch:
                     continue
@@ -539,6 +541,7 @@ def caption_indexed(
                         path, still_times(t0, t1, stills_per_second), MAX_STILL_SIDE)
                     if len(stills) == 0:
                         log(f"    {r['id']}: no frames decoded, skipped")
+                        done.add(r["id"])
                         continue
                     caption_backend.preflight()
                     failed_requests += 1
@@ -567,9 +570,9 @@ def caption_indexed(
                 cache.forget(replaced)
                 replaced = []
                 cache.put(r["id"], t0, t1, axes, caption_backend.name)
-                made.add(r["id"])
+                done.add(r["id"])
                 counts["captioned"] += 1
-            counts["videos"] += not any(r["id"] in due and r["id"] not in made for r in rows)
+            counts["videos"] += not any(r["id"] in due and r["id"] not in done for r in rows)
         except RuntimeError as e:
             # Every later request would fail too, so the run stops here,
             # once the index has taken in the captions already bought.
@@ -586,13 +589,20 @@ def caption_indexed(
             if feeds_search:
                 store.set_texts(_fill_captions(manifest, cache, rows))
     # Asked of the cache, because another run can have bought one meanwhile.
-    not_made = [due[r["id"]] for r in wanted if r["id"] in due and r["id"] not in made
-                and (due[r["id"]] or cache.get(r) is None)]
+    try:
+        not_made = [due[r["id"]] for r in wanted if r["id"] in due and r["id"] not in done
+                    and (due[r["id"]] or cache.get(r) is None)]
+    except sqlite3.Error as e:
+        # What ended the run can keep the cache from being read as well.
+        raise refused or RuntimeError(f"cannot read {cache.path}: {e}") from e
     counts.update(unfilled=caption_backend.unfilled, without_caption=not_made.count(False),
                   older_kept=not_made.count(True))
     if feeds_search and (counts["captioned"] or counts["reused"]):
         store.rebuild_fts()
     if refused:
+        if counts["without_caption"]:
+            log(f"{counts['without_caption']} segment(s) have no caption yet: the same command "
+                "without --force buys them")
         raise refused
     return counts
 

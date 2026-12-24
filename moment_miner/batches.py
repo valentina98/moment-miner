@@ -48,6 +48,7 @@ class Batches:
         # What `buy` did, for its caller also when it raised.
         self.bought: set[str] = set()
         self.failed: set[str] = set()
+        self.no_frames: set[str] = set()
 
     def on_the_way(self, without: tuple[str, ...] = ()) -> dict[str, float]:
         """The segments whose captions are bought but not here yet: `t1` by id,
@@ -117,6 +118,8 @@ class Batches:
         by_video = groupby(sorted(segments, key=lambda r: (r["path"], r["t0"])),
                            key=lambda r: r["path"])
         for path, rows in by_video:
+            # shortcut: captioned segments between two failures are not known here, so
+            # such failures count as in a row; a run without --batch buys what that leaves out.
             failed_in_a_row = 0
             for r in rows:
                 try:
@@ -134,6 +137,7 @@ class Batches:
                 failed_in_a_row = 0
                 if len(stills) == 0:
                     self.log(f"{on_host(path)}: {r['id']}: no frames decoded, skipped")
+                    self.no_frames.add(r["id"])
                     continue
                 request, usd = self.backend.batch_request(stills, r["t1"] - r["t0"])
                 length = sum(len(part["source"]["data"])
