@@ -685,8 +685,19 @@ def caption_export(data_dir, caption_set, output):
               help="A shot is static when fewer than this fraction of pixels "
                    "change between frames. Applied here, not at index time, "
                    "so retuning it costs nothing.")
+@click.option("--rerank/--no-rerank", "reranks", default=False,
+              help="Let Claude Haiku 5.5 read the speech and captions stored for the "
+                   "first 20 segments and move up those that fit; about $0.0005 a "
+                   "search. When it cannot, the search's own order stands.")
+@click.option("--allow-paid", is_flag=True, default=False,
+              help="Permit --rerank to spend money on ANTHROPIC_API_KEY. "
+                   "Refused without --paid-budget-usd.")
+@click.option("--paid-budget-usd", type=float, default=None,
+              help="Needed by --allow-paid. A search sends one request, "
+                   "which can pass a very small limit.")
 @click.pass_obj
-def search(data_dir, query, k, backend, as_json, output, pad, static, static_max):
+def search(data_dir, query, k, backend, as_json, output, pad, static, static_max,
+           reranks, allow_paid, paid_budget_usd):
     """Rank the moments matching QUERY, print them, and write one LosslessCut
     project per video with the hits as segments. Cuts nothing: `mm cut`
     does, once the projects look right."""
@@ -696,8 +707,27 @@ def search(data_dir, query, k, backend, as_json, output, pad, static, static_max
 
     be = get_backend(backend)
     store = SegmentStore(data_dir, be.name)
+
+    def rerank(query, hits):
+        from .captions import get_caption_backend
+        from .rerank import CLIENT, MODEL
+        from .rerank import rerank as run_rerank
+
+        model = get_caption_backend(MODEL, allow_paid=allow_paid,
+                                    paid_budget_usd=paid_budget_usd, **CLIENT)
+        try:
+            reranked = run_rerank(query, hits, model)
+        except Exception as e:
+            # The search itself is done, so nothing here may lose it.
+            cost = f" (cost up to ${model.spent_usd:.4f})" if model.spent_usd else ""
+            click.echo(f"not reranked: {e}{cost}", err=True)
+            return hits
+        click.echo(f"reranked by {MODEL} for ${model.spent_usd:.4f}", err=True)
+        return reranked
+
     hits = run_search(query, be, store, k=k, static=static, static_max=static_max,
-                      axes=click.get_current_context().meta.get(SEARCHED_AXES, ()))
+                      axes=click.get_current_context().meta.get(SEARCHED_AXES, ()),
+                      rerank=rerank if reranks else None)
     manifest = Manifest(data_dir / "manifest.db")
     for h in hits:
         row = manifest.video(h["path"])

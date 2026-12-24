@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from .embeddings.base import EmbeddingBackend
 from .motion import STATIC_MAX
 from .store import SegmentStore
@@ -41,6 +43,7 @@ def search(
     static: bool | None = None,
     static_max: float = STATIC_MAX,
     axes: tuple[str, ...] = (),
+    rerank: Callable[[str, list[dict]], list[dict]] | None = None,
 ) -> list[dict]:
     where = None
     if static is not None:
@@ -50,4 +53,9 @@ def search(
         # neither side rather than being guessed at.
         where = f"motion {'<' if static else '>='} {float(static_max)}"
     vec = backend.embed_text([query])[0]
-    return merge_overlapping(store.search(vec, query, k=candidates, where=where, axes=axes))[:k]
+    hits = store.search(vec, query, k=candidates, where=where, axes=axes)
+    # Before merging: a merged hit can span a whole video, with too many words
+    # to tell which part of it fits.
+    if rerank and hits:
+        hits = rerank(query, hits)
+    return merge_overlapping(hits)[:k]

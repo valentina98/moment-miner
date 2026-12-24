@@ -398,8 +398,8 @@ def resolve_api_key(env=None, *, allow_paid: bool = False,
     key = (os.environ if env is None else env).get("ANTHROPIC_API_KEY", "").strip()
     if not key:
         raise MissingCaptionCredentials(
-            "no ANTHROPIC_API_KEY: export it, or put it in .env for `make`. Only `mm caption` "
-            "and `mm mark` need it; indexing does not.")
+            "no ANTHROPIC_API_KEY: export it, or put it in .env for `make`. Only the paid "
+            "commands need it; indexing and a plain search do not.")
     if not spending_allowed(allow_paid, paid_budget_usd):
         raise MissingCaptionCredentials(
             "a Claude model spends money on ANTHROPIC_API_KEY, so it needs --allow-paid "
@@ -414,7 +414,8 @@ class ClaudeCaptionBackend(CaptionBackend):
 
     def __init__(self, model: str, max_tokens: int = 200 + THINKING_ROOM, client=None, env=None,
                  allow_paid: bool = False, paid_budget_usd: float | None = None,
-                 prompt: str = DEFAULT_PROMPT):
+                 prompt: str = DEFAULT_PROMPT, timeout: float = REQUEST_TIMEOUT_S,
+                 retries: int = 2):
         self.name = model
         self.model = model
         self.prompt = load_prompt(prompt)
@@ -424,6 +425,8 @@ class ClaudeCaptionBackend(CaptionBackend):
         self._env = env
         self._allow_paid = allow_paid
         self._paid_budget_usd = paid_budget_usd
+        self._timeout = timeout
+        self._retries = retries
 
     @property
     def client(self):
@@ -432,7 +435,8 @@ class ClaudeCaptionBackend(CaptionBackend):
 
             key = resolve_api_key(self._env, allow_paid=self._allow_paid,
                                   paid_budget_usd=self._paid_budget_usd)
-            self._client = anthropic.Anthropic(api_key=key, timeout=REQUEST_TIMEOUT_S)
+            self._client = anthropic.Anthropic(api_key=key, timeout=self._timeout,
+                                               max_retries=self._retries)
         return self._client
 
     def preflight(self) -> None:
@@ -458,16 +462,16 @@ class ClaudeCaptionBackend(CaptionBackend):
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
             raise MissingCaptionCredentials(
                 f"the API refused ANTHROPIC_API_KEY ({e}). Fix the key and run the "
-                "command again; what was bought so far is kept, and --force would buy it "
-                "again.") from e
+                "command again; captions and marks bought so far are kept, and --force "
+                "would buy them again.") from e
         except anthropic.APIStatusError as e:
             # The body holds both the message and, on a monthly cap, the code.
             if e.status_code != 402 and not any(s in str(e.body) for s in OUT_OF_FUNDS):
                 raise
             raise MissingCaptionCredentials(
                 f"the API credits or a spend limit ran out ({e}). Run the command again "
-                "once the account can spend; what was bought so far is kept, and --force would "
-                "buy it again.") from e
+                "once the account can spend; captions and marks bought so far are kept, and "
+                "--force would buy them again.") from e
 
     def _create(self, messages: list, max_tokens: int):
         import anthropic
