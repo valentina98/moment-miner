@@ -155,26 +155,28 @@ def index_pending(
     ETA estimate's) to the error; they are marked failed without a second
     wait on the same hung probe, and the next run retries them.
 
+    When a video fails and no known video under `folder` can be found any more,
+    the drive is gone: the run stops there, and `not_found` counts the videos
+    left, which stay pending.
+
     A video longer than `max_duration` seconds is left pending, so a run
     without the limit indexes it, and so is one whose id is in `kept`: by id,
     because identical files share their segments."""
     counts = {"indexed": 0, "errors": 0, "segments": 0, "too_long": 0,
-              "partly_unreadable": 0}
+              "partly_unreadable": 0, "not_found": 0, "speech_failed": 0}
     settings = index_settings(backend.name, win, stride, frames_per_window)
     failed = failed or {}
     videos = []
     for row in manifest.pending(settings, folder):
-        if row["id"] in kept:
-            continue
-        if row["path"] in failed:
-            manifest.mark_error(row["path"], failed[row["path"]])
-            counts["errors"] += 1
-        else:
+        if row["id"] not in kept:
             videos.append(row)
     for i, row in enumerate(videos, 1):
         vid, path = row["id"], row["path"]
         t_start = time.time()
         try:
+            if path in failed:
+                log(f"[{i}/{len(videos)}] {on_host(path)}")
+                raise RuntimeError(failed[path])
             info = probe(path)
             duration = info["duration"]
             if max_duration is not None and duration > max_duration:
@@ -184,10 +186,17 @@ def index_pending(
                 continue
             log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.0f}s): "
                 f"{manifest.why_pending(row, settings)}")
-            if use_asr and info["has_audio"]:
-                from .asr import transcribe
-
-                manifest.add_transcript(vid, transcribe(path, model_size=asr_model))
+            if duration <= 0:
+                raise RuntimeError("the file does not say how long it is, as after a recording "
+                                   "that broke off; a copy made with ffmpeg does")
+            # Without a sound track there is nothing to add later either.
+            unheard = None
+            if use_asr or not info["has_audio"]:
+                try:
+                    _add_transcript(manifest, row, info, asr_model)
+                except Exception as e:
+                    unheard = f"{type(e).__name__}: {e}"
+                    log(f"    speech left out: {e}")
             rows, full, short = [], [], []
             unreadable = 0
             spans = windows(duration, win, stride)
@@ -220,13 +229,22 @@ def index_pending(
                 })
             if not rows:
                 raise RuntimeError(f"no readable windows ({unreadable} failed)")
+            broken_at = _unreadable_from(path, info, full, short)
+            # A drive that drops out looks like a file that breaks off, and a
+            # video marked done is not read again.
+            now = os.stat(path)
+            if (now.st_size, now.st_mtime) != (row["size"], row["mtime"]):
+                raise RuntimeError("the file changed while it was read")
             if captions is not None:
                 _fill_captions(manifest, captions, rows)
-            broken_at = _unreadable_from(path, info, full, short)
             manifest.forget_settings(path, backend.name)
             store.delete_path(path)
             store.add(rows)
+            store.delete_copies(vid, path)
             manifest.mark_done(path, duration, settings, broken_at)
+            if unheard:
+                manifest.speech_failed(vid, unheard)
+                counts["speech_failed"] += 1
             counts["indexed"] += 1
             counts["segments"] += len(rows)
             note = f" ({unreadable} unreadable skipped)" if unreadable else ""
@@ -237,11 +255,47 @@ def index_pending(
         except WriteRefused:
             raise
         except Exception as e:
-            manifest.mark_error(path, f"{type(e).__name__}: {e}")
-            counts["errors"] += 1
             log(f"    ERROR: {e}")
+            if not any(os.path.exists(p) for p in manifest.paths(folder)):
+                counts["not_found"] = len(videos) - i + 1
+                break
+            manifest.mark_error(path, failed.get(path) or f"{type(e).__name__}: {e}")
+            counts["errors"] += 1
     if counts["segments"]:
         store.rebuild_fts()
+    return counts
+
+
+def _add_transcript(manifest: Manifest, row, info: dict, asr_model: str) -> int:
+    """Store what is said in a video; returns the number of lines."""
+    lines = []
+    if info["has_audio"]:
+        from .asr import transcribe
+
+        lines = transcribe(row["path"], model_size=asr_model)
+    manifest.add_transcript(row["id"], lines)
+    return len(lines)
+
+
+def add_speech(manifest: Manifest, videos: list, asr_model: str = "small", log=print) -> dict:
+    """Transcribe `videos`, all indexed without speech. `refresh_segments` then
+    puts the words into their segments, whose vectors stay as they are.
+
+    One that fails stays marked as indexed, because a failed video is embedded
+    again; without a transcript it comes back in the next run."""
+    counts = {"spoken": 0, "wordless": 0, "errors": 0}
+    for i, row in enumerate(videos, 1):
+        t_start = time.time()
+        log(f"[{i}/{len(videos)}] {on_host(row['path'])} ({row['duration']:.0f}s): adding speech")
+        try:
+            lines = _add_transcript(manifest, row, probe(row["path"]), asr_model)
+        except Exception as e:
+            manifest.speech_failed(row["id"], f"{type(e).__name__}: {e}")
+            counts["errors"] += 1
+            log(f"    ERROR: {e}")
+            continue
+        counts["spoken" if lines else "wordless"] += 1
+        log(f"    {lines} lines of speech in {time.time() - t_start:.1f}s")
     return counts
 
 
@@ -263,21 +317,24 @@ def _fill_captions(manifest: Manifest, cache: CaptionCache, rows: list[dict]) ->
 
 
 def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCache | None,
-                     folder) -> int:
-    """Put the captions and the speech stored since into the segments under
-    `folder` that lack them: every embedding model shares the two, so a run
-    with another one changes them. Returns how many segments changed."""
+                     folder, first_speech=frozenset()) -> int:
+    """Put the captions and the speech stored since into the segments of the
+    videos under `folder` that lack them: every embedding model shares the two,
+    so a run with another one changes them. The videos in `first_speech` had no
+    speech before. Returns how many segments changed."""
     if not store.count():
         return 0
     n = 0
-    for rows in _indexed_videos(manifest, store, folder, lambda *_: None).values():
+    for rows in _indexed_videos(manifest, store, folder, lambda *_: None,
+                                copies=True).values():
         changed = [] if cache is None else _fill_captions(manifest, cache, rows)
         for r in rows:
-            # A text stays when what follows the speech, or all of it when no
-            # speech is stored, may be a caption whose captions.db is gone.
+            # What follows the speech, or all of the text of a video without
+            # speech, may be a caption whose captions.db is gone: it stays.
             speech = manifest.transcript_between(r["video_id"], r["t0"], r["t1"])
             if not r["text"].startswith(speech):
-                r["text"] = speech
+                caption = r["text"] if r["video_id"] in first_speech else ""
+                r["text"] = f"{speech} {caption}".strip()
                 changed.append(r)
         store.set_texts(changed)
         n += len(changed)
@@ -286,17 +343,21 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
     return n
 
 
-def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log) -> dict:
+def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log, copies=False) -> dict:
     """{path: its segment rows} for the indexed videos under `folder`, or for
-    the one video it names; a video waiting for `mm index` is left out."""
+    the one video it names; a video waiting for `mm index` is left out. With
+    `copies`, also for the identical files elsewhere that hold the segments of
+    a video under `folder`."""
     # The index holds a video under its folder's real path and its own name,
     # link or not, so only a folder is resolved whole.
     named = Path(folder)
     one_video = not named.is_dir()
     target = str(named.parent.resolve() / named.name if one_video else named.resolve()).rstrip(os.sep)
+    ids = {manifest.video(p)["id"] for p in manifest.paths(folder)} if copies else ()
     by_path = defaultdict(list)
     for r in store.segments():
-        if r["path"] == target or r["path"].startswith(target + os.sep):
+        if (r["path"] == target or r["path"].startswith(target + os.sep)
+                or r["video_id"] in ids):
             by_path[r["path"]].append(r)
     if one_video and not by_path:
         # The store keeps one copy of a file's content, under the path it was

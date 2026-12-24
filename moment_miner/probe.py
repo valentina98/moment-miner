@@ -1,4 +1,5 @@
 import json
+import subprocess
 
 from . import ffbin
 from .ffbin import ffprobe_exe
@@ -6,11 +7,15 @@ from .timefmt import parse_ts
 
 
 def probe(path: str) -> dict:
-    out = ffbin.run(
-        [ffprobe_exe(), "-v", "error", "-print_format", "json",
-         "-show_format", "-show_streams", path],
-        capture_output=True, text=True, check=True,
-    ).stdout
+    try:
+        out = ffbin.run(
+            [ffprobe_exe(), "-v", "error", "-print_format", "json",
+             "-show_format", "-show_streams", path],
+            capture_output=True, text=True, check=True,
+        ).stdout
+    except subprocess.CalledProcessError as e:
+        why = (e.stderr.strip().splitlines() or ["no reason given"])[-1].removeprefix(f"{path}: ")
+        raise RuntimeError(f"not a video that can be read: {why}") from e
     info = json.loads(out)
     v = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
     if v is None:
@@ -34,7 +39,9 @@ def probe(path: str) -> dict:
         "shot_at": (info["format"].get("tags") or {}).get("creation_time"),
         "width": v.get("width"),
         "height": v.get("height"),
+        "container": info["format"].get("format_name", ""),
         "codec": v.get("codec_name"),
+        "b_frames": bool(v.get("has_b_frames")),
         "profile": v.get("profile"),
         "bit_rate": int(v["bit_rate"]) if v.get("bit_rate") else None,
         "timecode": timecode,
@@ -57,6 +64,16 @@ def _duration_tag(stream: dict) -> float | None:
             except ValueError:
                 pass
     return None
+
+
+def has_picture(path: str) -> bool:
+    """Whether a file just written holds a video packet. ffmpeg calls one of
+    sound alone, or of nothing, a success."""
+    return bool(ffbin.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=size",
+         "-of", "csv=p=0", "-read_intervals", "%+#1", path],
+        capture_output=True, text=True,
+    ).stdout.strip())
 
 
 def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> float | None:
@@ -102,7 +119,7 @@ def _keyframe_pts(path: str, start: float, end: float) -> list[float]:
     out = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0",
-         "-read_intervals", f"{start}%{end}", path],
+         "-read_intervals", f"{start:.6f}%{end:.6f}", path],
         capture_output=True, text=True, check=True,
     ).stdout
     pts = []
@@ -117,20 +134,40 @@ def _keyframe_pts(path: str, start: float, end: float) -> list[float]:
     return sorted(pts)
 
 
-def keyframe_before(path: str, t: float, lookback: float = 30.0) -> float:
-    """Latest keyframe timestamp <= t (for lossless stream-copy cuts).
+def keyframe_before(path: str, t: float, offset: float = 0.0, lookback: float = 30.0) -> float:
+    """Latest keyframe timestamp <= t. `offset` is the file's `start_time`.
 
     Widens the search window once for long-GOP files before giving up
     and returning 0.0.
     """
     for lb in (lookback, lookback * 10):
         start = max(0.0, t - lb)
-        candidates = [p for p in _keyframe_pts(path, start, t + 0.5) if p <= t + 1e-3]
+        candidates = [p - offset for p in _keyframe_pts(path, start + offset, t + 0.5 + offset)
+                      if p - offset <= t + 1e-3]
         if candidates:
             return max(candidates)
         if start == 0.0:
             break
     return 0.0
+
+
+def seek_delay(path: str, t: float) -> float:
+    """How far past the keyframe at `t` a seek in an MP4 or MOV must aim to
+    find it. ffmpeg searches by decode time, and takes every frame to be
+    decoded as long before it is shown as the first one; with uneven frame
+    times a keyframe can be decoded later than that."""
+    out = ffbin.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0",
+         "-read_intervals", f"%+#1,{t:.6f}%{t + 0.5:.6f}", path],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    frames = [(float(shown), float(shown) - float(decoded))
+              for shown, decoded in (line.split(",")[:2] for line in out.split())
+              if "N/A" not in (shown, decoded)]
+    if not frames:
+        return 0.0
+    return max(0.0, frames[0][1] - min(frames, key=lambda f: abs(f[0] - t))[1])
 
 
 def keyframe_after(path: str, t: float, lookahead: float = 30.0) -> float | None:

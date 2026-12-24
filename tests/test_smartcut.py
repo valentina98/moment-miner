@@ -9,7 +9,7 @@ from click import ClickException
 from click.testing import CliRunner
 
 from moment_miner.cli import main
-from moment_miner.export import export_clip, join_project, smart_cut
+from moment_miner.export import Encode, export_clip, join_project, smart_cut
 from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
 from moment_miner.manifest import Manifest
 from moment_miner.probe import keyframe_after, keyframe_before, probe
@@ -101,7 +101,7 @@ def test_no_smart_snaps_back_to_a_keyframe(tmp_path, fast_video):
     out = tmp_path / "snapped.mp4"
     _, a0, _ = export_clip(str(fast_video), 2.2, 4.0, str(out), smart=False)
     assert abs(a0 - 2.0) < 0.05
-    assert probe(str(out))["duration"] > 1.8
+    assert len(_frames(out)) == 100   # 2.0 to 4.0 s; without B-frames the end is exact too
 
 
 @requires_ffmpeg
@@ -167,8 +167,8 @@ def test_an_index_never_picks_up_a_clip_a_crash_left_half_written(tmp_path):
 
 def _frames(path) -> np.ndarray:
     raw = subprocess.run(
-        [ffmpeg_exe(), "-v", "error", "-xerror", "-i", str(path), "-map", "0:v:0", "-vf",
-         "scale=40:30", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+        [ffmpeg_exe(), "-v", "error", "-xerror", "-i", str(path), "-map", "0:v:0",
+         "-fps_mode", "passthrough", "-vf", "scale=40:30", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
         capture_output=True, check=True,
     ).stdout
     return np.frombuffer(raw, np.uint8).reshape(-1, 30 * 40).astype(np.float64)
@@ -225,6 +225,101 @@ def test_join_writes_the_parts_as_one_video_frame_by_frame(tmp_path, dated_video
         starts += [at + s - a for s in range(20) if a <= s < b]
         at += b - a
     assert _beeps(out) == pytest.approx(starts, abs=FRAME + 0.005)
+
+
+@pytest.fixture
+def exact_video(tmp_path, request):
+    """130 frames at a rate no decimal time can hold, a keyframe every 25."""
+    out = tmp_path / f"exact.{request.param}"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30000/1001",
+         "-f", "lavfi", "-i", "sine=sample_rate=48000", "-frames:v", "130", "-shortest",
+         "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-g", "25", "-c:a", "aac", str(out)],
+        check=True, capture_output=True)
+    return out
+
+
+def _frame_times(path) -> list[float]:
+    """When each frame is shown, from the start of the file."""
+    found = json.loads(subprocess.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "packet=pts_time:format=start_time", "-of", "json", str(path)],
+        capture_output=True, check=True).stdout)
+    return sorted(float(p["pts_time"]) - float(found["format"]["start_time"])
+                  for p in found["packets"])
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("exact_video", ["mp4", "ts"], indirect=True)
+@pytest.mark.parametrize("digits", [6, 3])
+def test_a_time_that_names_a_frame_cuts_at_that_frame(tmp_path, exact_video, digits):
+    """LosslessCut writes the times of the frames its user stepped to. Frame 15
+    of the MP4 is at 0.5005 s, the most that 3 digits can be off."""
+    times, source = _frame_times(exact_video), _frames(exact_video)
+    for way in (None, Encode()):
+        out, _, _ = export_clip(
+            str(exact_video), round(times[15], digits), round(times[49], digits),
+            str(tmp_path / f"{bool(way)}{exact_video.suffix}"), encode=way)
+        assert _closest(_frames(out), source) == list(range(15, 49)), way
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("exact_video", ["mp4"], indirect=True)
+def test_a_cut_on_keyframes_encodes_nothing_again(tmp_path, exact_video, monkeypatch):
+    from smartcut.cut_video import VideoCutter
+
+    def no_recode(*_):
+        raise AssertionError("a frame was encoded again")
+
+    monkeypatch.setattr(VideoCutter, "recode_segment", no_recode)
+    times = _frame_times(exact_video)
+    out, _, _ = export_clip(str(exact_video), round(times[25], 6), round(times[75], 6),
+                            str(tmp_path / "clip.mp4"))
+    assert _closest(_frames(out), _frames(exact_video)) == list(range(25, 75))
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("exact_video", ["ts", "mp4", "mkv"], indirect=True)
+def test_no_smart_starts_at_the_keyframe_it_names(tmp_path, exact_video):
+    times = _frame_times(exact_video)
+    out, start, _ = export_clip(str(exact_video), times[70], times[100],
+                                str(tmp_path / f"clip{exact_video.suffix}"), smart=False)
+    assert start == pytest.approx(times[50], abs=1e-5)
+    assert _closest(_frames(out), _frames(exact_video))[:50] == list(range(50, 100))
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("ext", ["mp4", "mov"])
+def test_no_smart_finds_its_keyframe_among_uneven_frame_times(tmp_path, ext):
+    """As from a phone. The first frame is shown for three, so later keyframes
+    are decoded closer to the time they are shown than the first one is."""
+    video = tmp_path / f"uneven.{ext}"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25",
+         "-vf", "setpts='if(N,N+2,0)/25/TB'", "-fps_mode", "passthrough", "-frames:v", "100",
+         "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-g", "25", str(video)],
+        check=True, capture_output=True)
+    times = _frame_times(video)
+    out, start, _ = export_clip(str(video), times[60], times[80],
+                                str(tmp_path / f"clip.{ext}"), smart=False)
+    assert start == pytest.approx(times[50], abs=1e-5)
+    assert _closest(_frames(out), _frames(video))[:30] == list(range(50, 80))
+
+
+def test_a_stream_copy_without_a_picture_is_refused(tmp_path, monkeypatch):
+    from moment_miner import export
+
+    def only_sound(cmd, out, **_):
+        Path(out).write_bytes(b"x" * 2000)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(export.ffbin, "run_while_growing", only_sound)
+    monkeypatch.setattr(export, "probe", lambda _: {
+        "start_time": 0.0, "b_frames": False, "container": "mpegts"})
+    monkeypatch.setattr(export, "keyframe_before", lambda *_: 0.0)
+    with pytest.raises(RuntimeError, match=r"no picture between 0\.000 and 2\.000 s"):
+        export_clip(str(tmp_path / "a.ts"), 1.0, 2.0, str(tmp_path / "clip.ts"), smart=False)
+    assert list(tmp_path.iterdir()) == []
 
 
 @requires_ffmpeg
@@ -297,3 +392,64 @@ def test_a_failed_join_is_reported_and_leaves_no_file(tmp_path, monkeypatch):
         "--join", "-o", str(tmp_path / "out")])
     assert result.exit_code == 1 and "no space left on device" in result.output
     assert list((tmp_path / "out").iterdir()) == []
+
+
+def _made(tmp_path, name, *options) -> Path:
+    """12 s in 320x240, where no two frames look the same."""
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=12:size=320x240:rate=25",
+         *options, str(tmp_path / name)], check=True, capture_output=True)
+    return tmp_path / name
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name, options", [
+    ("open.mp4", ["-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-bf", "3", "-x264-params", "open-gop=1"]),
+    ("open.mkv", ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "keyint=30:log-level=error"]),
+])
+def test_a_cut_through_open_gops_keeps_every_frame(tmp_path, name, options):
+    """Their first frames need the GOP before, which the cut leaves out."""
+    video = _made(tmp_path, name, *options)
+    times, source = _frame_times(video), _frames(video)
+    out = tmp_path / f"out{video.suffix}"
+    smart_cut(str(video), [(times[20], times[100]), (times[165], times[250])], str(out))
+    assert _closest(_frames(out), source) == [*range(20, 100), *range(165, 250)]
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("first, last, encoded", [(0, 80, [3]), (35, 100, [1, 2, 3])])
+def test_an_open_gop_is_copied_only_behind_the_one_before(
+        tmp_path, monkeypatch, first, last, encoded):
+    """The keyframes are 0, 30, 40 and 70. The one at 40, a change of scene, has
+    no frames that need the GOP before, but behind encoded frames a decoder can
+    still show the ones after it in the wrong order."""
+    from smartcut.cut_video import VideoCutter
+
+    again, recode = [], VideoCutter.recode_segment
+    monkeypatch.setattr(VideoCutter, "recode_segment",
+                        lambda self, s: again.append(s.gop_index) or recode(self, s))
+    video = _made(tmp_path, "open.mp4", "-vf", "negate=enable='gte(n,40)'", "-frames:v", "100",
+                  "-c:v", "libx264", "-preset", "veryfast", "-g", "30", "-bf", "3",
+                  "-x264-params", "open-gop=1")
+    times = _frame_times(video)
+    out, _, _ = export_clip(str(video), times[first], [*times, 9.0][last], str(tmp_path / "clip.mp4"))
+    assert _closest(_frames(out), _frames(video)) == list(range(first, last))
+    assert again == encoded
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("ticks", ["12800", "25"])
+def test_a_prores_cut_between_two_frames_starts_and_ends_at_the_next(tmp_path, ticks):
+    """Also where the file's clock ticks once a frame."""
+    video = _made(tmp_path, "pro.mov", "-c:v", "prores_ks", "-video_track_timescale", ticks)
+    out, _, _ = export_clip(str(video), 6.13, 7.21, str(tmp_path / "clip.mov"))
+    assert _closest(_frames(out), _frames(video)) == list(range(154, 181))
+
+
+@requires_ffmpeg
+def test_a_cut_that_smartcut_cannot_do_names_the_way_out(tmp_path):
+    video = _made(tmp_path, "dnx.mov", "-frames:v", "50", "-c:v", "dnxhd",
+                  "-profile:v", "dnxhr_sq", "-pix_fmt", "yuv422p")
+    with pytest.raises(RuntimeError, match="smart cut failed: .*; try single clips with --re-encode"):
+        export_clip(str(video), 0.5, 1.0, str(tmp_path / "clip.mov"))
+    assert list(tmp_path.iterdir()) == [video]

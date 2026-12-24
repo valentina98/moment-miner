@@ -17,7 +17,7 @@ from .ffbin import ffmpeg_exe
 from .guard import WriteRefused, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
-from .probe import keyframe_before, probe
+from .probe import has_picture, keyframe_before, probe, seek_delay
 
 
 class NameTaken(click.ClickException):
@@ -49,6 +49,12 @@ ENCODERS = {"h264": "libx264", "h265": "libx265", "prores": "prores_ks"}
 _SOURCE_CODEC = {"h264": "h264", "hevc": "h265", "prores": "prores"}
 # prores_ks profile numbers by the name ffprobe gives a ProRes source's profile.
 _PRORES_PROFILES = {"Proxy": 0, "LT": 1, "Standard": 2, "HQ": 3, "4444": 4, "4444 XQ": 5}
+# A time this close to a frame means that frame: LosslessCut and others write
+# the time of a frame with 3 or 6 digits, and rounding to 3 moves it this far.
+ROUNDED_S = 0.0005
+
+# The type of an H.264 frame that nothing after it reaches behind.
+IDR = 5
 
 
 @dataclass(frozen=True)
@@ -97,7 +103,7 @@ def export_clip(
             raise RuntimeError(f"cannot re-encode to the source's codec {source['codec']!r}; "
                                f"name one: --codec {' / '.join(ENCODERS)}")
     elif not smart:
-        start = keyframe_before(path, start)
+        start = keyframe_before(path, start, probe(path)["start_time"])
     if Path(out).is_dir():
         out = str(Path(out) / clip_name(path, start, end, prefix))
         if codec == "prores":
@@ -132,6 +138,20 @@ def _new_clip(out: str):
 
 
 def _stream_copy(path: str, start: float, end: float, out: str) -> None:
+    """Copy [start, end] of `path`, where `start` is a keyframe's time."""
+    # A seek to just before the keyframe goes to the one before it, and ffmpeg
+    # seeks 3/23 s early in a file with B-frames. MP4 and MOV are excepted from
+    # that, and MPEG-TS, which has no index, needs it to land ahead of the keyframe.
+    source = probe(path)
+    early = 0.0
+    if source["b_frames"] and source["container"] in ("matroska,webm", "flv"):
+        early = 3 / 23
+    elif source["b_frames"] and "mp4" in source["container"]:
+        early = seek_delay(path, start + source["start_time"])
+    seek = start + early + ROUNDED_S
+    # shortcut: a clip shorter than `early` ends a few frames late;
+    # end it another way once so short a copy matters.
+    length = max(ROUNDED_S, end - ROUNDED_S - seek)
     # Camera files may carry data streams (e.g. Canon timed metadata,
     # codec "none") that cannot be muxed back into MP4; fall back to
     # video+audio only if copying everything fails. `-y` only lets the
@@ -139,24 +159,34 @@ def _stream_copy(path: str, start: float, end: float, out: str) -> None:
     errors = []
     for mapping in (["-map", "0", "-ignore_unknown"], ["-map", "0:v", "-map", "0:a?"]):
         result = ffbin.run_while_growing(
-            [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", path,
-             "-t", f"{end - start:.3f}", *mapping, "-c", "copy",
+            [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{seek:.6f}", "-i", path,
+             "-t", f"{length:.6f}", *mapping, "-c", "copy",
              "-avoid_negative_ts", "make_zero", out],
             out, text=True,
         )
         if result.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 1024:
+            if not has_picture(out):
+                raise RuntimeError(f"no picture between {start:.3f} and {end:.3f} s")
             return
         errors.append(result.stderr.strip())
     raise RuntimeError("ffmpeg export failed: " + " | ".join(errors))
 
 
-def _fill_packet_durations(cutter) -> None:
-    """smartcut 1.7 muxes the frames it re-encodes without a packet duration.
+def _complete_cutter(cutter) -> None:
+    """Two things smartcut 1.7 leaves out.
+
+    It muxes the frames it re-encodes without a packet duration.
     The MP4's last sample then lasts 0, its edit list ends where that sample
     starts, and every decoder drops the last frame of a cut that ends between
     keyframes (upstream skeskinen/smartcut#27, unanswered). Gives each such
-    packet one frame's duration; remuxed source packets keep their own."""
-    if getattr(cutter, "_fills_durations", False):
+    packet one frame's duration; remuxed source packets keep their own.
+
+    A GOP that does not start with an IDR frame can need the GOP before it.
+    smartcut encodes the frames that do again in HEVC, but fails when that is
+    the file's first and has no decode times, as in MKV. In H.264 it copies
+    them all, and a decoder drops frames. Encodes such a GOP again, unless it
+    follows the copy of the GOP before it."""
+    if getattr(cutter, "_completed", False):
         return
     segment, finish = cutter.segment, cutter.finish
 
@@ -166,9 +196,59 @@ def _fill_packet_durations(cutter) -> None:
             p.duration = p.duration or frame
         return packets
 
-    cutter.segment = lambda self, s: filled(self, segment(self, s))
+    def needs_the_gop_before(self, gop):
+        source = self.media_container
+        if self.last_remuxed_segment_gop_index == gop - 1:
+            return False
+        if self.codec_name == "h264" and not source.gop_has_rasl[gop]:
+            # Behind other frames its B-frames are put in the wrong order.
+            return (source.gop_start_nal_types[gop] != IDR and self.segment_start_in_output > 0
+                    and self.in_stream.codec_context.has_b_frames)
+        untimed = source.gop_start_times_dts[gop - 1] == -100_000_000   # smartcut's own mark
+        return source.gop_has_rasl[gop] and (self.codec_name == "h264" or untimed)
+
+    def decodable(self, s):
+        if needs_the_gop_before(self, s.gop_index):
+            s.require_recode = True
+        return segment(self, s)
+
+    cutter.segment = lambda self, s: filled(self, decodable(self, s))
     cutter.finish = lambda self: filled(self, finish(self))
-    cutter._fills_durations = True
+    cutter._completed = True
+
+
+def _mark_open_gops(container, start: float, end: float) -> None:
+    """Tell smartcut which H.264 GOPs between `start` and `end` begin with an
+    IDR frame, and which show frames before their first one. It looks for the
+    second only in HEVC, as `gop_has_rasl`, and for the first only at the start
+    of a packet, where an MP4 can hold something else."""
+    if (container.video_stream.codec_context.name != "h264"
+            or all(nal == IDR for nal in container.gop_start_nal_types)):
+        return
+    import av
+    from av.bitstream import BitStreamFilterContext
+    from smartcut.nal_tools import get_h264_nal_unit_type
+
+    shown = [float(t) for t in container.gop_start_times_pts_s]
+    first = int(np.searchsorted(shown, start, side="right")) - 1
+    seen = set()
+    with av.open(container.path) as source:
+        video = source.streams.video[0]
+        annexb = BitStreamFilterContext("h264_mp4toannexb", video)
+        if first > 0:
+            source.seek(container.gop_start_times_dts[first], stream=video)
+        for packet in source.demux(video):
+            if packet.pts is None or not packet.is_keyframe:
+                continue
+            t = float(packet.pts * packet.time_base)
+            gop = int(np.searchsorted(shown, t, side="right")) - 1
+            if shown[gop] > end:
+                break
+            if gop > 0 and gop not in seen:
+                seen.add(gop)
+                nal = get_h264_nal_unit_type(b"".join(map(bytes, annexb.filter(packet))))
+                container.gop_start_nal_types[gop] = nal
+                container.gop_has_rasl[gop] = nal != IDR and t > shown[gop]
 
 
 class _NoPackets:
@@ -209,11 +289,26 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
         raise RuntimeError(
             "smart cut needs the 'smartcut' extra: pip install -e '.[smartcut]'"
         ) from exc
-    _fill_packet_durations(VideoCutter)
+    _complete_cutter(VideoCutter)
 
     container = MediaContainer(path)
-    spans = [(Fraction(start).limit_denominator(1000), Fraction(end).limit_denominator(1000))
-             for start, end in spans]
+
+    def exact(t: float) -> Fraction:
+        """The time of the frame that `t` means, or `t` between two frames.
+        smartcut compares exactly, and a rounded time is off its frame."""
+        t, times = Fraction(t), container.video_frame_times
+        i = np.searchsorted(times, t + container.start_time)
+        near = min((f - container.start_time for f in times[max(0, i - 1):i + 1]),
+                   key=lambda f: abs(f - t), default=t)
+        # The file's start is itself rounded to a microsecond.
+        if abs(near - t) <= ROUNDED_S + 1e-6:
+            return near
+        # With only keyframes, as in ProRes, the next frame's time gives the
+        # same picture and leaves nothing to encode, which smartcut cannot do
+        # in every such codec.
+        if only_keyframes:
+            return times[i] - container.start_time if i < len(times) else container.duration
+        return t
 
     def keep_date(output):
         # smartcut copies no tags. A factory is its one hook that gets the
@@ -223,41 +318,56 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
         return _NoPackets()
 
     try:
-        for start, end in spans:
+        only_keyframes = len(container.video_keyframe_indices) == len(container.video_frame_times)
+        asked, spans = spans, [(exact(start), exact(end)) for start, end in spans]
+        for (start, end), (a, b) in zip(spans, asked):
             # smartcut writes such a part without a picture and reports nothing.
             first, last = np.searchsorted(container.video_frame_times, [
                 start + container.start_time, end + container.start_time])
             if first == last:
-                raise RuntimeError(f"no picture between {float(start):.3f} and {float(end):.3f} s")
+                raise RuntimeError(f"no picture between {a:.3f} and {b:.3f} s")
+        _mark_open_gops(container, float(spans[0][0] + container.start_time),
+                        float(spans[-1][1] + container.start_time))
         audio = [AudioExportSettings(codec="passthru")] * len(container.audio_tracks)
-        # smart_cut returns the exception instead of raising it.
-        failure = _smart_cut(
-            container,
-            spans,
-            out,
-            audio_export_info=AudioExportInfo(output_tracks=audio),
-            video_settings=VideoSettings(VideoExportMode.SMARTCUT,
-                                         VideoExportQuality.NEAR_LOSSLESS, "copy"),
-            log_level="error",
-            external_generator_factories=[keep_date],
-        )
+        try:
+            failure = _smart_cut(
+                container,
+                spans,
+                out,
+                audio_export_info=AudioExportInfo(output_tracks=audio),
+                video_settings=VideoSettings(VideoExportMode.SMARTCUT,
+                                             VideoExportQuality.NEAR_LOSSLESS, "copy"),
+                log_level="error",
+                external_generator_factories=[keep_date],
+            )
+        except Exception as exc:   # it returns some and raises others
+            failure = exc
     finally:
         container.close()
     if failure is not None:
-        raise RuntimeError(f"smart cut failed: {failure}") from failure
+        raise RuntimeError(f"smart cut failed: {failure}; try single clips with --re-encode") from failure
 
 
 def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
               source: dict, codec: str) -> None:
     """The clip encoded again with ffmpeg, from the exact start frame.
 
-    Seeking before the input decodes from the keyframe before `start` and
-    drops what precedes it, so both ends are exact. Without --crf the clip
+    Both ends are exact because ffmpeg starts to decode ahead of the keyframe
+    before `start` and drops what precedes `start`. Without --crf the clip
     targets the source's bitrate, the one setting a constant-quality scale
     cannot copy. Audio is copied, not re-encoded.
     """
-    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", path,
-           "-t", f"{end - start:.3f}", "-map", "0:v:0"]
+    # MPEG-TS has no index, so a seek can land on the keyframe after the time it
+    # is given; a second of room makes that the one before `start` at the latest.
+    # -copyts keeps the file's own times, which ffmpeg otherwise shifts in a TS
+    # whose sound is left out. They count from `offset`, but the seek from 0.
+    offset = source["start_time"]
+    seek = max(0.0, keyframe_before(path, start, offset) - 1)
+    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-copyts"]
+    # Without a seek to 0, after which an FLV gives no picture.
+    cmd += ["-ss", f"{seek:.6f}"] if seek else []
+    cmd += ["-i", path, "-ss", f"{max(0.0, start + offset - ROUNDED_S):.6f}",
+            "-t", f"{end - start:.6f}", "-map", "0:v:0"]
     cmd += ["-map", "0:a?", "-c:a", "copy"] if encode.audio else ["-an"]
     cmd += ["-c:v", ENCODERS[codec]]
     if codec == "prores":
@@ -266,16 +376,25 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         cmd += ["-crf", str(encode.crf)]
     elif source.get("bit_rate"):
         cmd += ["-b:v", str(source["bit_rate"])]
+    # -t counts from the first frame kept, which can be later than `start`.
+    filters = [f"trim=end={end + offset - ROUNDED_S:.6f}"]
     if encode.size:
-        cmd += ["-vf", "scale={}:{}".format(*encode.size)]
+        filters.append("scale={}:{}".format(*encode.size))
+    cmd += ["-vf", ",".join(filters)]
     if encode.fps:
         cmd += ["-r", f"{encode.fps:g}"]
+    else:
+        # Every frame at its own time. ffmpeg otherwise moves them to a constant
+        # rate, which repeats or drops one when `start` is between two frames.
+        cmd += ["-fps_mode", "vfr", "-enc_time_base", "1:90000"]
     cmd += ["-map_metadata", "0"]
     if source.get("timecode") and source.get("fps"):
         cmd += ["-timecode", shift_timecode(source["timecode"], source["fps"], start)]
     result = ffbin.run_while_growing(cmd + [out], out, text=True)
     if result.returncode != 0 or not os.path.isfile(out):
         raise RuntimeError(f"ffmpeg re-encode failed: {result.stderr.strip()}")
+    if not has_picture(out):
+        raise RuntimeError(f"no picture between {start:.3f} and {end:.3f} s")
 
 
 def shift_timecode(timecode: str, fps: float, seconds: float) -> str:

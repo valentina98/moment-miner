@@ -117,6 +117,12 @@ class SegmentStore:
                     "converted once before it can change")
             table.delete("path = '{}'".format(path.replace("'", "''")))
 
+    def delete_copies(self, video_id: str, path: str):
+        """Drop the rows of this content under any other path. Rows with the id
+        of a new one were replaced by it; those cut at another stride were not."""
+        self.table.delete("video_id = '{}' AND path != '{}'".format(
+            video_id, path.replace("'", "''")))
+
     def segments(self) -> list[dict]:
         """Every row without its vector, for passes that only need the spans."""
         return (

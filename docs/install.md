@@ -1,5 +1,7 @@
 # Installing without `make`
 
+On a Windows computer, follow [Moment Miner on Windows](windows.md) instead.
+
 ## Docker
 
 ```bash
@@ -26,7 +28,7 @@ The GPU is found by itself.
 
 ## A Python environment
 
-It needs `ffmpeg` and `ffprobe` on the machine.
+It needs `ffmpeg` and `ffprobe` on the machine, version 6.1, the one the image has, or newer.
 
 ```bash
 python -m venv venv && . venv/bin/activate
