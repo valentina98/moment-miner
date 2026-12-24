@@ -772,7 +772,7 @@ def test_an_index_run_makes_no_caption_file(tmp_path, synthetic_video):
 
 # cli spec rule 2: one name per option. These are the names it replaced.
 RETIRED = {"--out", "--llc-dir", "--llc", "--top", "--caption"}
-WRITES_RESULTS = {"search", "cut", "caption-compare", "caption-export", "locate", "shorten"}
+WRITES_RESULTS = {"search", "cut", "caption-compare", "caption-export", "locate", "shorten", "best"}
 
 
 def test_every_option_has_one_name_for_one_thing():

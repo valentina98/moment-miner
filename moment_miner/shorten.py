@@ -202,6 +202,10 @@ def _outdated(row: dict, video, parts: Spans, labels: Spans, out_dir: Path) -> s
     return None
 
 
+def _files_there(row: dict) -> bool:
+    return bool(row["files"]) and all(os.path.isfile(in_container(f["file"])) for f in row["files"])
+
+
 def _fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
     """`fault_of` the files of a shorter version, each decoded once: again only
     when it has changed."""
@@ -276,7 +280,10 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
                 whole = row
                 break
             log(f"not listed: {host}: its shorter version from {row['project']} {why}")
-        waiting = next((r for r in earlier if os.path.isfile(in_container(r["project"]))
+        # A list looks at the files of a shorter version closely; without one it
+        # is enough that they are there.
+        waiting = next((r for r in earlier if (os.path.isfile(in_container(r["project"]))
+                                               or not list_originals and _files_there(r))
                         and not lacks(r["found"], parts) and not lacks(parts, r["found"])), None)
         if whole and listable:
             less = lacks(merge_spans(p for f in whole["files"] for p in f["parts"]),
@@ -346,9 +353,11 @@ def best_of(manifest: Manifest, marks: MarkStore, file: str | Path, out_dir: str
     if why := _why_not_judged(video, marks):
         raise RuntimeError(f"{host}: {why}")
     a, b = best_part(marks.of(video["id"]), video["duration"])
-    project = project_file(out_dir, f"{Path(path).stem}-best".replace(" ", "_"), ())
+    project = project_file(out_dir, f"{Path(path).stem}-best".replace(" ", "_"),
+                           [in_container(p) for p in manifest.projects_of_others(video["id"])])
     if project.exists():
         raise FileExistsError(f"not written, the name was taken: {on_host(project)}")
+    manifest.add_best(project, video["id"])
     write_project(project, path, [{"start": a, "end": b, "name": ""}])
     return project
 

@@ -75,10 +75,18 @@ CREATE TABLE IF NOT EXISTS shorter_files (
     checked TEXT,
     PRIMARY KEY (project, file)
 );
+CREATE TABLE IF NOT EXISTS best_projects (
+    project TEXT PRIMARY KEY,
+    video_id TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS exported_videos (
     video_id TEXT PRIMARY KEY
 );
 """
+
+# Whose video each project is that the tool wrote for one video.
+_PROJECTS = ("SELECT project, video_id FROM shorter_versions "
+             "UNION ALL SELECT project, video_id FROM best_projects")
 
 # Every one of these feeds the segment geometry, and segment ids are
 # `{video_id}:{t0}`, so changing any of them shifts every id a video would
@@ -152,6 +160,13 @@ class Manifest:
                 "INSERT OR REPLACE INTO shorter_versions (project, video_id, found)"
                 " VALUES (?, ?, ?)", (name, video_id, spans_text(found)))
 
+    def add_best(self, project: str | Path, video_id: str) -> None:
+        """A project `mm best` wrote for a video. Kept apart from the shorter
+        versions, because what is cut from it never stands for its original."""
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO best_projects VALUES (?, ?)",
+                              (on_host(Path(project).resolve()), video_id))
+
     def add_shorter_files(self, project: str | Path, video: str,
                           files: list[tuple[str, list[tuple[float, float]]]]) -> None:
         """Note the files cut from a project with the parts each one holds, if
@@ -198,11 +213,13 @@ class Manifest:
 
     def find_video(self, project: str | Path, name: str) -> str | None:
         """The indexed video called `name` that a project is about: the one
-        `mm shorten` wrote the project for, else the only one of that name."""
+        `mm shorten` or `mm best` wrote the project for, else the only one of
+        that name."""
         rows = [r for r in self.conn.execute("SELECT id, path FROM videos ORDER BY path")
                 if Path(r["path"]).name == name and Path(r["path"]).is_file()]
-        known = self.conn.execute("SELECT video_id FROM shorter_versions WHERE project = ?",
-                                  (on_host(Path(project).resolve()),)).fetchone()
+        known = self.conn.execute(
+            f"SELECT video_id FROM ({_PROJECTS}) WHERE project = ?",
+            (on_host(Path(project).resolve()),)).fetchone()
         if known:
             rows = [r for r in rows if r["id"] == known["video_id"]]
         return rows[0]["path"] if len({r["id"] for r in rows}) == 1 else None
@@ -220,9 +237,9 @@ class Manifest:
                  "files": files(r["project"])} for r in rows.fetchall()]
 
     def projects_of_others(self, video_id: str) -> list[str]:
-        """The projects `mm shorten` wrote for any other video."""
+        """The projects `mm shorten` and `mm best` wrote for any other video."""
         return [r["project"] for r in self.conn.execute(
-            "SELECT project FROM shorter_versions WHERE video_id != ?", (video_id,))]
+            f"SELECT project FROM ({_PROJECTS}) WHERE video_id != ?", (video_id,))]
 
     def exported(self) -> list[str]:
         return [r["path"] for r in self.conn.execute("SELECT path FROM exports")]

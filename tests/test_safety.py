@@ -70,7 +70,9 @@ def test_no_command_changes_anything_but_the_data_and_output_folders(
         marks.put(manifest.video(str(src / f"{name}.mp4"))["id"], Mark(10.0, dull, (2.0, 3.0)), "mock")
     unchanged(before, "shorten", str(src), "-o", str(short))
     unchanged(before, "cut", "--join", str(short / "test_video-short.llc"), "-o", str(short))
-    assert "2 listed" in unchanged(before, "shorten", str(src), "-o", str(short)).output
+    assert "2 listed" in unchanged(before, "shorten", str(src), "-o", str(short),
+                                   "--list-originals").output
+    unchanged(before, "best", str(src / "test_video.mp4"), "-o", str(short))
 
     unchanged(before, "search", "test pattern", "--backend", "mock", "-k", "2",
               "-o", str(out))

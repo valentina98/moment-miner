@@ -466,6 +466,24 @@ def test_best_keeps_one_part_of_one_video_and_never_lists_its_original(world):
 
 
 @requires_ffmpeg
+def test_best_projects_of_two_videos_of_one_name_are_cut_from_their_own(world):
+    other = world.video.parent / "cardB" / world.video.name
+    other.parent.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(world.video), "-c", "copy",
+                    "-metadata", "title=another", str(other)], check=True)
+    world.index()
+    for video in (world.video, other):
+        world.mark((2, 3), video=video)
+        world.mm("best", video, "-o", world.out)
+    for name, video in (("test_video-best", world.video), ("test_video-best_2", other)):
+        # What LosslessCut exports holds the bare name of the video.
+        project = world.out / f"{name}.llc"
+        project.write_text(json.dumps({"version": 2, "mediaFileName": video.name,
+                                       "cutSegments": [{"start": 1.0, "end": 4.0, "name": ""}]}))
+        assert f"<- {video} " in world.mm("cut", project, "-o", world.out / name)
+
+
+@requires_ffmpeg
 def test_the_list_says_when_the_user_kept_less_and_is_no_permission_to_delete(world):
     world.mark((2, 3), (7, 8))
     world.shorten()
@@ -488,6 +506,14 @@ def test_no_list_is_written_unless_asked_for(world, monkeypatch):
     monkeypatch.setattr(module, "fault_of", lambda *a: pytest.fail("decoded for no list"))
     output = world.mm("shorten", world.video.parent, "-o", world.out)
     assert "0 listed" in output and world.listed() == "" and "not listed" not in output
+
+    # Its project is gone, its video is there: nothing is written again.
+    project = world.out / "test_video-short.llc"
+    project.unlink()
+    output = world.mm("shorten", world.video.parent, "-o", world.out)
+    assert "0 shortened, 1 with a project" in output and not project.exists()
+    monkeypatch.undo()
+    assert "1 listed" in world.shorten()
 
 
 @requires_ffmpeg
