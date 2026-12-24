@@ -47,7 +47,7 @@ class Batches:
         self.conn = cache.conn
         # What `buy` did, for its caller also when it raised.
         self.bought: set[str] = set()
-        self.errors = 0
+        self.failed: set[str] = set()
 
     def on_the_way(self, without: tuple[str, ...] = ()) -> dict[str, float]:
         """The segments whose captions are bought but not here yet: `t1` by id,
@@ -123,12 +123,12 @@ class Batches:
                     stills = extract_stills(
                         path, still_times(r["t0"], r["t1"], self.rate), MAX_STILL_SIDE)
                 except Exception as e:
-                    self.errors += 1
+                    self.failed.add(r["id"])
                     self.log(f"{on_host(path)}: {fmt_ts(r['t0'])}: ERROR: {e}")
                     failed_in_a_row += 1
                     if failed_in_a_row >= GIVE_UP_AFTER:
                         self.log(f"{on_host(path)}: {failed_in_a_row} failed in a row: the rest of "
-                                 "this video is left to the next run")
+                                 "this video is left out")
                         break
                     continue
                 failed_in_a_row = 0
@@ -235,9 +235,9 @@ class Batches:
             else:
                 older = ", and the older one stays" if self.cache.get(r) else ""
                 failed[(why or "a part of it is missing") + older] += 1
+                self.failed.add(r["id"])
         self.forget(batch)
         for why, n in failed.items():
-            self.errors += n
             self.log(f"ERROR: {n} caption(s) not made: {why}")
         self.log(f"{batch}: {stored} captions stored, ${self.backend.spent_usd:.4f} spent so far")
         try:

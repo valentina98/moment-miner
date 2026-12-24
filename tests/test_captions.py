@@ -820,8 +820,12 @@ def test_a_request_the_api_rejects_fails_its_video_and_the_command_goes_on(
     _indexed(tmp_path, synthetic_video)
     with _api(monkeypatch, BAD_IMAGE) as seen:
         result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent)
-    assert result.exit_code == 0 and len(seen) == 2, result.output
-    assert result.output.count("    ERROR: ") == 2 and "'errors': 2" in result.output
+    # Two videos, of three segments together.
+    requests, exit_code = (3, 1) if command == "caption" else (2, 0)
+    assert result.exit_code == exit_code and len(seen) == requests, result.output
+    assert result.output.count("ERROR: ") == requests
+    assert f"'errors': {requests}" in result.output
+    assert ("3 caption(s) were not made" in result.output) == (command == "caption")
 
 
 @requires_ffmpeg
@@ -1339,8 +1343,7 @@ def test_a_failed_request_costs_one_segment_its_caption_and_the_next_run_buys_it
         backend = FailsAt(*numbers)
         counts = caption_indexed(manifest, store, backend, folder, data_dir=tmp_path / "data",
                                  log=lambda *a: None)
-        return backend.asked, *(counts[k] for k in ("videos", "captioned", "errors",
-                                                    "without_caption"))
+        return backend.asked, *(counts[k] for k in ("videos", "captioned", "errors", "not_made"))
 
     assert run(2, 4, 5) == (10, 1, 7, 3, 3)
     assert run() == (3, 2, 3, 0, 0)
@@ -1356,7 +1359,26 @@ def test_three_failures_in_a_row_leave_the_rest_of_a_video_to_the_next_run(tmp_p
                              log=lambda *a: None)
     # Three of the first video, one of the second as the API is still down, five of the third.
     assert backend.asked == 9
-    assert (counts["captioned"], counts["errors"], counts["without_caption"]) == (5, 4, 10)
+    assert (counts["captioned"], counts["errors"], counts["not_made"]) == (5, 4, 10)
+
+
+@requires_ffmpeg
+def test_a_broken_video_costs_the_next_one_only_its_own_damage(tmp_path, synthetic_video, monkeypatch):
+    from moment_miner import indexer
+
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, "a.mp4", "b.mp4")
+    read = indexer.extract_stills
+
+    def damaged(path, times, *args):
+        if path.endswith("a.mp4") or times[0] < 1:
+            raise RuntimeError("damaged")
+        return read(path, times, *args)
+
+    monkeypatch.setattr(indexer, "extract_stills", damaged)
+    counts = indexer.caption_indexed(manifest, store, FailsAt(), folder,
+                                     data_dir=tmp_path / "data", log=lambda *a: None)
+    # Three tries in a.mp4, and the first segment of b.mp4.
+    assert (counts["captioned"], counts["errors"], counts["not_made"]) == (4, 4, 6)
 
 
 @requires_ffmpeg

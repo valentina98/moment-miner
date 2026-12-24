@@ -195,7 +195,7 @@ def test_a_caption_that_fails_twice_is_an_error_and_the_next_run_buys_it(
     api.answer = lambda n: _succeeded(CAPTION) if n in (1, 3) else broken
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert "ERROR: 1 caption(s) not made: Could not process image" in result.output
-    assert result.exit_code == 1 and "1 caption(s) failed, and 1 segment(s) have none" in result.output
+    assert result.exit_code == 1 and "Error: 1 caption(s) were not made" in result.output
     assert "'videos': 0, 'captioned': 1, 'reused': 0, 'errors': 1" in result.output
     again = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert "'videos': 1, 'captioned': 1, 'reused': 1, 'errors': 0" in again.output
@@ -266,7 +266,7 @@ def test_new_captions_on_the_way_are_fetched_before_force_buys_others(
     plain = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
     assert plain.exit_code == 0 and "2 captions of set 'default' are on the way" in plain.output
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
-    assert result.exit_code == 1 and "1 caption(s) failed. The older ones stay." in result.output
+    assert result.exit_code == 1 and "Error: 1 caption(s) were not made" in result.output
     assert "1 caption(s) not made: a part of it is missing, and the older one stays" in result.output
     assert "'captioned': 1, 'reused': 1, 'errors': 1, 'unfilled': 0" in result.output
     assert len(_fts(store, "flip")) == 1 and len(_fts(store, "vault")) == 1
@@ -393,6 +393,20 @@ def test_captions_of_another_folder_are_fetched_and_said_to_wait(
                  "--batch")
     assert result.exit_code == 0, result.output
     assert "2 of the captions belong to videos outside" in result.output
+
+
+@requires_ffmpeg
+def test_failed_captions_of_another_folder_are_not_said_to_have_an_older_one(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _add_first_video(synthetic_video)
+    _indexed(tmp_path, synthetic_video)
+    api.ended, api.answer = False, lambda n: {"type": "canceled"}
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video)
+    api.ended, api.answer = True, lambda n: _succeeded(CAPTION)
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.with_name("first.mp4"),
+                 "--batch")
+    assert "2 of the failed captions belong to videos outside" in result.output
+    assert result.exit_code == 1 and "captions of videos outside FOLDER failed" in result.output
 
 
 def test_batches_need_a_claude_model(tmp_path, monkeypatch):
