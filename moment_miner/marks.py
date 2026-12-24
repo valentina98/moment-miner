@@ -38,13 +38,25 @@ THINKING_ROOM = 8192
 # longer than this, so the second before it covers the same segment.
 TAIL_MIN_S = 0.25
 
-PROMPT = (
+_STILLS = (
     "{intro} from one {dur:.0f}-second {footage}video, one still every second, numbered "
-    "across all images; still k shows the moment k - 0.5 seconds into the video. An "
-    "editor wants to cut this video down to the sections worth keeping: {keep}"
+    "across all images; still k shows the moment k - 0.5 seconds into the video. "
+)
+PROMPT = _STILLS + (
+    "An editor wants to cut this video down to the sections worth keeping: {keep}"
     "anything a viewer would want to see. Sections where nothing happens are not "
     "important, though a striking shot can still be worth keeping. List the numbers "
-    "of the stills worth keeping. Answer with the numbers only, comma-separated."
+    "of the stills worth keeping. Answer with the numbers only, comma-separated, or \"none\"."
+)
+# Asked when PROMPT found nothing. A video without a mark may be thrown away,
+# and two identical requests can disagree, so this one does not compare the
+# parts with each other, and a doubt keeps the video.
+NOTHING_PROMPT = _STILLS + (
+    "Its owner wants to know whether the whole video can be thrown away. Judge each "
+    "still on its own, not against the rest of the video. List the numbers of the stills "
+    "that show {keep}something happening, or a beautiful shot in which nothing happens; "
+    "when in doubt, list the still. Answer with the numbers only, comma-separated, or "
+    "\"none\"."
 )
 
 _SCHEMA = """
@@ -65,7 +77,8 @@ class MarkStore:
 
     Kept as the seconds the model named ("0-3, 8-9"), not as a mark per
     segment, so that segments of any length are marked from one answer, and
-    with `judged`, the second up to which it saw the video."""
+    with `judged`, the second up to which it saw the video. Empty for a video
+    with nothing worth keeping."""
 
     def __init__(self, data_dir: str | Path):
         path = Path(data_dir) / CAPTIONS_DB
@@ -86,13 +99,13 @@ class MarkStore:
             raise RuntimeError(f"cannot write marks to {self.path}: {e}") from e
 
     def kept(self, video_id: str) -> list[tuple[int, int]] | None:
-        """The sections worth keeping as (from, to) in seconds; None for a
-        video never marked."""
+        """The sections worth keeping as (from, to) in seconds, none for a
+        video with nothing worth keeping; None for one never marked."""
         row = self.conn.execute(
             "SELECT kept FROM video_marks WHERE video_id = ?", (video_id,)).fetchone()
         if row is None:
             return None
-        return [tuple(int(t) for t in s.split("-")) for s in row[0].split(", ")]
+        return [tuple(int(t) for t in s.split("-")) for s in row[0].split(", ") if s]
 
     def get(self, segment: dict) -> bool | None:
         """Whether anything worth keeping falls in a segment; None when its
@@ -137,9 +150,12 @@ def still_times(dur: float) -> list[float]:
 
 
 def kept_numbers(reply: str, n: int) -> set[int]:
-    """The still numbers a reply lists, ranges such as 4-7 included. Anything
-    else (prose, a count echoed back, a timestamp) is refused rather than
-    mined for digits, which would mark the wrong seconds."""
+    """The still numbers a reply lists, ranges such as 4-7 included, or no
+    number for the one word "none". Anything else (prose, a refusal, a count
+    echoed back, a timestamp) is refused rather than mined for digits, which
+    would mark the wrong seconds, or taken for "none"."""
+    if reply.strip(" \n\"'.").lower() == "none":
+        return set()
     items = [x for x in re.split(r"[\s,]+", reply.strip()) if x]
     if not items or not all(re.fullmatch(r"\d+(?:[-\u2013]\d+)?", x) for x in items):
         raise ValueError(f"the reply is not a list of still numbers: {reply[:120]!r}")
@@ -179,7 +195,7 @@ def grids(stills: np.ndarray) -> list[np.ndarray]:
 
 
 def ask(backend: CaptionBackend, stills: np.ndarray, dur: float,
-        footage: str = "", keep: str = "") -> str:
+        footage: str = "", keep: str = "", prompt: str = PROMPT) -> str:
     """`footage` names the kind of video ("parkour"), `keep` what to look for
     in it ("moves, tricks"); without them the question fits any video."""
     pages = grids(stills)
@@ -192,6 +208,6 @@ def ask(backend: CaptionBackend, stills: np.ndarray, dur: float,
     # Room for every number and its comma, for a reply that keeps every
     # still, plus THINKING_ROOM; a reply cut off at the limit is refused by
     # the backend.
-    text = PROMPT.format(intro=intro, dur=dur, footage=f"{footage} " if footage else "",
+    text = prompt.format(intro=intro, dur=dur, footage=f"{footage} " if footage else "",
                          keep=f"{keep}, " if keep else "")
     return backend.ask(pages, text, max_tokens=256 + 4 * n + THINKING_ROOM)
