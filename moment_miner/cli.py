@@ -982,8 +982,9 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
 @click.argument("folder", type=UserPath(exists=True))
 @click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
               help="Folder for the projects and the list [default: DATA_DIR/cuts/shorten_<time>/].")
-@click.option("--best", is_flag=True,
-              help="Keep only the best part of each of these videos, as <video>-best.llc.")
+@click.option("--list-originals", is_flag=True,
+              help="Also list the videos that could go, for you to look through: those with "
+                   "nothing worth keeping, and originals with a whole shorter version.")
 @click.option("--protect", multiple=True, metavar="PATTERN",
               help="Never list a video that matches PATTERN, written as in .gitignore: a folder "
                    "name such as `family/`, a path in FOLDER or a whole path. Repeatable; a "
@@ -992,16 +993,14 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
               help="Labels CSV: a video in it is never listed as useless, nor when its shorter "
                    "version lacks a labelled moment [default: DATA_DIR/labels.csv].")
 @click.pass_context
-def shorten(ctx, folder, output, best, protect, labels):
+def shorten(ctx, folder, output, list_originals, protect, labels):
     """Suggest shorter versions of videos with long parts in which nothing
     is going on, as `mm mark` found them.
 
     Writes one LosslessCut project for each such video under FOLDER, or for one
     video, with the parts that are left: check it in LosslessCut, then `mm cut`
     writes a clip of each part, or one video of them all with --join. The other
-    videos are left alone. Videos with nothing worth keeping, and originals
-    whose shorter version is there and whole, go on a list, so that you can free
-    the space. Spends nothing and deletes nothing.
+    videos are left alone. Spends nothing and deletes nothing.
     """
     from .evaluate import load_labels
     from .marks import MarkStore
@@ -1028,13 +1027,13 @@ def shorten(ctx, folder, output, best, protect, labels):
         guard.check_database(manifest.conn)
         result = run_shorten(manifest, MarkStore(data_dir), folder,
                              output or _cut_dir(data_dir, "shorten"),
-                             labelled=labelled, protect=protect, best=best,
-                             log=click.echo)
+                             labelled=labelled, protect=protect,
+                             list_originals=list_originals, log=click.echo)
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as e:
         raise click.ClickException(str(e)) from e
     if result["shortened"]:
         click.echo("next: check the projects in LosslessCut, then `mm cut` them")
-    if result["protected"]:
+    if result["protected"] and list_originals:
         click.echo(f"protected: {result['protected']}")
     if result["list"]:
         click.echo("videos to look through, no permission to delete them: "
@@ -1043,6 +1042,33 @@ def shorten(ctx, folder, output, best, protect, labels):
                f"an earlier run, {result['listed']} listed, {result['whole']} kept whole, "
                f"{result['not_judged']} not judged")
     _end_run(taken=result["taken"])
+
+
+@main.command()
+@click.argument("video", type=UserPath(exists=True, dir_okay=False))
+@click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
+              help="Folder for the project [default: DATA_DIR/cuts/best_<time>/].")
+@click.pass_obj
+def best(data_dir, video, output):
+    """Keep only the best part of one VIDEO, as `mm mark` found it.
+
+    Writes one LosslessCut project, <video>-best.llc: check it in LosslessCut,
+    then `mm cut` writes the clip. For a video with a single good part; `mm
+    shorten` keeps several. Spends nothing, deletes nothing, and never puts
+    VIDEO on the list of videos that could go.
+    """
+    from .marks import MarkStore
+    from .shorten import best_of
+
+    if output:
+        guard.output(output)
+    try:
+        manifest = Manifest(data_dir / "manifest.db")
+        project = best_of(manifest, MarkStore(data_dir), video, output or _cut_dir(data_dir, "best"))
+    except (ValueError, OSError, RuntimeError, sqlite3.Error) as e:
+        raise click.ClickException(str(e)) from e
+    click.echo(f"project: {on_host(project)}")
+    click.echo("next: check it in LosslessCut, then `mm cut` it")
 
 
 @main.command()

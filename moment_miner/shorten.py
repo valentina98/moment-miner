@@ -1,6 +1,6 @@
 """What to keep of the indexed videos, from what `mm mark` found: a LosslessCut
-project without the parts in which nothing is going on, and a list of the
-videos that could go. It asks no model and deletes nothing. Whatever it
+project without the parts in which nothing is going on, or with only the best
+part, and on request a list of the videos that could go. It asks no model and deletes nothing. Whatever it
 cannot be sure about keeps a video off the list."""
 import functools
 import math
@@ -180,9 +180,8 @@ def _outdated(row: dict, video, parts: Spans, labels: Spans, out_dir: Path) -> s
     """Why a shorter version does not hold all that is worth keeping: the user
     or `mm mark` has found something that is not in it."""
     if lacks(row["found"], parts):
-        return ("lacks some of what this run keeps, because it was made with --best or before the "
-                "last `mm mark`; use --best again, or move it and its project away and run this "
-                "again")
+        return ("lacks some of what this run keeps, because it is from before the last `mm mark`; "
+                "move it and its project away and run this again")
     # One, because a part that the user split is in two clips.
     held = merge_spans(p for f in row["files"] for p in f["parts"])
     if lacks(held, labels):
@@ -239,11 +238,10 @@ def _file_fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
 
 def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: str | Path,
             labelled: dict[str, Spans] | None = None, protect: Iterable[str] = (),
-            best: bool = False, log=print) -> dict:
+            list_originals: bool = False, log=print) -> dict:
     """Write `<video>-short.llc` for each indexed video under `folder` that has a
-    part in which nothing is going on, or `<video>-best.llc` with only its best
-    part, and `free-space_<time>.txt` with the videos that could
-    go. `labelled` holds the moments the user labelled by the video's name, an
+    part in which nothing is going on, and with `list_originals` also
+    `free-space_<time>.txt` with the videos that could go. `labelled` holds the moments the user labelled by the video's name, an
     empty list for a video labelled without times; `protect` holds
     .gitignore-style patterns, see `Protected`.
 
@@ -267,11 +265,9 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             continue
         mark = marks.of(video["id"])
         parts = worth_keeping(mark, video["duration"])
-        if best and mark.dull and parts:
-            parts = [best_part(mark, video["duration"])]
         earlier = manifest.shorter_versions(video["id"])
         whole = None
-        for row in earlier:
+        for row in earlier if list_originals else ():
             if not row["files"]:
                 continue
             why = _outdated(row, video, parts, labelled.get(Path(path).name, []),
@@ -294,8 +290,9 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             if (not listable or earlier or Path(path).name in labelled
                     or manifest.was_cut(video["id"])
                     or cut_by_hand(path, exported, out_dir)):
-                log(f"not listed: {host}: nothing worth keeping found, but it is "
-                    + ("labelled, cut or shortened before" if listable else "protected"))
+                if list_originals:
+                    log(f"not listed: {host}: nothing worth keeping found, but it is "
+                        + ("labelled, cut or shortened before" if listable else "protected"))
                 result["whole"] += 1
             else:
                 nothing.append(video)
@@ -309,7 +306,7 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             # A name an earlier run gave another video is numbered past.
             others = [in_container(p) for p in manifest.projects_of_others(video["id"])]
             # `make` takes no path that holds a space.
-            name = f"{Path(path).stem}-{'best' if best else 'short'}".replace(" ", "_")
+            name = f"{Path(path).stem}-short".replace(" ", "_")
             project = project_file(out_dir, name, others)
             if project.exists():
                 if on_host(project) in {r["project"] for r in earlier}:
@@ -326,6 +323,10 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             log(f"project: {on_host(project)}  {fmt_ts(video['duration'])} -> "
                 f"{fmt_ts(length(parts))}")
             result["shortened"] += 1
+    if nothing and not list_originals:
+        log(f"{len(nothing)} video(s) with nothing worth keeping found; --list-originals names them")
+        result["whole"] += len(nothing)
+        nothing = []
     result["listed"] = len(nothing) + len(replaced)
     result["protected"] = str(protected)
     if nothing:
@@ -333,6 +334,23 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
     if nothing or replaced:
         result["list"] = _write_list(nothing, replaced, folder, out_dir, str(protected))
     return result
+
+
+def best_of(manifest: Manifest, marks: MarkStore, file: str | Path, out_dir: str | Path) -> Path:
+    """Write `<video>-best.llc` with only the best part of one indexed video.
+    It is not noted as a shorter version, so its original is never listed."""
+    host = on_host(file)
+    if not (path := next(iter(manifest.paths(file)), None)):
+        raise RuntimeError(f"{host} is not indexed: `mm index` its folder first")
+    video = manifest.video(path)
+    if why := _why_not_judged(video, marks):
+        raise RuntimeError(f"{host}: {why}")
+    a, b = best_part(marks.of(video["id"]), video["duration"])
+    project = project_file(out_dir, f"{Path(path).stem}-best".replace(" ", "_"), ())
+    if project.exists():
+        raise FileExistsError(f"not written, the name was taken: {on_host(project)}")
+    write_project(project, path, [{"start": a, "end": b, "name": ""}])
+    return project
 
 
 def _size(n: int) -> str:

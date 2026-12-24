@@ -43,7 +43,7 @@ def world(tmp_path, synthetic_video):
         return result.output
 
     def shorten(*args, code=0):
-        return mm("shorten", synthetic_video.parent, "-o", out, *args, code=code)
+        return mm("shorten", synthetic_video.parent, "-o", out, "--list-originals", *args, code=code)
 
     def listed():
         texts = [p.read_text() for p in sorted(out.glob("free-space_*.txt"))]
@@ -399,9 +399,8 @@ def test_a_video_not_judged_whole_is_named_and_not_listed(world, state, reason):
 @requires_ffmpeg
 def test_a_video_without_a_part_to_leave_out_is_left_as_it_is(world):
     world.mark((0, 10))
-    for options in ((), ("--best",)):
-        output = world.shorten(*options)
-        assert "0 shortened" in output and "1 kept whole" in output
+    output = world.shorten()
+    assert "0 shortened" in output and "1 kept whole" in output
     assert not list(world.out.glob("*.llc"))
 
 
@@ -447,23 +446,48 @@ def test_clips_that_are_not_every_part_in_full_quality_list_nothing(world, optio
 
 
 @requires_ffmpeg
-def test_only_the_best_part_counts_as_a_shorter_version_when_asked_for(world):
+def test_best_keeps_one_part_of_one_video_and_never_lists_its_original(world):
+    assert "not marked, `mm mark` it first" in world.mm("best", world.video, "-o", world.out, code=1)
     world.mark((2, 3), (7, 8))
-    assert "00:00:10 -> 00:00:06" in world.shorten()
-    # The project of all parts does not stand in the way of the other one.
-    assert "00:00:10 -> 00:00:03" in world.shorten("--best")
+    assert "is a directory" in world.mm("best", world.video.parent, "-o", world.out, code=2)
+    world.mm("best", world.video, "-o", world.out)
     project = world.out / "test_video-best.llc"
     [segment] = json.loads(project.read_text())["cutSegments"]
-    assert (segment["start"], segment["end"]) == (1.0, 4.0)
+    assert segment == {"start": 1.0, "end": 4.0, "name": ""}
+
+    # The project may hold the user's corrections by now, so it is not written again.
+    before = project.read_text()
+    assert "the name was taken" in world.mm("best", world.video, "-o", world.out, code=1)
+    assert project.read_text() == before
+
     world.mm("cut", project, "-o", world.out)
-    assert "1 listed" in world.shorten("--best")
-    output = world.shorten()
-    assert "made with --best or before the last `mm mark`" in output and "0 listed" in output
+    assert "00:00:10 -> 00:00:06" in world.shorten()
+    assert "0 listed" in world.shorten() and world.listed() == ""
+
+
+@requires_ffmpeg
+def test_the_list_says_when_the_user_kept_less_and_is_no_permission_to_delete(world):
+    world.mark((2, 3), (7, 8))
+    world.shorten()
+    project = world.out / "test_video-short.llc"
+    _llc(project, world.video, (1.0, 4.0))
+    world.mm("cut", project, "-o", world.out)
+    assert "1 listed" in world.shorten()
     assert "LESS THAN `mm mark` WOULD KEEP" in world.listed()
     assert "NOT PERMISSION TO DELETE" in world.listed().splitlines()[0]
-    # Marked again, and now nothing in it is to be left out.
-    world.mark((0, 10))
-    assert "0 listed" in world.shorten("--best")
+
+
+@requires_ffmpeg
+def test_no_list_is_written_unless_asked_for(world, monkeypatch):
+    world.mark()
+    output = world.mm("shorten", world.video.parent, "-o", world.out)
+    assert "1 video(s) with nothing worth keeping found; --list-originals names them" in output
+    assert "0 listed, 1 kept whole" in output and world.listed() == ""
+
+    world.joined()
+    monkeypatch.setattr(module, "fault_of", lambda *a: pytest.fail("decoded for no list"))
+    output = world.mm("shorten", world.video.parent, "-o", world.out)
+    assert "0 listed" in output and world.listed() == "" and "not listed" not in output
 
 
 @requires_ffmpeg
