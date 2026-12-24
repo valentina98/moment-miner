@@ -72,13 +72,17 @@ def fault_of(file: str, expected: float, n_parts: int) -> str | None:
     # -xerror lets some damaged frames pass, which are then only reported.
     if result.returncode != 0 or result.stderr.strip():
         return f"does not play without errors ({result.stderr.strip()[:200]})"
-    if not reached or reached[-1] < expected - allowed:
-        return f"plays only to {reached[-1] if reached else 0:.1f} s of {expected:.1f} s"
+    # This is when the last frame starts.
+    if not reached or reached[-1] < expected - allowed - frame:
+        return f"plays only to {reached[-1] if reached else 0:.2f} s of {expected:.2f} s"
     # What was reached can be sound. The length in the file's header is no
     # measure of the picture: that of a cut can be two frames short.
     try:
-        end = last_frame_end(file, max(0.0, expected - allowed - 1), expected + allowed + 1,
-                             info["start_time"])
+        # From the start when the last second gives no frame: in a TS file ffprobe
+        # can land after the last keyframe, from which nothing decodes.
+        ends = (last_frame_end(file, max(0.0, start), expected + allowed + 1, info["start_time"])
+                for start in (expected - allowed - 1, 0.0))
+        end = next((e for e in ends if e is not None), None)
     except RuntimeError as e:
         return f"cannot be read to its end ({e})"
     # Some files do not say how long their last frame is shown.
@@ -279,8 +283,9 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
         waiting = next((r for r in earlier if os.path.isfile(in_container(r["project"]))
                         and not lacks(r["found"], parts) and not lacks(parts, r["found"])), None)
         if whole and listable:
-            only_best = lacks(whole["found"], worth_keeping(mark, video["duration"]))
-            replaced.append((video, whole, only_best))
+            less = lacks(merge_spans(p for f in whole["files"] for p in f["parts"]),
+                         worth_keeping(mark, video["duration"]))
+            replaced.append((video, whole, less))
         elif whole:
             result["whole"] += 1
         elif not parts:
@@ -371,9 +376,9 @@ def _write_list(nothing: list, replaced: list, folder, out_dir, protected: str) 
                   f"{_size(sum(v['size'] for v, *_ in replaced))}",
                   "   Each new file is as long as its parts and plays to its end without errors.",
                   ""]
-        for i, (v, row, only_best) in enumerate(replaced, 1):
+        for i, (v, row, less) in enumerate(replaced, 1):
             lines += [f"{i:03d}  {fmt_ts(v['duration'])}  {_size(v['size']):>9}  {on_host(v['path'])}"
-                      + "  (ONLY ITS BEST PART WAS KEPT)" * only_best,
+                      + "  (LESS THAN `mm mark` WOULD KEEP)" * less,
                       *(f"     {fmt_ts(length(f['parts']))}  "
                         f"{_size(os.path.getsize(in_container(f['file']))):>9}  {f['file']}"
                         for f in row["files"])]

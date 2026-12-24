@@ -147,6 +147,25 @@ def test_marks_decide_which_segments_caption_only_marked_buys(tmp_path, syntheti
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("cut, dull", [("4-12", []), ("3-12", [(2.0, 12.2)])])
+def test_a_part_of_nine_stills_is_not_used_at_the_end_either(tmp_path, synthetic_video, cut, dull):
+    import subprocess
+
+    from moment_miner.indexer import mark_indexed
+
+    video = tmp_path / "long" / "a.mp4"
+    video.parent.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-stream_loop", "1", "-i", str(synthetic_video),
+                    "-t", "12.2", "-c:v", "libx264", "-preset", "ultrafast", str(video)], check=True)
+    manifest, store = _indexed(tmp_path, video)
+    mark_indexed(manifest, store, Replies(f"cut {cut}\nbest 1-2"), video,
+                 data_dir=tmp_path / "data", log=lambda *a: None)
+    [segment, *_] = store.segments()
+    found = MarkStore(tmp_path / "data").of(segment["video_id"]).dull
+    assert [(a, round(b, 1)) for a, b in found] == dull
+
+
+@requires_ffmpeg
 def test_marks_hold_for_another_window_without_another_request(tmp_path, synthetic_video, monkeypatch):
     from moment_miner.embeddings.mock import MockBackend
     from moment_miner.indexer import caption_indexed, index_pending, mark_indexed

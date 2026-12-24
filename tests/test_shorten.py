@@ -174,6 +174,23 @@ def test_a_video_that_names_all_its_frames_but_holds_half_of_them_is_no_shorter_
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("rate, gop, name", [("24000/1001", 30, "film.mp4"), ("25", 50, "camera.ts")])
+def test_a_clip_up_to_the_end_of_a_video_is_whole(tmp_path, rate, gop, name):
+    from moment_miner.export import export_clip
+    from moment_miner.probe import probe
+
+    video, clip = tmp_path / name, tmp_path / f"clip-{name}"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    f"testsrc=duration=30:size=160x120:rate={rate}", "-f", "lavfi", "-i",
+                    "sine=duration=30", "-c:v", "libx264", "-preset", "veryfast", "-g", str(gop),
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", str(video)], check=True)
+    end = probe(str(video))["video_duration"]
+    export_clip(str(video), 19, end, str(clip))
+    assert fault_of(str(clip), end - 19, 1) is None
+    assert fault_of(str(clip), end - 19 + 0.5, 1)
+
+
+@requires_ffmpeg
 def test_a_join_of_another_video_of_that_name_is_no_shorter_version(world):
     """Cameras repeat names, so another card's video can lie at the same path."""
     world.mark((2, 3), (7, 8))
@@ -442,7 +459,7 @@ def test_only_the_best_part_counts_as_a_shorter_version_when_asked_for(world):
     assert "1 listed" in world.shorten("--best")
     output = world.shorten()
     assert "made with --best or before the last `mm mark`" in output and "0 listed" in output
-    assert "ONLY ITS BEST PART WAS KEPT" in world.listed()
+    assert "LESS THAN `mm mark` WOULD KEEP" in world.listed()
     # Marked again, and now nothing in it is to be left out.
     world.mark((0, 10))
     assert "0 listed" in world.shorten("--best")

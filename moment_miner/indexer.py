@@ -691,7 +691,7 @@ def mark_indexed(
                 dull, best = dull - named, named
             nothing = len(dull) == n
             mark = Mark(dur, [(a, b) for a, b in spans_of(dull, n, dur)
-                              if nothing or math.ceil(b - a) >= DULL_S],
+                              if nothing or min(math.ceil(b), n) - a >= DULL_S],
                         max(spans_of(best, n, dur), key=lambda p: p[1] - p[0]))
             marks.put(rows[0]["video_id"], mark, backend.name)
             important = sum(marks.get(r) for r in rows)
