@@ -1,10 +1,17 @@
 import hashlib
+import json
 import subprocess
+from pathlib import Path
 
+import numpy as np
 import pytest
+from click import ClickException
+from click.testing import CliRunner
 
-from moment_miner.export import export_clip, smart_cut
+from moment_miner.cli import main
+from moment_miner.export import export_clip, join_project, smart_cut
 from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
+from moment_miner.manifest import Manifest
 from moment_miner.probe import keyframe_after, keyframe_before, probe
 
 from .conftest import requires_ffmpeg
@@ -62,7 +69,7 @@ def test_smart_cut_keeps_the_last_frame_when_the_end_is_between_keyframes(
     """4.0 above is a keyframe, where the end is a copied packet with its own
     duration; between keyframes it is re-encoded, and was dropped (#42)."""
     out = tmp_path / "smart.mp4"
-    smart_cut(str(fast_video), 2.2, end, str(out))
+    smart_cut(str(fast_video), [(2.2, end)], str(out))
     decoded = subprocess.run(
         [ffprobe_exe(), "-v", "error", "-count_frames", "-select_streams", "v:0",
          "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(out)],
@@ -123,8 +130,9 @@ def test_a_clip_appears_under_its_name_only_once_complete(tmp_path, fast_video, 
     out.parent.mkdir()
     real = export.smart_cut if smart else export._stream_copy
 
-    def watched(path, start, end, part):
-        real(path, start, end, part)
+    def watched(*args):
+        real(*args)
+        part = args[-1]
         assert not out.exists() and part != str(out)
 
     monkeypatch.setattr(export, "smart_cut" if smart else "_stream_copy", watched)
@@ -136,7 +144,7 @@ def test_a_clip_appears_under_its_name_only_once_complete(tmp_path, fast_video, 
 def test_a_cut_that_stops_midway_leaves_no_file(tmp_path, monkeypatch, stop):
     from moment_miner import export
 
-    def half_written(path, start, end, part):
+    def half_written(path, spans, part):
         with open(part, "wb") as f:
             f.write(b"truncated")
         raise stop
@@ -155,3 +163,134 @@ def test_an_index_never_picks_up_a_clip_a_crash_left_half_written(tmp_path):
     (tmp_path / "footage" / f"{PARTIAL}01_a-00.00.01.000-00.00.02.000.mp4").write_bytes(b"x")
     manifest = Manifest(tmp_path / "data" / "manifest.db")
     assert manifest.scan(tmp_path / "footage")["new"] == 1
+
+
+def _frames(path) -> np.ndarray:
+    raw = subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-xerror", "-i", str(path), "-map", "0:v:0", "-vf",
+         "scale=40:30", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    return np.frombuffer(raw, np.uint8).reshape(-1, 30 * 40).astype(np.float64)
+
+
+def _closest(frames, source) -> list[int]:
+    """For each frame the source frame it differs least from, squared: |s|^2 - 2 s.f."""
+    return ((source ** 2).sum(1) - 2 * frames @ source.T).argmin(1).tolist()
+
+
+def _beeps(path) -> list[float]:
+    """When each beep starts, in seconds."""
+    raw = subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", "8000",
+         "-f", "s16le", "-"], capture_output=True, check=True).stdout
+    loud = np.abs(np.frombuffer(raw, np.int16).astype(int)) > 3000
+    return [i / 8000 for i in np.flatnonzero(loud) if not loud[max(0, i - 800):i].any()]
+
+
+@pytest.fixture
+def dated_video(tmp_path):
+    """20 s at 50 fps with B-frames, a beep at every full second and a recording date."""
+    out = tmp_path / "MVI_1.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=20:size=320x240:rate=50",
+         "-f", "lavfi", "-i",
+         "aevalsrc='if(lt(mod(t,1),0.05),sin(2*PI*1000*t),0)':d=20:s=48000",
+         "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-g", "25", "-c:a", "aac",
+         "-metadata", "creation_time=2026-05-01T10:00:00Z", str(out)],
+        check=True, capture_output=True)
+    return out
+
+
+def _project(video, *segments):
+    out = video.with_name(f"{video.stem}-short.llc")
+    out.write_text(json.dumps({"version": 2, "mediaFileName": video.name, "cutSegments": [
+        {"start": a, "end": b} if b else {"start": a} for a, b in segments]}))
+    return out
+
+
+@requires_ffmpeg
+def test_join_writes_the_parts_as_one_video_frame_by_frame(tmp_path, dated_video):
+    # Out of order, two that overlap, one inside a single keyframe interval, one open end.
+    project = _project(dated_video, (15.5, None), (6.0, 7.0), (1.3, 3.72), (6.5, 7.5), (9.14, 9.38))
+    out, video, parts = join_project(project, tmp_path / "out")
+    assert parts == [(1.3, 3.72), (6.0, 7.5), (9.14, 9.38), (15.5, 20.0)]
+    assert (out, video) == (str(tmp_path / "out" / "MVI_1-short.mp4"), str(dated_video))
+
+    want = [f for a, b in parts for f in range(round(a * 50), round(b * 50))]
+    assert _closest(_frames(out), _frames(dated_video)) == want
+    starts, at = [], 0.0
+    for a, b in parts:
+        starts += [at + s - a for s in range(20) if a <= s < b]
+        at += b - a
+    assert _beeps(out) == pytest.approx(starts, abs=FRAME + 0.005)
+
+
+@requires_ffmpeg
+def test_a_part_between_two_frames_is_refused(tmp_path, dated_video):
+    """The frames are at 9.14 and 9.16, so it would leave only a gap."""
+    with pytest.raises(ClickException, match=r"no picture between 9\.141 and 9\.155 s"):
+        join_project(_project(dated_video, (1.0, 2.0), (9.141, 9.155)), tmp_path / "out")
+    assert list((tmp_path / "out").iterdir()) == []
+    with pytest.raises(RuntimeError, match="no picture"):
+        export_clip(str(dated_video), 9.141, 9.155, str(tmp_path / "clip.mp4"))
+    export_clip(str(dated_video), 9.141, 9.161, str(tmp_path / "clip.mp4"))
+
+
+@requires_ffmpeg
+def test_a_smart_cut_keeps_the_recording_date(tmp_path, dated_video):
+    assert probe(str(dated_video))["shot_at"].startswith("2026-05-01T10:00:00")
+    clip, *_ = export_clip(str(dated_video), 1.0, 2.0, str(tmp_path / "clip.mp4"))
+    joined, *_ = join_project(_project(dated_video, (1.0, 2.0), (4.0, 5.0)), tmp_path / "out")
+    for f in (clip, joined):
+        assert probe(f)["shot_at"].startswith("2026-05-01T10:00:00")
+
+
+@requires_ffmpeg
+def test_mm_cut_join_writes_one_video_that_an_index_leaves_out(tmp_path, dated_video):
+    def cut(*args):
+        return CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "cut", *map(str, args)])
+
+    project = _project(dated_video, (1.0, 2.0), (4.0, 5.5))
+    result = cut(project, "--join", "-o", tmp_path / "out")
+    assert result.exit_code == 0, result.output
+    assert "2 part(s), 00:00:02" in result.output
+    assert [p.name for p in (tmp_path / "out").iterdir()] == ["MVI_1-short.mp4"]
+    counts = Manifest(tmp_path / "data" / "manifest.db").scan(tmp_path / "out")
+    assert counts["new"] == 0
+
+    again = cut(project, "--join", "-o", tmp_path / "out")
+    assert again.exit_code == 1 and "the name was taken" in again.output
+
+
+@pytest.mark.parametrize("option", ["--no-smart", "--re-encode"])
+def test_join_goes_with_no_other_way_to_cut(tmp_path, option):
+    (tmp_path / "a.llc").write_text("{}")
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "cut",
+                                       str(tmp_path / "a.llc"), "--join", option])
+    assert result.exit_code == 2 and "--join cuts" in result.output
+
+
+@pytest.mark.parametrize("segments, message", [
+    ([], "no segment to join"), ([(1.0, 2.0), (4.0, 4.0)], "before its start")])
+def test_a_project_that_cannot_be_joined_whole_is_not_joined(tmp_path, monkeypatch, segments, message):
+    monkeypatch.setattr("moment_miner.export.probe", lambda _: {"duration": 10.0})
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    with pytest.raises(ClickException, match=message):
+        join_project(_project(tmp_path / "a.mp4", *segments), tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_failed_join_is_reported_and_leaves_no_file(tmp_path, monkeypatch):
+    def half_written(path, spans, part):
+        Path(part).write_bytes(b"truncated")
+        raise RuntimeError("no space left on device")
+
+    monkeypatch.setattr("moment_miner.export.probe", lambda _: {"duration": 10.0})
+    monkeypatch.setattr("moment_miner.export.smart_cut", half_written)
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    result = CliRunner().invoke(main, [
+        "--data-dir", str(tmp_path / "data"), "cut", str(_project(tmp_path / "a.mp4", (1.0, 2.0))),
+        "--join", "-o", str(tmp_path / "out")])
+    assert result.exit_code == 1 and "no space left on device" in result.output
+    assert list((tmp_path / "out").iterdir()) == []

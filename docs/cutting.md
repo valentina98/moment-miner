@@ -18,6 +18,14 @@ To check a cut, compare its frames with the source. A clip can be several frames
 
 `--no-smart` is the fastest and changes no byte of the picture. Use it when an extra second at the start does not matter.
 
+## One video instead of clips: `--join`
+
+`mm cut PROJECT.llc --join` writes all the parts of a project one after the other into one video, named after the project: `2M4A8050-kong-vault.llc` becomes `2M4A8050-kong-vault.MP4`. With `make`: `make cut PROJECT=… ARGS=--join`.
+
+The parts follow each other as in the source, whatever their order in the project, and where two overlap the moment is in the video once. Every part is cut like the default clip, on the exact frame, so `--join` goes with neither `--no-smart` nor `--re-encode`. When one part cannot be cut, nothing is written.
+
+Picture, sound, rotation and recording date are kept. The rest of what a camera stores beside them, such as the timecode or a phone's location, is not, also in the default clips.
+
 ## Changing the clip: `--re-encode`
 
 Use it for a clip that has to be smaller or in another format. Every setting you leave out stays as in the source.

@@ -2,11 +2,13 @@ import json
 import os
 import re
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import click
 import json5
+import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe
@@ -98,26 +100,33 @@ def export_clip(
         out = str(Path(out) / clip_name(path, start, end, prefix))
         if codec == "prores":
             out = str(Path(out).with_suffix(".mov"))
-    if Path(out).exists():
-        raise NameTaken(out)
-    writable(out)
-    # Written under a hidden name and renamed once complete, so a crash, a
-    # kill or Ctrl+C never leaves a truncated clip that looks like a result.
-    part = str(Path(out).with_name(PARTIAL + Path(out).name))
-    try:
+    with _new_clip(out) as part:
         if encode:
             _reencode(path, start, end, part, encode, source, codec)
         elif smart:
-            smart_cut(path, start, end, part)
+            smart_cut(path, [(start, end)], part)
         else:
             _stream_copy(path, start, end, part)
+    return out, start, end
+
+
+@contextmanager
+def _new_clip(out: str):
+    """The hidden name to write the clip `out` under, renamed once complete, so
+    a crash, a kill or Ctrl+C never leaves a truncated clip that looks like a
+    result. An existing file is never replaced: NameTaken."""
+    if Path(out).exists():
+        raise NameTaken(out)
+    writable(out)
+    part = str(Path(out).with_name(PARTIAL + Path(out).name))
+    try:
+        yield part
         if Path(out).exists():
             raise NameTaken(out)
         os.rename(part, out)
     finally:
         if os.path.exists(part):
             os.remove(part)
-    return out, start, end
 
 
 def _stream_copy(path: str, start: float, end: float, out: str) -> None:
@@ -160,8 +169,18 @@ def _fill_packet_durations(cutter) -> None:
     cutter._fills_durations = True
 
 
-def smart_cut(path: str, start: float, end: float, out: str) -> None:
-    """Frame-accurate export via the `smartcut` package (optional extra).
+class _NoPackets:
+    """What smartcut asks of a track, for one that adds nothing."""
+
+    def segment(self, _):
+        return []
+
+    finish = list
+
+
+def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
+    """Frame-accurate export via the `smartcut` package (optional extra): the
+    `spans` of `path`, in time order and apart from each other, as one video.
 
     Stream copy can only begin on a keyframe, so a plain copy snaps
     backwards and hands back up to one GOP of footage nobody asked for
@@ -191,18 +210,34 @@ def smart_cut(path: str, start: float, end: float, out: str) -> None:
     _fill_packet_durations(VideoCutter)
 
     container = MediaContainer(path)
+    spans = [(Fraction(start).limit_denominator(1000), Fraction(end).limit_denominator(1000))
+             for start, end in spans]
+
+    def keep_date(output):
+        # smartcut copies no tags. A factory is its one hook that gets the
+        # output file before the header, which holds the date, is written.
+        if shot_at := container.av_container.metadata.get("creation_time"):
+            output.metadata["creation_time"] = shot_at
+        return _NoPackets()
+
     try:
+        for start, end in spans:
+            # smartcut writes such a part without a picture and reports nothing.
+            first, last = np.searchsorted(container.video_frame_times, [
+                start + container.start_time, end + container.start_time])
+            if first == last:
+                raise RuntimeError(f"no picture between {float(start):.3f} and {float(end):.3f} s")
         audio = [AudioExportSettings(codec="passthru")] * len(container.audio_tracks)
         # smart_cut returns the exception instead of raising it.
         failure = _smart_cut(
             container,
-            [(Fraction(start).limit_denominator(1000),
-              Fraction(end).limit_denominator(1000))],
+            spans,
             out,
             audio_export_info=AudioExportInfo(output_tracks=audio),
             video_settings=VideoSettings(VideoExportMode.SMARTCUT,
                                          VideoExportQuality.NEAR_LOSSLESS, "copy"),
             log_level="error",
+            external_generator_factories=[keep_date],
         )
     finally:
         container.close()
@@ -334,15 +369,8 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float | No
     return video, segments
 
 
-def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
-                encode: Encode | None = None):
-    """Cut every segment of a project into `out_dir`, exactly as it is.
-
-    A segment whose name ends in a rank (`kong vault? #2`) gets it in front,
-    `02_<video>-<from>-<to><ext>`, so a folder sorts best match first. A
-    taken name or a failed cut is recorded and the next segment still runs.
-    Returns (written, taken, failed): written as (clip, video, start, end).
-    """
+def _open_project(project: str | Path) -> tuple[str, list[tuple[float, float, str]]]:
+    """`read_project`, with the video checked and every segment's end known."""
     video, segments = read_project(project)
     if not os.path.isfile(video):
         raise click.ClickException(
@@ -352,10 +380,23 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
     except Exception as e:
         raise click.ClickException(
             f"{on_host(project)}: its video {on_host(video)} cannot be read ({e})") from e
+    return video, [(start, duration if end is None else min(end, duration), name)
+                   for start, end, name in segments]
+
+
+def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
+                encode: Encode | None = None):
+    """Cut every segment of a project into `out_dir`, exactly as it is.
+
+    A segment whose name ends in a rank (`kong vault? #2`) gets it in front,
+    `02_<video>-<from>-<to><ext>`, so a folder sorts best match first. A
+    taken name or a failed cut is recorded and the next segment still runs.
+    Returns (written, taken, failed): written as (clip, video, start, end).
+    """
+    video, segments = _open_project(project)
     target = output_folder(out_dir)
     written, taken, failed = [], [], []
     for start, end, name in segments:
-        end = duration if end is None else min(end, duration)
         rank = RANK.search(name)
         prefix = f"{int(rank.group(1)):02d}_" if rank else ""
         try:
@@ -371,3 +412,31 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
         except Exception as e:
             failed.append(f"{on_host(video)} {start:.3f}-{end:.3f}: {e}")
     return written, taken, failed
+
+
+def join_project(project: str | Path,
+                 out_dir: str | Path) -> tuple[str, str, list[tuple[float, float]]]:
+    """Write a project's segments as one video, `<project><ext>`, cut as
+    `cut_project` cuts by default. They follow each other as in the source,
+    and where two overlap, as widened search hits can, the moment is in it
+    once. One segment that cannot be cut ends it, so a joined video never
+    lacks a part. Returns (file, video, the parts it holds)."""
+    video, segments = _open_project(project)
+    parts: list[tuple[float, float]] = []
+    for start, end, _ in sorted(segments):
+        if end <= start:
+            raise click.ClickException(
+                f"{on_host(project)}: segment ends at {end:.3f} s, before its start")
+        if parts and start <= parts[-1][1]:
+            first, last = parts.pop()
+            start, end = first, max(last, end)
+        parts.append((start, end))
+    if not parts:
+        raise click.ClickException(f"{on_host(project)}: has no segment to join")
+    out = str(output_folder(out_dir) / (Path(project).stem + Path(video).suffix))
+    with _new_clip(out) as part:
+        try:
+            smart_cut(video, parts, part)
+        except Exception as e:
+            raise click.ClickException(f"{on_host(project)}: {e}") from e
+    return out, video, parts

@@ -736,6 +736,9 @@ def search(data_dir, query, k, backend, as_json, output, pad, static, static_max
               help="Frame-accurate cuts, recoding only the frames between each "
                    "cut and its nearest keyframe. --no-smart copies without "
                    "recoding and starts at the keyframe before (up to ~1 s early).")
+@click.option("--join", is_flag=True,
+              help="Write one video per project, <project>.<ext>, that holds all its "
+                   "segments one after the other, instead of a clip for each.")
 @click.option("--re-encode", "re_encode", is_flag=True,
               help="Encode each whole clip again, exact at both ends. Every "
                    "setting below defaults to the source's own; timecode and "
@@ -753,14 +756,17 @@ def search(data_dir, query, k, backend, as_json, output, pad, static, static_max
               help="With --re-encode: frame rate.")
 @click.option("--no-audio", "no_audio", is_flag=True, help="With --re-encode: drop the sound.")
 @click.pass_obj
-def cut(data_dir, projects, output, smart, re_encode, size, codec, crf, fps, no_audio):
+def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fps, no_audio):
     """Cut every segment of each LosslessCut PROJECT (.llc) into a clip,
     exactly as the project says: one written by `mm search` or saved in
     LosslessCut. A segment ranked by `mm search` gets its rank in front of
     the clip's name. A taken name, a failed cut or a project that cannot be
     read does not stop the rest."""
-    from .export import Encode, cut_project
+    from .export import Encode, NameTaken, cut_project, join_project
 
+    if join and (re_encode or not smart):
+        raise click.UsageError("--join cuts at the exact frames without encoding the whole video; "
+                               "leave out --re-encode and --no-smart")
     encode = None
     if re_encode:
         if not smart:
@@ -783,10 +789,19 @@ def cut(data_dir, projects, output, smart, re_encode, size, codec, crf, fps, no_
     for project in projects:
         out_dir = output or _cut_dir(data_dir, Path(project).stem)
         try:
+            if join:
+                out, video, parts = join_project(project, out_dir)
+                manifest.add_export(out)
+                click.echo(f"{on_host(out)}  <- {on_host(video)} {len(parts)} part(s), "
+                           f"{fmt_ts(sum(b - a for a, b in parts))}")
+                continue
             written, project_taken, project_failed = cut_project(project, out_dir, smart=smart,
                                                                  encode=encode)
         except guard.WriteRefused:
             raise
+        except NameTaken as e:
+            taken.append(e.path)
+            continue
         except click.ClickException as e:
             failed.append(e.message)
             continue
