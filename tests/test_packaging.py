@@ -1,4 +1,5 @@
 import fnmatch
+import os
 import tomllib
 from pathlib import Path
 
@@ -14,3 +15,14 @@ def test_every_shipped_file_is_in_the_package_data():
     shipped = [p.relative_to(package).as_posix() for p in (package / "templates").iterdir()]
     assert shipped
     assert [f for f in shipped if not any(fnmatch.fnmatch(f, g) for g in globs)] == []
+
+
+def test_the_speech_librarys_usage_reports_are_off_before_it_loads():
+    import subprocess
+    import sys
+
+    # onnxruntime takes an empty value for "not disabled".
+    env = {**os.environ, "ORT_DISABLE_TELEMETRY": ""}
+    code = "import moment_miner.asr, os; print(os.environ['ORT_DISABLE_TELEMETRY'])"
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert done.stdout.strip() == "1", done.stderr
