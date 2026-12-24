@@ -142,6 +142,8 @@ def _stream_copy(path: str, start: float, end: float, out: str) -> None:
     source = probe(path)
     early = 3 / 23 if source["b_frames"] and source["container"] in ("matroska,webm", "flv") else 0.0
     seek = start + early + ROUNDED_S
+    # shortcut: a clip shorter than `early` ends a few frames late;
+    # end it another way once so short a copy matters.
     length = max(ROUNDED_S, end - ROUNDED_S - seek)
     # Camera files may carry data streams (e.g. Canon timed metadata,
     # codec "none") that cannot be muxed back into MP4; fall back to
