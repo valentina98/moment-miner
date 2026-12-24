@@ -94,13 +94,13 @@ It always prints its best guesses, also when nothing fits. A project is a small 
 
 Then drag the `.llc` file from the `Moments` folder into the window. The video opens with the moments as segments in the list on the right. Leave the `.llc` file and the video where they are, because the project finds its video by its place.
 
-**11. Cut the clips.** Copy the path from a `project:` line of step 9 and put it between the quotes. A path copied from Explorer works too.
+**11. Cut the clips.** Copy the path from a `project:` line of step 9 and put it between the quotes. A path copied from Explorer works too. For a path with an `&` but no space, see [below](#roll-is-not-recognized-as-an-internal-or-external-command).
 
 ```powershell
 .\mm.cmd cut "C:/Users/Anna/Moments/children-on-the-beach_2026-07-01_10-15-00/beach-children-on-the-beach.llc"
 ```
 
-A clip of ten seconds takes about half a minute. The name of each clip is printed; the clips are in a new folder inside `Moments`. To change a moment's start or end first, see [cutting clips](cutting.md).
+A clip of ten seconds takes about half a minute. The name of each clip is printed; the clips are in a new folder inside `Moments`. To name that folder yourself, add `-o` with a folder inside `Moments`, such as `-o "C:/Users/Anna/Moments/best"`; `mm.cmd` can write nowhere else. To change a moment's start or end first, see [cutting clips](cutting.md).
 
 ## The next time
 
@@ -121,7 +121,16 @@ $env:VIDEOS = "D:\Holiday 2026"
 
 A search looks through all folders you have indexed, whichever one is set. To cut a moment, or to open one from another drive in LosslessCut, set `$env:VIDEOS` to the folder of that video and search again, because each folder has its own `Moments` beside it.
 
-The other commands are in the [README](../README.md#commands). Write `.\mm.cmd` where it says `mm`, and leave out `FOLDER`: it is always the one in `$env:VIDEOS`.
+**After you delete or rename a video folder**, searches still find its videos. Name the folder exactly as it was called before, capital letters too, and remove it from the index:
+
+```powershell
+$env:VIDEOS = "C:\Users\Anna\Old Videos"
+.\mm.cmd prune
+```
+
+It lists the missing videos, warns that a drive that is not plugged in looks the same, and asks. If the list is right, type `y` and press Enter. This removes no file. If you renamed the folder, index it under its new name, which takes as long as the first time.
+
+The other commands are in the [README](../README.md#commands). Write `.\mm.cmd` where it says `mm`, and leave out `FOLDER`: it is always the one in `$env:VIDEOS`. `mm serve` does not work through `mm.cmd`.
 
 ## When something goes wrong
 
@@ -140,6 +149,18 @@ The place beside your video folder cannot be written, for example on a read-only
 ### `its video … is not there`
 
 The video belongs to another folder than the one in `$env:VIDEOS`. Set `$env:VIDEOS` to its folder and search again.
+
+### `'roll' is not recognized as an internal or external command`
+
+Windows cuts a text in two when it has an `&` and no space, such as `rock&roll`. Put single quotes around the double ones, for a path too:
+
+```powershell
+.\mm.cmd search '"rock&roll"'
+```
+
+### `Read-only file system`
+
+The folder after `-o`, or the file after `--labels`, is outside `Moments`. Name one inside it.
 
 ### `The term '.\mm.cmd' is not recognized`
 
