@@ -1,7 +1,7 @@
 """What to keep of the indexed videos, from what `mm mark` found: a LosslessCut
 project without the parts in which nothing is going on, or with only the best
-part, and on request a list of the videos that could go. It asks no model and deletes nothing. Whatever it
-cannot be sure about keeps a video off the list."""
+part, and on request a list of the videos that could go. It asks no model and
+deletes nothing. Whatever it cannot be sure about keeps a video off the list."""
 import functools
 import math
 import os
@@ -245,8 +245,9 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             list_originals: bool = False, log=print) -> dict:
     """Write `<video>-short.llc` for each indexed video under `folder` that has a
     part in which nothing is going on, and with `list_originals` also
-    `free-space_<time>.txt` with the videos that could go. `labelled` holds the moments the user labelled by the video's name, an
-    empty list for a video labelled without times; `protect` holds
+    `free-space_<time>.txt` with the videos that could go. `labelled` holds the
+    moments the user labelled by the video's name, an empty list for a video
+    labelled without times; `protect` holds
     .gitignore-style patterns, see `Protected`.
 
     Returns the counts, `taken` for project names that exist already, `list`,
