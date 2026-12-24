@@ -221,7 +221,7 @@ The AI model can also find the long parts of a video in which nothing is going o
 
 **2.** Open the projects in LosslessCut, as in step 10, and correct the parts if you like. Then save with *File > Export project (LLC)* over the same file.
 
-**3.** Make a clip of each part that is left, or with `--join` after `cut` one video of all parts. The second line also lists the originals that now have a shorter version (add `--best` if you used it before), so that you can decide which to delete.
+**3.** Make a clip of each part that is left, or with `--join` after `cut` one video of all parts. The second line also lists the originals that now have a shorter version (add `--best` if you used it before), so that you can decide which to delete. Watch each one to its end first: a model picked them and can be wrong.
 
 ```powershell
 Get-ChildItem "C:/Users/Anna/Moments/short/*" -Include *-short*.llc,*-best*.llc | ForEach-Object { .\mm.cmd cut $_.FullName -o "C:/Users/Anna/Moments/short" }

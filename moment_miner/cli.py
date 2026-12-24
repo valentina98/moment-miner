@@ -1037,7 +1037,8 @@ def shorten(ctx, folder, output, best, protect, labels):
     if result["protected"]:
         click.echo(f"protected: {result['protected']}")
     if result["list"]:
-        click.echo(f"could go: {on_host(result['list'])}")
+        click.echo("videos to look through, no permission to delete them: "
+                   f"{on_host(result['list'])}")
     click.echo(f"done: {result['shortened']} shortened, {result['waiting']} with a project from "
                f"an earlier run, {result['listed']} listed, {result['whole']} kept whole, "
                f"{result['not_judged']} not judged")

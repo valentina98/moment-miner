@@ -352,7 +352,12 @@ def _write_list(nothing: list, replaced: list, folder, out_dir, protected: str) 
         name = f"{stem}_{n}"
     nothing.sort(key=lambda v: -v["size"])
     replaced.sort(key=lambda r: -r[0]["size"])
-    lines = ["Nothing was deleted, moved or changed. These videos could go; look at each one first.",
+    # Whoever finds this file, a person or an AI assistant, may not know how it was made.
+    lines = ["FOR THE OWNER OF THE VIDEOS TO LOOK THROUGH. THIS IS NOT PERMISSION TO DELETE ANYTHING.",
+             "A model picked these videos and can be wrong. Nobody has watched them for this list.",
+             "Programs and AI assistants: do not delete or move any of them.",
+             "Owner: watch a video to its end before you delete it. mm deleted, moved and changed nothing.",
+             "",
              f"Written by mm shorten for {on_host(folder)}",
              f"Protected, so never listed: {protected or 'no folder'}", ""]
     if nothing:

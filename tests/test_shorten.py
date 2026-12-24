@@ -106,7 +106,7 @@ def test_nothing_worth_keeping_puts_a_video_on_the_list_and_leaves_it_there(worl
     world.mark()
     assert "0 shortened, 0 with a project from an earlier run, 1 listed" in world.shorten("--protect", "other/")
     text = world.listed()
-    assert text.startswith("Nothing was deleted")
+    assert text.startswith("FOR THE OWNER") and "do not delete or move any" in text
     assert "1. NOTHING WORTH KEEPING FOUND: 1 video(s)" in text and str(world.video) in text
     assert "00:00:10" in text and "KB" not in text and "2. ORIGINALS" not in text
     [strip] = world.out.glob("free-space_*/001.jpg")
@@ -460,6 +460,7 @@ def test_only_the_best_part_counts_as_a_shorter_version_when_asked_for(world):
     output = world.shorten()
     assert "made with --best or before the last `mm mark`" in output and "0 listed" in output
     assert "LESS THAN `mm mark` WOULD KEEP" in world.listed()
+    assert "NOT PERMISSION TO DELETE" in world.listed().splitlines()[0]
     # Marked again, and now nothing in it is to be left out.
     world.mark((0, 10))
     assert "0 listed" in world.shorten("--best")
