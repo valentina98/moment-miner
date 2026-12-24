@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS transcripts (
     text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_transcripts_video ON transcripts(video_id);
+CREATE TABLE IF NOT EXISTS transcribed_videos (
+    video_id TEXT PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS model_settings (
     path TEXT NOT NULL,
     backend TEXT NOT NULL,
@@ -287,9 +290,10 @@ class Manifest:
         one set of segments, under the path indexed last, so when that is
         `path` the others have to be indexed again. A stopped --reindex leaves
         `path` without settings, but not without the time it was indexed."""
-        self.conn.execute(
-            "DELETE FROM transcripts WHERE video_id = ? AND NOT EXISTS"
-            " (SELECT 1 FROM videos WHERE id = ? AND path != ?)", (vid, vid, path))
+        for table in ("transcripts", "transcribed_videos"):
+            self.conn.execute(
+                f"DELETE FROM {table} WHERE video_id = ? AND NOT EXISTS"
+                " (SELECT 1 FROM videos WHERE id = ? AND path != ?)", (vid, vid, path))
         self.conn.execute(
             "DELETE FROM model_settings WHERE path IN"
             " (SELECT path FROM videos WHERE id = ? AND path != ?) AND indexed_at <"
@@ -411,12 +415,24 @@ class Manifest:
             )
 
     def add_transcript(self, vid: str, segments: list[tuple[float, float, str]]):
+        """Also notes that speech recognition ran: a video in which nobody
+        speaks leaves no transcript to show it."""
         with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO transcribed_videos VALUES (?)", (vid,))
             self.conn.execute("DELETE FROM transcripts WHERE video_id=?", (vid,))
             self.conn.executemany(
                 "INSERT INTO transcripts (video_id, start, end, text) VALUES (?,?,?,?)",
                 [(vid, s, e, t) for s, e, t in segments],
             )
+
+    def not_transcribed(self, folder: str | Path | None = None) -> list[sqlite3.Row]:
+        """The indexed videos, or those under folder, that speech recognition
+        never ran on."""
+        prefix = "" if folder is None else _prefix(folder)
+        return [r for r in self.conn.execute(
+                    "SELECT * FROM videos WHERE status='done' AND id NOT IN"
+                    " (SELECT video_id FROM transcribed_videos) ORDER BY path")
+                if r["path"].startswith(prefix)]
 
     def transcript_between(self, vid: str, t0: float, t1: float) -> str:
         rows = self.conn.execute(

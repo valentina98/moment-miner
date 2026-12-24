@@ -201,6 +201,27 @@ def test_a_changed_file_leaves_the_speech_of_its_copy(tmp_path):
     assert m.transcript_between(vid, 0.0, 8.0) == "hello"
 
 
+def test_a_video_is_transcribed_once_until_no_file_holds_its_content(tmp_path):
+    m, a = _indexed(tmp_path)
+    assert [r["path"] for r in m.not_transcribed()] == [a]
+    # Nobody speaks in it.
+    m.add_transcript(m.video(a)["id"], [])
+    assert m.not_transcribed(tmp_path / "archive") == []
+    (tmp_path / "other").mkdir()
+    b = tmp_path / "other" / "b.mp4"
+    shutil.move(a, b)
+    m.scan(b.parent)
+    m.forget(a)
+    m.mark_done(str(b), 10.0, SETTINGS)
+    assert m.not_transcribed() == []
+    # Gone and back, it has no transcript any more.
+    m.forget(str(b))
+    m.scan(b.parent)
+    m.mark_done(str(b), 10.0, SETTINGS)
+    assert [r["path"] for r in m.not_transcribed()] == [str(b)]
+    assert m.not_transcribed(tmp_path / "archive") == []
+
+
 def test_a_changed_file_is_indexed_again_by_every_model(tmp_path):
     m, path = _indexed(tmp_path)
     other = {**SETTINGS, "backend": "siglip"}
