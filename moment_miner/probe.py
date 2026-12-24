@@ -34,7 +34,9 @@ def probe(path: str) -> dict:
         "shot_at": (info["format"].get("tags") or {}).get("creation_time"),
         "width": v.get("width"),
         "height": v.get("height"),
+        "container": info["format"].get("format_name", ""),
         "codec": v.get("codec_name"),
+        "b_frames": bool(v.get("has_b_frames")),
         "profile": v.get("profile"),
         "bit_rate": int(v["bit_rate"]) if v.get("bit_rate") else None,
         "timecode": timecode,
@@ -57,6 +59,16 @@ def _duration_tag(stream: dict) -> float | None:
             except ValueError:
                 pass
     return None
+
+
+def has_picture(path: str) -> bool:
+    """Whether a file just written holds a video packet. ffmpeg calls one of
+    sound alone, or of nothing, a success."""
+    return bool(ffbin.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=size",
+         "-of", "csv=p=0", "-read_intervals", "%+#1", path],
+        capture_output=True, text=True,
+    ).stdout.strip())
 
 
 def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> float | None:
