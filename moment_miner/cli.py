@@ -1325,7 +1325,7 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
     else:
         rows = [{"id": s["id"], "t0": s["t0"], "t1": s["t1"], **axes,
                  "caption": cache.axes.joined(axes)}
-                for s in segments if (axes := cache.get(s))]
+                for s, axes in cache.searched(segments)]
     if not rows:
         raise click.ClickException(
             f"no captions in set {caption_set!r}; `mm status` lists the sets" if caption_set

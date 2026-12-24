@@ -322,11 +322,10 @@ def _take_caption(manifest: Manifest, row: dict, caption: str, own: dict) -> boo
 
 
 def _fill_captions(manifest: Manifest, cache: CaptionCache, rows: list[dict]) -> list[dict]:
-    """Put the stored captions into the rows of one video's segments; returns
+    """Put the stored captions into the rows of all segments of a video; returns
     the rows this changed, which are not written here."""
-    settled = cache.settled(rows[0]["video_id"])
-    return [r for r in rows if (axes := cache.get(r)) is not None
-            and _take_caption(manifest, r, *cache.axes.search_fields({**axes, **settled}))]
+    return [r for r, axes in cache.searched(rows)
+            if _take_caption(manifest, r, *cache.axes.search_fields(axes))]
 
 
 def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCache | None,

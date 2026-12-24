@@ -20,6 +20,7 @@ import re
 import sqlite3
 import time
 from abc import ABC, abstractmethod
+from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
@@ -618,10 +619,20 @@ class CaptionCache:
                  **(axes := _by_axis(rows)), "caption": self.axes.joined(axes)}
                 for rows in captions.values()]
 
-    def settled(self, video_id: str) -> dict[str, str]:
-        """The values that hold for a whole video, see `Axes.settled`. Worked
-        out on each reading, so that the captions stay as they were bought."""
-        return self.axes.settled(self.rows([video_id]))
+    def searched(self, segments: list[dict]) -> list[tuple[dict, dict[str, str]]]:
+        """The segments that have a caption, each with it as search reads it: a
+        value that the segments of a video agree on holds for all of them
+        (`Axes.settled`). Worked out on each reading, so that the captions stay
+        as they were bought."""
+        by_video = defaultdict(list)
+        for s in segments:
+            if axes := self.get(s):
+                by_video[s["video_id"]].append((s, axes))
+        out = []
+        for captioned in by_video.values():
+            settled = self.axes.settled([axes for _, axes in captioned])
+            out += [(s, {**axes, **settled}) for s, axes in captioned]
+        return out
 
     def sets(self) -> list[tuple[str, int]]:
         """Every caption set in the cache, with its number of captions."""

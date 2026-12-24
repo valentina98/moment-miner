@@ -1336,7 +1336,13 @@ def test_search_gets_the_settled_value_and_the_cache_keeps_what_was_bought(tmp_p
     assert (searched("sunny"), searched("overcast")) == (1, 1)
     run(bought[2:])
     assert (searched("sunny"), searched("overcast")) == (5, 0)
-    assert [r["light"] for r in CaptionCache(tmp_path / "data").rows()] == bought
+    cache = CaptionCache(tmp_path / "data")
+    assert [r["light"] for r in cache.rows()] == bought
+    # `mm probe` reads the same, and what is left of another --stride decides nothing.
+    segment = store.segments()[0]
+    for i in range(5):
+        cache.put(f"{segment['video_id']}:{i}.5", i + 0.5, i + 8.5, {"light": "night"}, "mock")
+    assert [axes["light"] for _, axes in cache.searched(store.segments())] == ["sunny"] * 5
 
 
 @requires_ffmpeg
