@@ -532,7 +532,11 @@ def _open_project(project: str | Path, find: Callable[[str | Path, str], str | N
     name."""
     named, segments = read_project(project)
     beside = os.path.dirname(on_host(named)) == os.path.dirname(on_host(project))
-    video = find(project, named) if find and beside else named
+    try:
+        video = find(project, named) if find and beside else named
+    except OSError as e:
+        raise click.ClickException(
+            f"{on_host(project)}: its video {on_host(named)} cannot be read ({e})") from e
     if not video or not os.path.isfile(video):
         why = ("is another one than it was written for" if os.path.isfile(named)
                else "is not there")

@@ -546,7 +546,8 @@ def test_a_new_project_leaves_what_was_cut_from_a_lost_one_known(world, change):
 
 
 @requires_ffmpeg
-def test_a_project_is_cut_from_its_own_video_and_not_from_one_of_that_name_beside_it(world):
+def test_a_project_is_cut_from_its_own_video_and_not_from_one_of_that_name_beside_it(
+        world, monkeypatch):
     other = world.video.parent / "cardB" / world.video.name
     other.parent.mkdir()
     subprocess.run(["ffmpeg", "-v", "error", "-i", str(world.video), "-c", "copy",
@@ -560,6 +561,14 @@ def test_a_project_is_cut_from_its_own_video_and_not_from_one_of_that_name_besid
     world.video.rename(world.data / "unplugged.mp4")
     assert "is another one than it was written for" in world.mm(
         "cut", project, "-o", world.data / "clips", code=1)
+
+    def damaged(path):
+        raise OSError("input/output error")
+
+    with monkeypatch.context() as m:
+        m.setattr("moment_miner.manifest.fingerprint", damaged)
+        assert "cannot be read (input/output error)" in world.mm(
+            "cut", project, "-o", world.data / "clips", code=1)
 
     # A project that mm did not write means the video beside it, indexed or not.
     project = project.rename(project.with_name("mine.llc"))
