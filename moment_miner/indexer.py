@@ -144,6 +144,7 @@ def index_pending(
     failed: dict[str, str] | None = None,
     max_duration: float | None = None,
     kept: set[str] = frozenset(),
+    gone: set[str] = frozenset(),
     log=print,
     progress=None,
 ) -> dict:
@@ -161,23 +162,27 @@ def index_pending(
 
     A video longer than `max_duration` seconds is left pending, so a run
     without the limit indexes it, and so is one whose id is in `kept`: by id,
-    because identical files share their segments."""
+    because identical files share their segments. `gone` holds the paths that
+    were not found before this run began; they are left as they are."""
     counts = {"indexed": 0, "errors": 0, "segments": 0, "too_long": 0,
               "partly_unreadable": 0, "not_found": 0, "speech_failed": 0}
     settings = index_settings(backend.name, win, stride, frames_per_window)
     failed = failed or {}
     videos = []
     for row in manifest.pending(settings, folder):
-        if row["id"] not in kept:
+        if row["id"] not in kept and row["path"] not in gone:
             videos.append(row)
     for i, row in enumerate(videos, 1):
         vid, path = row["id"], row["path"]
         t_start = time.time()
         try:
-            if path in failed:
+            try:
+                if path in failed:
+                    raise RuntimeError(failed[path])
+                info = probe(path)
+            except Exception:
                 log(f"[{i}/{len(videos)}] {on_host(path)}")
-                raise RuntimeError(failed[path])
-            info = probe(path)
+                raise
             duration = info["duration"]
             if max_duration is not None and duration > max_duration:
                 log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.1f}s): "
@@ -256,7 +261,7 @@ def index_pending(
             raise
         except Exception as e:
             log(f"    ERROR: {e}")
-            if not any(os.path.exists(p) for p in manifest.paths(folder)):
+            if _drive_gone(manifest, folder):
                 counts["not_found"] = len(videos) - i + 1
                 break
             manifest.mark_error(path, failed.get(path) or f"{type(e).__name__}: {e}")
@@ -264,6 +269,10 @@ def index_pending(
     if counts["segments"]:
         store.rebuild_fts()
     return counts
+
+
+def _drive_gone(manifest: Manifest, folder) -> bool:
+    return not any(os.path.exists(p) for p in manifest.paths(folder))
 
 
 def _add_transcript(manifest: Manifest, row, info: dict, asr_model: str) -> int:
@@ -277,22 +286,27 @@ def _add_transcript(manifest: Manifest, row, info: dict, asr_model: str) -> int:
     return len(lines)
 
 
-def add_speech(manifest: Manifest, videos: list, asr_model: str = "small", log=print) -> dict:
-    """Transcribe `videos`, all indexed without speech. `refresh_segments` then
-    puts the words into their segments, whose vectors stay as they are.
+def add_speech(manifest: Manifest, videos: list, folder=None, asr_model: str = "small",
+               log=print) -> dict:
+    """Transcribe `videos` of `folder`, all indexed without speech.
+    `refresh_segments` then puts the words into their segments, whose vectors
+    stay as they are. A drive that is gone ends it, see `index_pending`.
 
     One that fails stays marked as indexed, because a failed video is embedded
     again; without a transcript it comes back in the next run."""
-    counts = {"spoken": 0, "wordless": 0, "errors": 0}
+    counts = {"spoken": 0, "wordless": 0, "errors": 0, "not_found": 0}
     for i, row in enumerate(videos, 1):
         t_start = time.time()
         log(f"[{i}/{len(videos)}] {on_host(row['path'])} ({row['duration']:.0f}s): adding speech")
         try:
             lines = _add_transcript(manifest, row, probe(row["path"]), asr_model)
         except Exception as e:
+            log(f"    ERROR: {e}")
+            if _drive_gone(manifest, folder):
+                counts["not_found"] = len(videos) - i + 1
+                break
             manifest.speech_failed(row["id"], f"{type(e).__name__}: {e}")
             counts["errors"] += 1
-            log(f"    ERROR: {e}")
             continue
         counts["spoken" if lines else "wordless"] += 1
         log(f"    {lines} lines of speech in {time.time() - t_start:.1f}s")
