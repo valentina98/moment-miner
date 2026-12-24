@@ -87,6 +87,8 @@ An axis a prompt does not ask has no value. A reply that misses an asked axis is
 
 **The budget stops the run.** Each reply says how many tokens it used; `mm` prices them and adds them up, a second request for the same segment and a reply it then rejects included. Once the sum reaches `--paid-budget-usd`, no further request is sent: the command ends with one error line that gives the amount spent, and what was bought is kept. The same command run again starts a new budget and buys only what is missing. That includes a segment whose first reply lacked an axis just as the budget ran out: it is stored only after its second request, so its first is paid for twice. With `--force` every run starts again at the first video, so its budget has to cover the whole folder. A run that ends normally prints `spent: $…` as well.
 
+**One failed caption costs only its own segment.** When a request fails, or the stills of a segment cannot be read, the run goes on with the next segment. After three failures in a row it goes on with the next video, because the API or the drive is then probably down. A caption or a mark that cannot be stored, as on a full disk, ends the run at once, so that nothing more is paid for and lost. At the end the run says how many segments have no caption, and its exit code is 1; the same command without `--force` buys what is missing.
+
 **Without `--batch`, a run can pass the budget by the cost of one request**, because a request's cost is known only after its reply. For a default caption (an 8 s segment, eight 16:9 stills) that is at most $0.005 on Haiku 5.5 and $0.45 on Fable 5; nearly all of it is the 8,392-token reply limit, which an ordinary caption stays far under. For `mm mark` it grows with the video: the longest one request can hold, 81 minutes, costs at most about $0.21 on Haiku 5.5 and $4.30 on Fable 5. `mm mark` can pass the budget by two requests: a video whose first answer is "none" gets its second question even when the first one spent the budget, because one answer alone is not kept. A request that times out reports no tokens, so each of its three tries is counted as a reply of full length, without its prompt. That covers a caption, whose prompt costs far less than such a reply, but not `mm mark` on a long video, whose prompt is most of the cost. A try that is followed by an answer, and a request whose connection drops, are not counted; the Console shows the exact bill.
 
 The prices are a table in `moment_miner/captions.py` (`PRICES`). A model that is not in it is refused before the first request, with an error that names the models that are.
@@ -118,7 +120,7 @@ Thinking stays at the model's default, because less of it loses fields. Haiku 5.
 | Effort `low` | 13 of 30 | 112 | 1.4 |
 | Thinking off | 6 of 30 | 56 | 1.2 |
 
-Prices read from [Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing) 2026-12-22; re-check before a bulk run, and correct `PRICES` when one has changed, because the budget is counted with it. Prompt caching does not help — every image is unique. The Batch API's 50% does; `mm` does not use it yet.
+Prices read from [Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing) 2026-12-22; re-check before a bulk run, and correct `PRICES` when one has changed, because the budget is counted with it. Prompt caching does not help — every image is unique. The Batch API's 50% does: `--batch`.
 
 ## Running it
 
