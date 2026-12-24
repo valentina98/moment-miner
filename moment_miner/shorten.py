@@ -1,5 +1,5 @@
-"""What to keep of the indexed videos, from the seconds `mm mark` stored: a
-LosslessCut project of the parts worth keeping for each video, and a list of
+"""What to keep of the indexed videos, from the scores `mm mark` stored: a
+LosslessCut project of the best parts of each video, and a list of
 the videos that could go. It asks no model and deletes nothing. Whatever it
 cannot be sure about keeps a video off the list."""
 import functools
@@ -21,16 +21,12 @@ from .frames import extract_stills
 from .guard import output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import VIDEO_EXTS, Manifest, checksum
-from .marks import MarkStore
+from .marks import SHARE, MarkStore, with_room
 from .probe import probe
 from .timefmt import fmt_ts
 
-# Room before and after each part, as `mm search --pad` gives a hit. Two parts
-# at most twice this apart grow together.
-# revisit: a test against cuts made by hand
-PAD_S = 1.0
 # A video of which more than this is worth keeping stays as it is.
-# revisit: the same test
+# revisit: a test against cuts made by hand
 KEEP_WHOLE = 0.9
 # How far one cut may move a joined video's length: one frame, taken as 0.05 s
 # at least, because the frames of a phone video are not evenly spaced.
@@ -38,10 +34,6 @@ FRAME_S = 0.05
 STILL_SIDE = 480
 
 Spans = list[tuple[float, float]]
-
-
-def parts_to_keep(kept: list[tuple[int, int]], duration: float) -> Spans:
-    return merge_spans((max(0.0, a - PAD_S), min(duration, b + PAD_S)) for a, b in kept)
 
 
 def length(parts: Iterable[tuple[float, float]]) -> float:
@@ -167,7 +159,7 @@ def _why_not_judged(video, marks: MarkStore) -> str | None:
     st = os.stat(path)
     if video["status"] != "done" or (st.st_size, st.st_mtime) != (video["size"], video["mtime"]):
         return "changed since it was indexed, `mm index` its folder first"
-    if marks.kept(video["id"]) is None:
+    if marks.best(video["id"]) is None:
         return "not marked, `mm mark` it first"
     whole = {"video_id": video["id"], "t0": 0.0, "t1": video["duration"]}
     if video["unreadable_from"] is not None or marks.get(whole) is None:
@@ -179,7 +171,8 @@ def _outdated(row: dict, video, parts: Spans, labels: Spans, out_dir: Path) -> s
     """Why a joined video does not hold all that is worth keeping: the user or
     `mm mark` has found something that is not in it."""
     if lacks(row["found"], parts):
-        return ("was made before `mm mark` found more worth keeping; move it and its project "
+        return ("lacks some of the best parts, because it was made with a smaller --percent or "
+                "before the last `mm mark`; use the same --percent, or move it and its project "
                 "away and run this again")
     if lacks(row["parts"], labels):
         return "lacks a moment that you labelled"
@@ -227,12 +220,13 @@ def _fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
 
 def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: str | Path,
             labelled: dict[str, Spans] | None = None, protect: Iterable[str] = (),
-            log=print) -> dict:
+            share: float = SHARE, log=print) -> dict:
     """Write `<video>-short.llc` for each indexed video under `folder` that has
     parts worth keeping, and `free-space_<time>.txt` with the videos that could
     go. `labelled` holds the moments the user labelled by the video's name, an
     empty list for a video labelled without times; `protect` holds
-    .gitignore-style patterns, see `Protected`.
+    .gitignore-style patterns, see `Protected`; `share` is how much of each
+    video to keep, see `marks.best_seconds`.
 
     Returns the counts, `taken` for project names that exist already, `list`,
     the list's path or None, and `protected`, how many videos each pattern met."""
@@ -252,7 +246,7 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             log(f"not judged: {host}: {why}")
             result["not_judged"] += 1
             continue
-        parts = parts_to_keep(marks.kept(video["id"]), video["duration"])
+        parts = with_room(marks.best(video["id"], share), video["duration"])
         earlier = manifest.shorter_versions(video["id"])
         whole = None
         for row in earlier:

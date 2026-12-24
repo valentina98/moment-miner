@@ -12,7 +12,7 @@ from moment_miner import shorten as module
 from moment_miner.cli import main
 from moment_miner.manifest import Manifest
 from moment_miner.marks import MarkStore
-from moment_miner.shorten import Protected, fault_of, lacks, parts_to_keep
+from moment_miner.shorten import Protected, fault_of, lacks
 
 from .conftest import requires_ffmpeg
 
@@ -32,7 +32,8 @@ def world(tmp_path, synthetic_video):
             manifest.mark_done(p, 10.0, SETTINGS, **kw)
 
     def mark(*kept, judged=10.0, video=synthetic_video):
-        MarkStore(data).put(manifest.video(str(video))["id"], judged, list(kept), "mock")
+        scores = [9 * any(a <= s < b for a, b in kept) for s in range(10)]
+        MarkStore(data).put(manifest.video(str(video))["id"], judged, scores, "mock")
 
     def mm(*args, code=0):
         result = CliRunner().invoke(main, ["--data-dir", str(data), *map(str, args)])
@@ -73,15 +74,6 @@ def test_a_marker_the_shorter_version_lacks_keeps_the_original(world, marker, li
         "version": 2, "mediaFileName": world.video.name,
         "cutSegments": [{"start": marker, "name": "look here again"}]}))
     assert f"{listed} listed" in world.shorten()
-
-
-def test_a_part_gets_a_second_of_room_and_near_parts_become_one():
-    assert parts_to_keep([(5, 6)], 20.0) == [(4.0, 7.0)]
-    assert parts_to_keep([(0, 1), (19, 20)], 19.6) == [(0.0, 2.0), (18.0, 19.6)]
-    assert parts_to_keep([(5, 6), (7, 8)], 20.0) == [(4.0, 9.0)]
-    assert parts_to_keep([(5, 6), (8, 9)], 20.0) == [(4.0, 10.0)]  # no gap left to cut out
-    assert parts_to_keep([(5, 6), (9, 10)], 20.0) == [(4.0, 7.0), (8.0, 11.0)]
-    assert parts_to_keep([], 20.0) == []
 
 
 @requires_ffmpeg
@@ -384,6 +376,19 @@ def test_a_video_worth_keeping_almost_whole_is_left_as_it_is(world):
 
 
 @requires_ffmpeg
+def test_the_wanted_length_costs_no_other_answer(world, monkeypatch):
+    monkeypatch.setattr("moment_miner.marks.SHORTEST_S", 1.0)
+    MarkStore(world.data).put(world.manifest.video(str(world.video))["id"], 10.0,
+                              [0, 0, 9, 0, 0, 0, 0, 5, 0, 0], "mock")
+    assert "00:00:10 -> 00:00:03" in world.shorten("--percent", 30)
+    world.mm("cut", "--join", world.out / "test_video-short.llc", "-o", world.out)
+    assert "1 listed" in world.shorten("--percent", 30)
+    # The best 60% is more than the shorter version holds.
+    assert "a smaller --percent" in (output := world.shorten("--percent", 60))
+    assert "0 listed" in output
+
+
+@requires_ffmpeg
 def test_one_video_can_be_shortened_and_a_taken_name_is_not_replaced(world):
     other = world.video.with_name("other.mp4")
     subprocess.run(["ffmpeg", "-v", "error", "-i", str(world.video), "-c", "copy", "-t", "9.9",
@@ -465,7 +470,7 @@ def test_what_is_worth_keeping_is_compared_to_a_twentieth_of_a_second():
     ("the original can no longer be read", "its original, which cannot be read"),
     ("the project holds more now", "lacks parts that"),
     ("a project that cannot be read", "cannot be compared with"),
-    ("marked again", "before `mm mark` found more"),
+    ("marked again", "lacks some of the best parts"),
 ])
 def test_a_shorter_version_that_lacks_something_worth_keeping_lists_nothing(world, change, reason):
     world.joined()

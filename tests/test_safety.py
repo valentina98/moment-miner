@@ -66,8 +66,8 @@ def test_no_command_changes_anything_but_the_data_and_output_folders(
 
     short = out / "short"
     marks, manifest = MarkStore(data), Manifest(data / "manifest.db")
-    for name, kept in (("test_video", [(2, 3)]), ("second", [])):
-        marks.put(manifest.video(str(src / f"{name}.mp4"))["id"], 10.0, kept, "mock")
+    for name, scores in (("test_video", [0, 0, 9] + [0] * 7), ("second", [0] * 10)):
+        marks.put(manifest.video(str(src / f"{name}.mp4"))["id"], 10.0, scores, "mock")
     unchanged(before, "shorten", str(src), "-o", str(short))
     unchanged(before, "cut", "--join", str(short / "test_video-short.llc"), "-o", str(short))
     assert "2 listed" in unchanged(before, "shorten", str(src), "-o", str(short)).output

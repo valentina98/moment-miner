@@ -6,8 +6,9 @@ import pytest
 
 from .conftest import requires_ffmpeg
 from moment_miner.captions import CaptionCache, ClaudeCaptionBackend, MockCaptionBackend
-from moment_miner.marks import (COLS, THINKING_ROOM, TILE_H, TILE_W, MarkStore, grids, important,
-                                kept_numbers, sections)
+from moment_miner.marks import (COLS, THINKING_ROOM, TILE_H, TILE_W, MarkStore, best_seconds, grids,
+                                kept_numbers, read_scores, with_room)
+from moment_miner.shorten import length
 
 
 class Replies(MockCaptionBackend):
@@ -36,23 +37,52 @@ def _indexed(tmp_path, synthetic_video):
     return manifest, store
 
 
-def test_a_still_marks_the_segments_its_second_overlaps():
-    # Still 9 stands for second 8-9.
-    assert not important(0.0, 8.0, sections({9}))
-    assert important(4.0, 10.0, sections({9}))
-    assert important(0.0, 8.0, sections({8}))
-    assert not important(3.0, 7.0, sections({1, 2, 3, 8}))
+def _scores(n, **best):
+    """n seconds of score 1, with these seconds at these scores: s8=9."""
+    return [best.get(f"s{i}", 1) for i in range(n)]
+
+
+def test_the_best_seconds_fill_the_share_with_their_room():
+    assert parts(_scores(40, s20=9, s30=8), 0.25) == [(17.0, 24.0), (29.0, 32.0)]
+    assert length(parts(_scores(40, s20=9), 0.5)) == 20
+    # Room ends with the video, and parts whose room touches become one.
+    assert with_room([0, 19], 19.6) == [(0.0, 2.0), (18.0, 19.6)]
+    assert with_room([5, 7], 20.0) == [(4.0, 9.0)]
+    assert with_room([5, 8], 20.0) == [(4.0, 10.0)]
+    assert with_room([5, 9], 20.0) == [(4.0, 7.0), (8.0, 11.0)]
+
+
+def test_a_second_in_which_nothing_happens_never_fills_up_the_share():
+    assert parts([0] * 20 + [7] * 3 + [0] * 77, 0.5) == [(19.0, 24.0)]
+    assert parts([0] * 100, 0.5) == []
+
+
+def test_no_video_is_shortened_below_ten_seconds():
+    assert parts([3] * 8, 0.5) == [(0.0, 8.0)]
+    assert length(parts([3] * 12, 0.5)) == 10
+    assert length(parts([3] * 12, 1)) == 12
+
+
+def parts(scores, share):
+    return with_room(best_seconds(scores, float(len(scores)), share), float(len(scores)))
 
 
 def test_a_segment_past_what_the_model_saw_has_no_mark(tmp_path):
     marks = MarkStore(tmp_path)
-    marks.put("v", 20.0, [(0, 3)], "mock")
+    marks.put("v", 20.0, [9] * 3 + [0] * 17, "mock")
+    # The room around a second is no reason to buy a caption: second 3 is not marked.
+    assert marks.get({"video_id": "v", "t0": 3.0, "t1": 11.0}) is False
+    assert marks.get({"video_id": "v", "t0": 2.0, "t1": 10.0}) is True
     assert marks.get({"video_id": "v", "t0": 18.0, "t1": 20.0}) is False
     assert marks.get({"video_id": "v", "t0": 20.0, "t1": 22.0}) is None
 
 
-def test_neighbouring_stills_make_one_section():
-    assert sections({9, 2, 1, 3, 11}) == [(0, 3), (8, 9), (10, 11)]
+def test_a_reply_is_read_as_scored_stretches_or_refused():
+    assert read_scores("1-3:2\n4:9\n5-6:0", 6) == [2, 2, 2, 9, 0, 0]
+    assert read_scores(" 1 - 3: 2, 4\u20138:7 ", 6) == [2, 2, 2, 7, 7, 7]  # past the last still
+    for reply in ("1-3:2\n5-6:0", "2-6:1", "1-6", "1-6:10", "", "none", "Scores:\n1-6:3"):
+        with pytest.raises(ValueError):
+            read_scores(reply, 6)
 
 
 def test_a_reply_is_read_as_still_numbers_and_ranges_or_refused():
@@ -87,7 +117,7 @@ def test_marks_decide_which_segments_caption_only_marked_buys(tmp_path, syntheti
     assert spans == [(0.0, 8.0), (2.0, 10.0)]
 
     # Stills 9 and 10 cover seconds 8-10: only the later segment.
-    backend = Replies("9, 10")
+    backend = Replies("1-8:0\n9-10:7")
     counts = mark_indexed(manifest, store, backend, synthetic_video.parent,
                           data_dir=tmp_path / "data", log=lambda *a: None)
     assert counts == {"videos": 1, "reused": 0, "segments": 2, "important": 1, "nothing": 0,
@@ -98,7 +128,7 @@ def test_marks_decide_which_segments_caption_only_marked_buys(tmp_path, syntheti
     marks = MarkStore(tmp_path / "data")
     assert {(r["t0"], marks.get(r)) for r in store.segments()} == {(0.0, False), (2.0, True)}
 
-    assert marks.kept(store.segments()[0]["video_id"]) == [(8, 10)]
+    assert sorted(marks.best(store.segments()[0]["video_id"])) == [8, 9]
 
     # A video marked before is not asked again unless forced.
     lines = []
@@ -127,7 +157,7 @@ def test_marks_hold_for_another_window_without_another_request(tmp_path, synthet
     from moment_miner.indexer import caption_indexed, index_pending, mark_indexed
 
     manifest, store = _indexed(tmp_path, synthetic_video)
-    backend = Replies("9, 10")
+    backend = Replies("1-8:0\n9-10:7")
     mark_indexed(manifest, store, backend, synthetic_video.parent,
                  data_dir=tmp_path / "data", log=lambda *a: None)
     index_pending(manifest, store, MockBackend(), use_asr=False, win=2.0, stride=2.0,
@@ -177,7 +207,7 @@ def _question(tmp_path, synthetic_video, monkeypatch, *options):
 
     asked = []
     monkeypatch.setattr(MockCaptionBackend, "ask",
-                        lambda self, images, text, max_tokens: asked.append(text) or "1")
+                        lambda self, images, text, max_tokens: asked.append(text) or "1-10:6")
     _indexed(tmp_path, synthetic_video)
     result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "mark",
                                        str(synthetic_video.parent), "--model", "mock",
@@ -195,9 +225,12 @@ def test_the_parkour_profile_asks_in_the_words_that_were_measured(tmp_path, synt
         "bottom), from one 10-second parkour video, one still every second, numbered across all "
         "images; still k shows the moment k - 0.5 seconds into the video. An editor wants to cut "
         "this video down to the sections worth keeping: moves, tricks, anything a viewer would "
-        "want to see. Sections where nothing happens are not important, though a striking shot "
-        "can still be worth keeping. List the numbers of the stills worth keeping. Answer with "
-        "the numbers only, comma-separated, or \"none\".")
+        "want to see. Divide the whole video into stretches in which about the same thing "
+        "happens, none longer than 10 stills, and give each a score: 0 nothing happens, 3 "
+        "ordinary, 6 worth keeping, 9 the best moments of this video. Use the whole scale, and "
+        "judge each stretch against the rest of the video; a striking shot in which nothing "
+        "happens can score high too. Answer with the stretches only, from the first still to the "
+        "last without a gap, one per line, as first-last:score, for example 1-8:2")
 
 
 @requires_ffmpeg
@@ -236,7 +269,7 @@ def test_claude_backend_asks_with_the_images_the_text_and_the_token_limit():
 
 
 @requires_ffmpeg
-def test_a_reply_without_a_still_number_leaves_the_video_unmarked(tmp_path, synthetic_video):
+def test_a_reply_without_scores_leaves_the_video_unmarked(tmp_path, synthetic_video):
     """A refusal or a cut-off reply is not a judgment that nothing is worth
     keeping, so it must not mark every segment not important."""
     from moment_miner.indexer import mark_indexed
@@ -246,17 +279,17 @@ def test_a_reply_without_a_still_number_leaves_the_video_unmarked(tmp_path, synt
     counts = mark_indexed(manifest, store, Replies("I cannot tell from these stills."),
                           synthetic_video.parent, data_dir=tmp_path / "data", log=lines.append)
     assert counts["errors"] == 1 and counts["videos"] == 0
-    assert any("not a list of still numbers" in line for line in lines)
+    assert any("not a list of scores" in line for line in lines)
     marks = MarkStore(tmp_path / "data")
     assert {marks.get(r) for r in store.segments()} == {None}
 
 
 @requires_ffmpeg
-def test_two_answers_of_none_mark_a_video_as_holding_nothing(tmp_path, synthetic_video):
+def test_low_scores_and_an_answer_of_none_mark_a_video_as_holding_nothing(tmp_path, synthetic_video):
     from moment_miner.indexer import caption_indexed, mark_indexed
 
     manifest, store = _indexed(tmp_path, synthetic_video)
-    backend, lines, answered = Replies("none"), [], []
+    backend, lines, answered = Replies("1-10:5", "none"), [], []
     counts = mark_indexed(manifest, store, backend, synthetic_video.parent, footage="parkour",
                           keep="moves", data_dir=tmp_path / "data", log=lines.append,
                           answered=answered.append)
@@ -270,7 +303,7 @@ def test_two_answers_of_none_mark_a_video_as_holding_nothing(tmp_path, synthetic
     assert "not against" not in first
 
     marks = MarkStore(tmp_path / "data")
-    assert marks.kept(store.segments()[0]["video_id"]) == []
+    assert marks.best(store.segments()[0]["video_id"]) == []
     assert {marks.get(r) for r in store.segments()} == {False}
     assert mark_indexed(manifest, store, backend, synthetic_video.parent,
                         data_dir=tmp_path / "data", log=lambda *a: None)["reused"] == 1
@@ -280,18 +313,20 @@ def test_two_answers_of_none_mark_a_video_as_holding_nothing(tmp_path, synthetic
 
 
 @requires_ffmpeg
-@pytest.mark.parametrize("second, kept, errors", [
-    ("9, 10", [(8, 10)], 0),  # one answer that finds something is enough
+@pytest.mark.parametrize("second, best, errors", [
+    ("9, 10", [2, 8, 9], 0),  # a still it names counts, also with a score of 0
     ("I cannot tell.", None, 1),  # no answer: the video is not judged
 ])
-def test_one_answer_of_none_is_not_enough(tmp_path, synthetic_video, second, kept, errors):
+def test_low_scores_alone_do_not_say_that_a_video_holds_nothing(
+        tmp_path, synthetic_video, second, best, errors):
     from moment_miner.indexer import mark_indexed
 
     manifest, store = _indexed(tmp_path, synthetic_video)
-    counts = mark_indexed(manifest, store, Replies("none", second), synthetic_video.parent,
+    counts = mark_indexed(manifest, store, Replies("1-2:0\n3:4\n4-10:0", second), synthetic_video.parent,
                           data_dir=tmp_path / "data", log=lambda *a: None)
     assert (counts["nothing"], counts["errors"]) == (0, errors)
-    assert MarkStore(tmp_path / "data").kept(store.segments()[0]["video_id"]) == kept
+    stored = MarkStore(tmp_path / "data").best(store.segments()[0]["video_id"])
+    assert (stored and sorted(stored)) == best
 
 
 @requires_ffmpeg
@@ -304,7 +339,8 @@ def test_a_budget_spent_by_the_first_question_still_pays_for_the_second(tmp_path
 
     def create(**kwargs):
         asked.append(kwargs)
-        return types.SimpleNamespace(content=[types.SimpleNamespace(type="text", text="none")],
+        reply = "1-10:2" if len(asked) == 1 else "none"
+        return types.SimpleNamespace(content=[types.SimpleNamespace(type="text", text=reply)],
                                      usage=types.SimpleNamespace(input_tokens=1000, output_tokens=1))
 
     manifest, store = _indexed(tmp_path, synthetic_video)
@@ -316,7 +352,7 @@ def test_a_budget_spent_by_the_first_question_still_pays_for_the_second(tmp_path
     assert len(asked) == 2
     with pytest.raises(MissingCaptionCredentials, match="is reached"):
         backend.preflight()
-    assert MarkStore(tmp_path / "data").kept(store.segments()[0]["video_id"]) == []
+    assert MarkStore(tmp_path / "data").best(store.segments()[0]["video_id"]) == []
 
 
 @requires_ffmpeg
@@ -328,7 +364,7 @@ def test_a_still_that_does_not_decode_leaves_the_video_unmarked(tmp_path, synthe
     real = indexer.extract_stills
     monkeypatch.setattr(indexer, "extract_stills", lambda path, times, side: real(path, times, side)[1:])
     manifest, store = _indexed(tmp_path, synthetic_video)
-    backend = Replies("1, 2")
+    backend = Replies("1-10:6")
     counts = indexer.mark_indexed(manifest, store, backend, synthetic_video.parent,
                                   data_dir=tmp_path / "data", log=lambda *a: None)
     assert counts["errors"] == 1 and backend.asked == []
@@ -361,7 +397,7 @@ def test_the_tail_after_the_last_whole_second_gets_a_still(tmp_path, synthetic_v
                     "testsrc=duration=10.5:size=160x120:rate=10", "-c:v", "libx264",
                     "-preset", "ultrafast", str(clip)], check=True, capture_output=True)
     manifest, store = _indexed(tmp_path, clip)
-    backend = Replies("11")
+    backend = Replies("1-10:0\n11:7")
     counts = mark_indexed(manifest, store, backend, clip.parent,
                           data_dir=tmp_path / "data", log=lambda *a: None)
     assert counts["errors"] == 0 and "11 stills" in backend.asked[0][2]
@@ -384,7 +420,7 @@ def test_a_video_one_frame_over_a_whole_second_is_marked(tmp_path, synthetic_vid
                     "testsrc=duration=10.04:size=160x120:rate=25", "-c:v", "libx264",
                     "-preset", "ultrafast", str(clip)], check=True, capture_output=True)
     manifest, store = _indexed(tmp_path, clip)
-    backend = Replies("10")
+    backend = Replies("1-10:7")
     counts = mark_indexed(manifest, store, backend, clip.parent,
                           data_dir=tmp_path / "data", log=lambda *a: None)
     assert counts["errors"] == 0 and "10 stills" in backend.asked[0][2]
@@ -407,7 +443,7 @@ def test_a_store_that_cannot_be_written_stops_before_any_request(tmp_path, synth
     manifest, store = _indexed(tmp_path, synthetic_video)
     MarkStore(tmp_path / "data")
     _read_only(monkeypatch)
-    backend = Replies("1")
+    backend = Replies("1-10:7")
     with pytest.raises(RuntimeError, match="cannot write marks"):
         mark_indexed(manifest, store, backend, synthetic_video.parent,
                      data_dir=tmp_path / "data", log=lambda *a: None)
@@ -446,7 +482,7 @@ def test_a_video_too_long_for_one_request_is_not_asked_about(tmp_path, synthetic
     manifest, store = _indexed(tmp_path, synthetic_video)
     monkeypatch.setattr(indexer, "MAX_GRIDS", 0)
     asked = []
-    counts = indexer.mark_indexed(manifest, store, Replies("1"), synthetic_video.parent,
+    counts = indexer.mark_indexed(manifest, store, Replies("1-10:7"), synthetic_video.parent,
                                   data_dir=tmp_path / "data", log=lambda *a: None,
                                   confirm=asked.append)
     assert asked == [] and counts["errors"] == 1

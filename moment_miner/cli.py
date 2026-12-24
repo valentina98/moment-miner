@@ -656,14 +656,14 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
 @_yes_option
 @click.pass_obj
 def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, footage, keep, yes):
-    """Find which seconds of the indexed videos under FOLDER, or of one video,
-    are worth keeping, for `mm shorten` and `mm caption --only-marked`.
+    """Score every second of the indexed videos under FOLDER, or of one video,
+    for `mm shorten` and `mm caption --only-marked`.
 
     One request per video: the model sees the whole video as numbered grids
-    of one still a second (81 to an image) and names the stills worth
-    keeping, judged against the rest of the video. When it names none, a
-    second request asks whether the whole video can go; two answers of none
-    mark it as holding nothing worth keeping. About 59 image tokens a second
+    of one still a second (81 to an image) and scores each stretch from 0 to
+    9, judged against the rest of the video. When no stretch is worth
+    keeping, a second request asks whether the whole video can go, and only
+    then is it marked as holding nothing. About 59 image tokens a second
     of video and request on Claude 4.7 and later models; older ones see each
     grid shrunk to 1456x815.
     """
@@ -975,6 +975,9 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
 @click.argument("folder", type=UserPath(exists=True))
 @click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
               help="Folder for the projects and the list [default: DATA_DIR/cuts/shorten_<time>/].")
+@click.option("--percent", type=click.IntRange(1, 100), default=50, show_default=True,
+              help="How much of each video to keep at most, the best parts first. No video gets "
+                   "shorter than 10 s. Another value costs nothing.")
 @click.option("--protect", multiple=True, metavar="PATTERN",
               help="Never list a video that matches PATTERN, written as in .gitignore: a folder "
                    "name such as `family/`, a path in FOLDER or a whole path. Repeatable; a "
@@ -983,11 +986,11 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
               help="Labels CSV: a video in it is never listed as useless, nor when its shorter "
                    "version lacks a labelled moment [default: DATA_DIR/labels.csv].")
 @click.pass_context
-def shorten(ctx, folder, output, protect, labels):
-    """Turn what `mm mark` found worth keeping into shorter videos.
+def shorten(ctx, folder, output, percent, protect, labels):
+    """Turn the scores of `mm mark` into shorter videos.
 
     Writes one LosslessCut project per video under FOLDER, or for one video,
-    with only the parts worth keeping: check it in LosslessCut, then
+    with only its best parts: check it in LosslessCut, then
     `mm cut --join` makes one shorter video of it. Videos with nothing worth
     keeping, and originals whose shorter version is there and whole, go on a
     list, so that you can free the space. Spends nothing and deletes nothing.
@@ -1017,7 +1020,8 @@ def shorten(ctx, folder, output, protect, labels):
         guard.check_database(manifest.conn)
         result = run_shorten(manifest, MarkStore(data_dir), folder,
                              output or _cut_dir(data_dir, "shorten"),
-                             labelled=labelled, protect=protect, log=click.echo)
+                             labelled=labelled, protect=protect, share=percent / 100,
+                             log=click.echo)
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as e:
         raise click.ClickException(str(e)) from e
     if result["shortened"]:

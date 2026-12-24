@@ -36,8 +36,8 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 | `mm cut PROJECT.llc…` | cut every segment of a project into a clip, or with `--join` all of them into one video ([cutting](docs/cutting.md)) |
 | `mm locate -q QUERY -v VIDEO` | find where inside one video the action is ([cutting](docs/cutting.md#finding-the-cut-mm-locate)) |
 | `mm caption FOLDER` | describe each indexed segment in words, so that search finds it by word; paid, half the price with `--batch` ([captions](docs/captions.md)) |
-| `mm mark FOLDER` | find the seconds worth keeping in each video, for `mm shorten` and `mm caption --only-marked`; paid |
-| `mm shorten FOLDER` | write a project with only the parts worth keeping for each video, and list the videos that could go ([shortening](docs/shorten.md)) |
+| `mm mark FOLDER` | score every second of each video from 0 to 9, for `mm shorten` and `mm caption --only-marked`; paid |
+| `mm shorten FOLDER` | write a project with only the best parts of each video, and list the videos that could go ([shortening](docs/shorten.md)) |
 | `mm caption-compare SET SET…` | show several caption sets side by side for judging |
 | `mm caption-export [SET]` | write a caption set as a CSV file |
 | `mm caption-drop AXIS` | delete a caption part that is no longer in use ([captions](docs/captions.md#where-captions-live)) |

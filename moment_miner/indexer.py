@@ -23,8 +23,8 @@ from .frames import FRAME_H, FRAME_W, extract_stills, extract_windows
 from .guard import WriteRefused
 from .hostpaths import on_host
 from .manifest import Manifest
-from .marks import (COLS, MAX_GRIDS, NOTHING_PROMPT, PROMPT, TILE_W, MarkStore, ask,
-                    kept_numbers, sections)
+from .marks import (COLS, MAX_GRIDS, NOTHING_PROMPT, PROMPT, TILE_W, WORTH_KEEPING, MarkStore,
+                    ask, kept_numbers, read_scores)
 from .marks import still_times as mark_times
 from .motion import moving_fraction
 from .probe import last_frame_end, probe
@@ -620,13 +620,13 @@ def mark_indexed(
     confirm=None,
     answered=None,
 ) -> dict:
-    """Mark which segments are worth captioning, one request per video: the
-    model sees the whole video as numbered grids of one still a second and
-    names the stills worth keeping; a segment is important when one of them
-    falls in it. When it finds none, a second question asks whether the whole
-    video can go, and only two answers of "none" mark it as holding nothing.
+    """Score every second of each video, one request per video: the model sees
+    the whole video as numbered grids of one still a second. When no second is
+    worth keeping, a second question asks whether the whole video can go, and
+    only when that names no still is the video marked as holding nothing.
     A video marked before is not asked again unless `force`, whatever window it
-    is indexed with.
+    is indexed with. A segment is `important` when some of the best half of its
+    video falls in it.
 
     `confirm(stills)` is called once, before the first request, with the number
     of stills of each video to be asked about, and raises to ask nothing.
@@ -669,25 +669,28 @@ def mark_indexed(
             # later number onto the wrong second.
             if len(stills) != n:
                 raise RuntimeError(f"{len(stills)} of {n} stills decoded")
-            # A refusal or a cut-off reply is no judgment that nothing is worth
-            # keeping, so it raises and the video keeps the marks it had.
-            # The second question is asked even when the first spent the budget:
-            # its answer is not stored, so another run would buy it again.
-            for prompt in (PROMPT, NOTHING_PROMPT):
+
+            def reply_to(prompt):
                 try:
-                    reply = ask(backend, stills, dur, footage, keep, prompt)
+                    return ask(backend, stills, dur, footage, keep, prompt)
                 finally:
                     if answered:
                         answered(n)
-                kept = sections(kept_numbers(reply, n))
-                if kept:
-                    break
-            marks.put(rows[0]["video_id"], dur, kept, backend.name)
+
+            # A refusal or a cut-off reply is no judgment that nothing is worth
+            # keeping, so it raises and the video keeps the marks it had.
+            scores = read_scores(reply_to(PROMPT), n)
+            if max(scores) < WORTH_KEEPING:
+                # Asked even when the first question spent the budget: its answer
+                # is not stored, so another run would buy it again.
+                named = kept_numbers(reply_to(NOTHING_PROMPT), n)
+                scores = [max(s, int(k in named)) if named else 0 for k, s in enumerate(scores, 1)]
+            marks.put(rows[0]["video_id"], dur, scores, backend.name)
             important = sum(marks.get(r) for r in rows)
-            log(f"    {important} of {len(rows)} segments important" if kept else
+            log(f"    {important} of {len(rows)} segments important" if any(scores) else
                 "    nothing worth keeping, asked twice")
             counts["videos"] += 1
-            counts["nothing"] += not kept
+            counts["nothing"] += not any(scores)
             counts["segments"] += len(rows)
             counts["important"] += important
         except MissingCaptionCredentials:

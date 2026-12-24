@@ -210,9 +210,9 @@ Never send the file `.env` to anyone: whoever has the key can spend your credit.
 
 ## Optional: shorter versions of long videos, for a small price
 
-The AI model can also say which seconds of each video are worth keeping, for less than a cent for a video of a few minutes. This needs the key from above and sends still pictures too. Your videos stay as they are; the shorter versions are new files. More: [shortening](shorten.md), whose own commands are for Linux and macOS.
+The AI model can also say which parts of each video are the best, for less than a cent for a video of a few minutes. This needs the key from above and sends still pictures too. Your videos stay as they are; the shorter versions are new files. More: [shortening](shorten.md), whose own commands are for Linux and macOS.
 
-**1.** Ask which parts are worth keeping, and write one LosslessCut project for each video that can be shorter. Use a folder inside `Moments`:
+**1.** Ask how good each part is, and write one LosslessCut project with the best half of each video. For another length, add for example `--percent 30` to the second line. Use a folder inside `Moments`:
 
 ```powershell
 .\mm.cmd mark --allow-paid --paid-budget-usd 1

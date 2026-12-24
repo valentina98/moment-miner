@@ -116,11 +116,11 @@ ASK = $(if $(filter --yes,$(ARGS)),,-i)
 caption: image
 	$(RUN) $(ASK) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
 
-# Finds the seconds worth keeping, for `shorten` and `mm caption --only-marked`.
+# Scores every second of each video, for `shorten` and `mm caption --only-marked`.
 mark: image
 	$(RUN) $(ASK) $(IMAGE) mark "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(PROFILE_OPT) $(ARGS)
 
-# Projects of the parts worth keeping, and the list of videos that could go.
+# Projects of the best parts, ARGS="--percent 30" for less than half, and the list of videos that could go.
 shorten: image
 	$(RUN_NO_KEYS) $(IMAGE) shorten "/videos/$(SUB)" $(OUT_OPT) $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
 
