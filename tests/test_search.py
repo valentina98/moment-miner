@@ -31,15 +31,30 @@ def test_vector_and_fts_search(tmp_path):
     assert search("backflip", be, store, k=1)[0]["text"] == "backflip off wall"
 
 
+def _many(be, videos, segments):
+    return [dict(row, id=f"{video}:{row['t0']}", video_id=video, path=f"/x/{video}.mp4")
+            for video in (f"v{n}" for n in range(videos))
+            for row in _rows(be, [f"{video} jump {i}" for i in range(segments)])]
+
+
 def test_as_many_hits_as_asked_for_come_back_when_that_many_exist(tmp_path):
     """Neighbouring segments share half their time and become one hit, so 80
     hits need more than 80 segments looked at."""
     be = MockBackend()
     store = SegmentStore(tmp_path, be.name)
-    store.add([dict(row, id=f"{video}:{row['t0']}", video_id=video, path=f"/x/{video}.mp4")
-               for video in (f"v{n}" for n in range(80))
-               for row in _rows(be, [f"{video} runs up", f"{video} jumps"])])
-    assert len(search("jumps", be, store, k=80)) == 80
+    store.add(_many(be, videos=80, segments=2))
+    assert len(search("jump", be, store, k=80)) == 80
+
+
+def test_a_longer_list_adds_hits_below_and_leaves_the_first_ones_as_they_are(tmp_path):
+    be = MockBackend()
+    store = SegmentStore(tmp_path, be.name)
+    store.add(_many(be, videos=6, segments=60))
+    few, many = search("jump", be, store, k=10), search("jump", be, store, k=60)
+    assert many[:10] == few and len(many) == 60
+    for i, a in enumerate(many):
+        assert not any(a["video_id"] == b["video_id"] and a["t0"] < b["t1"] and b["t0"] < a["t1"]
+                       for b in many[:i])
 
 
 def test_a_new_table_is_searchable_before_its_index_is_rebuilt(tmp_path):
