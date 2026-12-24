@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 from collections import defaultdict
@@ -365,11 +366,13 @@ def merge_spans(spans) -> list[tuple[float, float]]:
 RANK = re.compile(r"#(\d+)\s*$")
 
 
-def read_project(project: str | Path) -> tuple[str, list[tuple[float, float | None, str]]]:
+def read_project(project: str | Path) -> tuple[str, list[tuple[float, float, str]]]:
     """A LosslessCut project's video and its segments as (start, end, name).
 
-    LosslessCut saves JSON5 and drops an end that runs to the video's end;
-    segments it would not export (`selected: false`) are left out here too.
+    LosslessCut saves JSON5; segments it would not export (`selected: false`)
+    are left out here too. One without an end is a marker, a point that ends
+    where it starts and that LosslessCut never exports; in a version 1 project,
+    older than markers, it runs to the video's end, returned as infinity.
     The video is resolved the way LosslessCut does, from the project's folder
     on the host, then mapped back into the container.
     """
@@ -379,9 +382,13 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float | No
             raise click.ClickException(f"{on_host(project)}: names no video (mediaFileName)")
         video = in_container(os.path.normpath(
             os.path.join(os.path.dirname(on_host(project)), data["mediaFileName"])))
-        segments = [(float(s.get("start", 0.0)),
-                     None if s.get("end") is None else float(s["end"]), str(s.get("name") or ""))
-                    for s in data.get("cutSegments", []) if s.get("selected", True)]
+        segments = []
+        for s in data.get("cutSegments", []):
+            start, end = float(s.get("start", 0.0)), s.get("end")
+            if end is None:
+                end = math.inf if data.get("version") == 1 else start
+            if s.get("selected", True):
+                segments.append((start, float(end), str(s.get("name") or "")))
     except (ValueError, TypeError, AttributeError, RecursionError) as e:
         # Not JSON5, or JSON5 of another shape or nested without end.
         raise click.ClickException(
@@ -406,8 +413,11 @@ def _open_project(project: str | Path, find: Callable[[str | Path, str], str | N
     except Exception as e:
         raise click.ClickException(
             f"{on_host(project)}: its video {on_host(video)} cannot be read ({e})") from e
-    return video, [(start, duration if end is None else min(end, duration), name)
-                   for start, end, name in segments]
+    segments = [(start, min(end, duration), name) for start, end, name in segments
+                if end != start]
+    if not segments:
+        raise click.ClickException(f"{on_host(project)}: has no segment to cut")
+    return video, segments
 
 
 def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
@@ -427,7 +437,7 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
         prefix = f"{int(rank.group(1)):02d}_" if rank else ""
         try:
             if end <= start:
-                raise ValueError(f"segment ends at {end:.3f} s, before its start")
+                raise ValueError(f"nothing to cut from {start:.3f} to {end:.3f} s")
             out, a0, a1 = export_clip(video, start, end, str(target), smart=smart,
                                       prefix=prefix, encode=encode)
             written.append((out, video, a0, a1))
@@ -451,10 +461,8 @@ def join_project(project: str | Path, out_dir: str | Path,
     for start, end, _ in segments:
         if end <= start:
             raise click.ClickException(
-                f"{on_host(project)}: segment ends at {end:.3f} s, before its start")
+                f"{on_host(project)}: nothing to cut from {start:.3f} to {end:.3f} s")
     parts = merge_spans((start, end) for start, end, _ in segments)
-    if not parts:
-        raise click.ClickException(f"{on_host(project)}: has no segment to join")
     out = str(output_folder(out_dir) / (Path(project).stem + Path(video).suffix))
     with _new_clip(out) as part:
         try:
