@@ -69,7 +69,6 @@ def search(
     backend: EmbeddingBackend,
     store: SegmentStore,
     k: int = 10,
-    candidates: int = 50,
     static: bool | None = None,
     static_max: float = STATIC_MAX,
     axes: tuple[str, ...] = (),
@@ -83,7 +82,9 @@ def search(
         # neither side rather than being guessed at.
         where = f"motion {'<' if static else '>='} {float(static_max)}"
     vec = backend.embed_text([query])[0]
-    hits = store.search(vec, query, k=candidates, where=where, axes=axes)
+    # More than k, because overlapping ones become one hit. Not fewer than 50:
+    # the two rankings are fused over these, so their number changes the order.
+    hits = store.search(vec, query, k=max(50, 5 * k), where=where, axes=axes)
     # Before merging: a merged hit can span a whole video, with too many words
     # to tell which part of it fits.
     if rerank and hits:

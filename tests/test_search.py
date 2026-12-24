@@ -31,6 +31,17 @@ def test_vector_and_fts_search(tmp_path):
     assert search("backflip", be, store, k=1)[0]["text"] == "backflip off wall"
 
 
+def test_as_many_hits_as_asked_for_come_back_when_that_many_exist(tmp_path):
+    """Neighbouring segments share half their time and become one hit, so 80
+    hits need more than 80 segments looked at."""
+    be = MockBackend()
+    store = SegmentStore(tmp_path, be.name)
+    store.add([dict(row, id=f"{video}:{row['t0']}", video_id=video, path=f"/x/{video}.mp4")
+               for video in (f"v{n}" for n in range(80))
+               for row in _rows(be, [f"{video} runs up", f"{video} jumps"])])
+    assert len(search("jumps", be, store, k=80)) == 80
+
+
 def test_a_new_table_is_searchable_before_its_index_is_rebuilt(tmp_path):
     """An index pass stopped before rebuild_fts leaves rows no full-text index
     covers; their words must still match."""
