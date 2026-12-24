@@ -3,7 +3,7 @@ rem Runs one mm command in Docker on Windows, which has no make: docs/windows.md
 rem A .cmd, because Windows does not run a .ps1 script unless its settings are changed.
 setlocal
 if not defined VIDEOS goto :novideos
-if not exist "%VIDEOS%\" goto :novideos
+if not "%~1"=="prune" if not exist "%VIDEOS%\" goto :novideos
 for %%I in ("%VIDEOS%") do set "SRC=%%~fI"
 rem Beside the videos, because a project finds its video only on its own drive.
 for %%I in ("%VIDEOS%\..\Moments") do set "OUT=%%~fI"
@@ -24,24 +24,33 @@ set "OUT=%DRIVE%%OUT:~1%"
 set "INSIDE=/videos/%DRIVE%%SRC:~2%"
 set "INSIDE=%INSIDE:\=/%"
 
+rem Only prune takes a folder that is gone; Docker would make it again.
+set "OPEN="
+if exist "%SRC%\" set OPEN=-v "%SRC%:%INSIDE%:ro"
+if "%~1"=="prune" goto :run
 if not exist "%OUT%\" mkdir "%OUT%" 2>nul
 if not exist "%OUT%\" goto :nomoments
+set OPEN=%OPEN% -v "%OUT%:/data/cuts"
 
+:run
 rem These work on a folder: the open one, or prune would offer to remove all others.
 set "FOLDER="
 for %%C in (index caption mark shorten annotate prune) do if "%~1"=="%%C" set FOLDER="%INSIDE%"
+rem Only these can use a key.
 set "KEYS="
-if exist "%~dp0.env" set KEYS=--env-file "%~dp0.env"
-docker run --rm --init -i %KEYS% ^
+for %%C in (search caption mark probe models) do if "%~1"=="%%C" if exist "%~dp0.env" set KEYS=--env-file "%~dp0.env"
+rem Without this, Docker adds advice of its own below every error.
+set "DOCKER_CLI_HINTS=false"
+rem --read-only: a file written outside the folders below would be lost without a word.
+docker run --rm --init -i --read-only --tmpfs /tmp %KEYS% ^
   -e "MM_HOST_PATHS=%HOSTS%/data/cuts=%OUT:\=/%" ^
-  -v "%SRC%:%INSIDE%:ro" ^
-  -v "%OUT%:/data/cuts" ^
+  %OPEN% ^
   -v moment-miner-data:/data ^
   -v moment-miner-models:/root/.cache ^
   moment-miner %* %FOLDER%
 set "RESULT=%errorlevel%"
 if "%~1"=="cut" if not "%RESULT%"=="0" (
-  echo mm.cmd opens one video folder at a time, now "%SRC%".
+  echo mm.cmd reads videos only from "%SRC%" and writes only to "%OUT%".
   echo To cut a video of another folder, set $env:VIDEOS to that folder and search again.
 )
 exit /b %RESULT%
