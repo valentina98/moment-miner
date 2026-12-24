@@ -159,19 +159,20 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     for parent, n in sorted(Counter(str(Path(p).parent) for p in skipped).items()):
         click.echo(f"skipped: {n} video(s) matching --skip in {on_host(parent)}")
     settings = index_settings(be.name, window, stride)
-    _report_stale_elsewhere(manifest, settings, folder)
     pending = manifest.pending(settings, folder)
     store, axis_store = SegmentStore(data_dir, be.name), AxisStore(data_dir)
     # The status is one for all models: a video that failed with another one
-    # can still hold segments of this one.
-    again = [] if yes else [r for r in pending
-                            if (r["status"] == "done" or manifest.settings_differ(r, settings))
-                            and (max_duration is None or r["duration"] <= max_duration)]
+    # can still hold segments of this one, and so can a new copy of a video.
+    again = [] if yes or reindex else [
+        r for r in pending
+        if (r["status"] == "done" or manifest.settings_differ(r, settings))
+        and (max_duration is None or r["duration"] <= max_duration)]
     if again and store.count():
         # A model that holds segments of a video but no settings for them
-        # indexed the file as it was before: they are wrong, so no question.
-        held = {s["path"] for s in store.segments()}
-        again = [r for r in again if r["path"] not in held
+        # indexed the file as it was before, or was stopped while it replaced
+        # them, maybe under a copy's path: they are wrong, so no question.
+        held = {v for s in store.segments() for v in (s["path"], s["video_id"])}
+        again = [r for r in again if held.isdisjoint((r["path"], r["id"]))
                  or manifest.recorded_settings(r["path"], be.name)]
     kept = set()
     if again and not _index_again(manifest, data_dir, be, again, settings, asr, estimate):
@@ -222,6 +223,8 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     if refreshed:
         click.echo(f"refreshed: {refreshed} segment(s) indexed earlier took the captions and "
                    "speech stored since")
+    # At the end, because a copy elsewhere takes over what this run indexed.
+    _report_stale_elsewhere(manifest, settings, folder)
     took = f"; took {minutes:.1f} min"
     if eta is not None:
         took += f", estimated {eta / 60:.1f}"
@@ -320,9 +323,11 @@ def _index_again(manifest, data_dir, be, again, settings, asr, estimate) -> bool
     from .indexer import windows
 
     reasons = Counter((manifest.why_pending(r, settings),
-                       manifest.recorded_settings(r["path"], be.name) is not None) for r in again)
-    for (reason, replaces), n in reasons.items():
-        click.echo(f"indexed earlier: {n} video(s) need indexing again ({reason})"
+                       manifest.recorded_settings(r["path"], be.name) is not None,
+                       r["status"] == "pending") for r in again)
+    for (reason, replaces, new_copy), n in reasons.items():
+        click.echo(f"indexed earlier{' as an identical file elsewhere' if new_copy else ''}: "
+                   f"{n} video(s) need indexing again ({reason})"
                    + (", which replaces the segments they have" if replaces else ""))
     takes = ""
     if estimate:

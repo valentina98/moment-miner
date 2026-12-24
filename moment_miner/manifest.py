@@ -250,9 +250,9 @@ class Manifest:
                 else:
                     counts["new"] += 1
                 self.conn.execute(
-                    "INSERT OR REPLACE INTO videos (path, id, size, mtime, status)"
-                    " VALUES (?, ?, ?, ?, 'pending')",
-                    (str(p), vid, st.st_size, st.st_mtime),
+                    "INSERT OR REPLACE INTO videos (path, id, size, mtime, duration, status)"
+                    " VALUES (?, ?, ?, ?, (SELECT MAX(duration) FROM videos WHERE id = ?), 'pending')",
+                    (str(p), vid, st.st_size, st.st_mtime, vid),
                 )
         prefix = _prefix(folder)
         known = [r["path"] for r in self.conn.execute("SELECT path FROM videos ORDER BY path")
@@ -319,12 +319,15 @@ class Manifest:
                 (under, backend))
 
     def forget_settings(self, path: str, backend: str):
-        """`backend`'s segments of `path` are not to be relied on until its
-        next `mark_done`, and a run that stops before it is taken up again."""
+        """`backend`'s segments of `path`, which are also those of identical
+        files, are not to be relied on until its next `mark_done`, and a run
+        that stops before it is taken up again."""
         with self.conn:
             self.conn.execute("UPDATE videos SET status = 'pending' WHERE path = ?", (path,))
             self.conn.execute(
-                "DELETE FROM model_settings WHERE path = ? AND backend = ?", (path, backend))
+                "DELETE FROM model_settings WHERE backend = ? AND path IN"
+                " (SELECT path FROM videos WHERE id = (SELECT id FROM videos WHERE path = ?))",
+                (backend, path))
 
     def pending(
         self, settings: dict | None = None, folder: str | Path | None = None
@@ -384,16 +387,22 @@ class Manifest:
         return recorded is not None and not _settings_match(recorded, settings)
 
     def recorded_settings(self, path: str, backend: str) -> sqlite3.Row | None:
-        """What `backend` last indexed `path` under, or None if it has not."""
+        """What `backend` last indexed `path` or an identical file under, or
+        None if it has not."""
         return self.conn.execute(
-            "SELECT * FROM model_settings WHERE path=? AND backend=?", (path, backend)
+            "SELECT model_settings.* FROM model_settings JOIN videos USING (path)"
+            " WHERE model_settings.backend=? AND id=(SELECT id FROM videos WHERE path=?)",
+            (backend, path)
         ).fetchone()
 
     def mark_done(self, path: str, duration: float, settings: dict,
                   unreadable_from: float | None = None):
         """`unreadable_from` is the second at which the file breaks off, None
         for a whole one. Both are done: reading an unchanged file again would
-        find the same break."""
+        find the same break.
+
+        Identical files share one set of segments, so the settings count for
+        each of them that is indexed."""
         now = time.time()
         with self.conn:
             self.conn.execute(
@@ -402,10 +411,14 @@ class Manifest:
                 (duration, settings["backend"], now, unreadable_from, path),
             )
             self.conn.execute(
+                "UPDATE videos SET duration=? WHERE id=(SELECT id FROM videos WHERE path=?)",
+                (duration, path))
+            self.conn.execute(
                 "INSERT OR REPLACE INTO model_settings"
                 f" (path, {', '.join(SETTINGS_COLUMNS)}, indexed_at)"
-                f" VALUES ({', '.join('?' * (len(SETTINGS_COLUMNS) + 2))})",
-                (path, *(settings[c] for c in SETTINGS_COLUMNS), now),
+                f" SELECT path, {'?, ' * len(SETTINGS_COLUMNS)}indexed_at FROM videos"
+                " WHERE status='done' AND id=(SELECT id FROM videos WHERE path=?)",
+                (*(settings[c] for c in SETTINGS_COLUMNS), path),
             )
 
     def mark_error(self, path: str, error: str):
