@@ -67,6 +67,16 @@ def test_scan_skips_clips_the_tool_exported(tmp_path):
 LLC_PATTERNS = ["*-??.??.??.*-??.??.??.*", "*-merged-[0-9]*"]
 
 
+def test_scan_leaves_out_the_recycle_bin_of_a_windows_drive(tmp_path):
+    """Windows spells the folder differently from drive to drive."""
+    for folder in ("$RECYCLE.BIN/S-1-5-21", "$Recycle.Bin", "System Volume Information", "Holiday"):
+        (tmp_path / "drive" / folder).mkdir(parents=True)
+        _fake_video(tmp_path / "drive" / folder / "$RAB12.mp4")
+    m = Manifest(tmp_path / "mm.db")
+    assert m.scan(tmp_path / "drive")["new"] == 1
+    assert m.paths() == [str(tmp_path / "drive" / "Holiday" / "$RAB12.mp4")]
+
+
 def test_scan_skips_matching_videos_and_lists_them(tmp_path):
     archive = tmp_path / "archive"
     (archive / "edited").mkdir(parents=True)
