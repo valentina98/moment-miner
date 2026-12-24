@@ -211,15 +211,18 @@ class Manifest:
         return self.conn.execute("SELECT 1 FROM cut_videos WHERE video_id = ?",
                                  (video_id,)).fetchone() is not None
 
-    def find_video(self, project: str | Path, name: str) -> str | None:
-        """The indexed video called `name` that a project is about: the one
-        `mm shorten` or `mm best` wrote the project for, else the only one of
-        that name."""
-        rows = [r for r in self.conn.execute("SELECT id, path FROM videos ORDER BY path")
-                if Path(r["path"]).name == name and Path(r["path"]).is_file()]
+    def find_video(self, project: str | Path, beside: str) -> str | None:
+        """The video a project is about that names only its file, so `beside`
+        itself. The one `mm shorten` or `mm best` wrote the project for, also
+        when another video of that name lies there. For any other project the
+        file there, else the only indexed video of that name."""
         known = self.conn.execute(
             f"SELECT video_id FROM ({_PROJECTS}) WHERE project = ?",
             (on_host(Path(project).resolve()),)).fetchone()
+        if os.path.isfile(beside) and (not known or fingerprint(beside) == known["video_id"]):
+            return beside
+        rows = [r for r in self.conn.execute("SELECT id, path FROM videos ORDER BY path")
+                if Path(r["path"]).name == Path(beside).name and Path(r["path"]).is_file()]
         if known:
             rows = [r for r in rows if r["id"] == known["video_id"]]
         return rows[0]["path"] if len({r["id"] for r in rows}) == 1 else None
@@ -235,6 +238,10 @@ class Manifest:
             "SELECT * FROM shorter_versions WHERE video_id = ? ORDER BY project", (video_id,))
         return [{"project": r["project"], "found": spans_from(r["found"]),
                  "files": files(r["project"])} for r in rows.fetchall()]
+
+    def best_projects(self, video_id: str) -> list[str]:
+        return [r["project"] for r in self.conn.execute(
+            "SELECT project FROM best_projects WHERE video_id = ?", (video_id,))]
 
     def projects_of_others(self, video_id: str) -> list[str]:
         """The projects `mm shorten` and `mm best` wrote for any other video."""

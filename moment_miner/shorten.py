@@ -176,7 +176,8 @@ def _why_not_judged(video, marks: MarkStore) -> str | None:
     return None
 
 
-def _outdated(row: dict, video, parts: Spans, labels: Spans, out_dir: Path) -> str | None:
+def _outdated(row: dict, video, parts: Spans, labels: Spans, out_dir: Path,
+              best: Iterable[str]) -> str | None:
     """Why a shorter version does not hold all that is worth keeping: the user
     or `mm mark` has found something that is not in it."""
     if lacks(row["found"], parts):
@@ -190,6 +191,7 @@ def _outdated(row: dict, video, parts: Spans, labels: Spans, out_dir: Path) -> s
     # LosslessCut saves changes as `<video>-proj.llc`, beside the video or in
     # its working directory, which nothing tells us: these are the likely ones.
     saved = {folder / f"{path.stem}-proj.llc" for folder in (project.parent, out_dir)}
+    saved |= {Path(in_container(p)) for p in best}
     projects = dict(_projects_beside(path))
     for f in (project, *sorted(saved)):
         if f.is_file():
@@ -271,16 +273,18 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
         mark = marks.of(video["id"])
         parts = worth_keeping(mark, video["duration"])
         earlier = manifest.shorter_versions(video["id"])
-        whole = None
+        whole, faults = None, []
         for row in earlier if list_originals else ():
             if not row["files"]:
                 continue
-            why = _outdated(row, video, parts, labelled.get(Path(path).name, []),
-                            out_dir) or _fault(manifest, path, row, log)
+            why = _outdated(row, video, parts, labelled.get(Path(path).name, []), out_dir,
+                            manifest.best_projects(video["id"])) or _fault(manifest, path, row, log)
             if not why:
                 whole = row
                 break
-            log(f"not listed: {host}: its shorter version from {row['project']} {why}")
+            faults.append(f"not listed: {host}: its shorter version from {row['project']} {why}")
+        for fault in faults if not whole else ():
+            log(fault)
         # A list looks at the files of a shorter version closely; without one it
         # is enough that they are there.
         waiting = next((r for r in earlier if (os.path.isfile(in_container(r["project"]))
@@ -309,10 +313,16 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
         elif waiting:
             if not waiting["files"]:
                 log(f"waits for `mm cut`: {waiting['project']}")
+            elif not os.path.isfile(in_container(waiting["project"])):
+                log(f"{host} has a shorter version already, whose project is gone: "
+                    + ", ".join(f["file"] for f in waiting["files"]))
             result["waiting"] += 1
         else:
-            # A name an earlier run gave another video is numbered past.
+            # Numbered past the names that earlier runs gave other videos, and those
+            # of projects that are gone: what was cut from them stays known.
             others = [in_container(p) for p in manifest.projects_of_others(video["id"])]
+            others += [p for r in earlier if r["files"]
+                       and not os.path.isfile(p := in_container(r["project"]))]
             # `make` takes no path that holds a space.
             name = f"{Path(path).stem}-short".replace(" ", "_")
             project = project_file(out_dir, name, others)

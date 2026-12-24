@@ -216,9 +216,6 @@ def test_a_shorter_version_moved_into_the_footage_is_never_listed(world):
     assert f"not judged: {best}: was cut by `mm cut` itself" in output and "0 listed" in output
 
     # Also when the same project was joined again since.
-    world.mark((2, 3), (8, 9))
-    (world.out / "test_video-short.llc").unlink()
-    world.shorten()
     world.mm("cut", "--join", world.out / "test_video-short.llc", "-o", world.out)
     output = world.shorten()
     assert f"not judged: {best}: was cut by `mm cut` itself" in output and "1 listed" in output
@@ -512,6 +509,7 @@ def test_no_list_is_written_unless_asked_for(world, monkeypatch):
     project.unlink()
     output = world.mm("shorten", world.video.parent, "-o", world.out)
     assert "0 shortened, 1 with a project" in output and not project.exists()
+    assert f"whose project is gone: {world.out / 'test_video-short.mp4'}" in output
     monkeypatch.undo()
     assert "1 listed" in world.shorten()
 
@@ -527,6 +525,45 @@ def test_files_cut_from_an_earlier_project_do_not_count_for_a_new_one(world, mon
         world.shorten(code=1)
     assert not project.exists()
     assert "0 listed" in world.shorten()
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("change", ["marked again", "its folder is not there"])
+def test_a_new_project_leaves_what_was_cut_from_a_lost_one_known(world, change):
+    """Also in a run without the list, which does not look at the files closely."""
+    world.joined()  # holds 1-4 and 6-9 s
+    (world.out / "test_video-short.llc").unlink()
+    away = world.out.rename(world.out.with_name("away"))
+    if change == "marked again":
+        away.rename(world.out)
+        world.mark((2.5, 3), (7, 8))
+    assert "1 shortened" in world.mm("shorten", world.video.parent, "-o", world.out)
+    assert [p.name for p in world.out.glob("*.llc")] == ["test_video-short_2.llc"]
+    if away.exists():
+        (away / "test_video-short.mp4").rename(world.out / "test_video-short.mp4")
+    output = world.shorten()
+    assert "1 listed" in output and "not listed" not in output
+
+
+@requires_ffmpeg
+def test_a_project_is_cut_from_its_own_video_and_not_from_one_of_that_name_beside_it(world):
+    other = world.video.parent / "cardB" / world.video.name
+    other.parent.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(world.video), "-c", "copy",
+                    "-metadata", "title=another", str(other)], check=True)
+    world.index()
+    world.mark((2, 3))
+    world.mm("best", world.video, "-o", other.parent)
+    project = other.parent / "test_video-best.llc"
+    _llc(project, world.video.name, (1.0, 4.0))
+    assert f"<- {world.video} " in world.mm("cut", project, "-o", world.out)
+    world.video.rename(world.data / "unplugged.mp4")
+    assert "is another one than it was written for" in world.mm(
+        "cut", project, "-o", world.data / "clips", code=1)
+
+    # A project that mm did not write means the video beside it, indexed or not.
+    project = project.rename(project.with_name("mine.llc"))
+    assert f"<- {other} " in world.mm("cut", project, "-o", world.data / "clips")
 
 
 @requires_ffmpeg
@@ -611,6 +648,7 @@ def test_what_is_worth_keeping_is_compared_to_a_twentieth_of_a_second():
     ("the original can no longer be read", "its original, which cannot be read"),
     ("the project holds more now", "lacks parts that"),
     ("a project that cannot be read", "cannot be compared with"),
+    ("the best part, corrected by hand", "lacks parts that"),
     ("marked again", "lacks some of what this run keeps"),
 ])
 def test_a_shorter_version_that_lacks_something_worth_keeping_lists_nothing(world, change, reason):
@@ -629,6 +667,12 @@ def test_a_shorter_version_that_lacks_something_worth_keeping_lists_nothing(worl
         _llc(world.out / "test_video-short.llc", world.video, (1.0, 4.0), (6.0, None))
     elif change.startswith("a project"):
         world.video.with_name("test_video-proj.llc").write_text("{broken")
+    elif "best" in change:
+        world.mm("best", world.video, "-o", world.data / "elsewhere")
+        assert "1 listed" in world.shorten()
+        for f in world.out.glob("free-space_*"):
+            f.unlink()
+        _llc(world.data / "elsewhere" / "test_video-best.llc", world.video, (1.0, 5.0))
     else:
         world.mark((2, 3), (4, 5))
     output = world.shorten()
