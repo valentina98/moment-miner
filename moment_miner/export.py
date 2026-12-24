@@ -229,10 +229,10 @@ def _mark_open_gops(container, start: float, end: float) -> None:
     from av.bitstream import BitStreamFilterContext
     from smartcut.nal_tools import get_h264_nal_unit_type
 
-    shown = [float(t) for t in container.gop_start_times_pts_s]
+    shown = np.array([float(t) for t in container.gop_start_times_pts_s])
     first = int(np.searchsorted(shown, start, side="right")) - 1
     seen = set()
-    with av.open(container.path) as source:
+    with av.open(container.path, metadata_errors="ignore") as source:
         video = source.streams.video[0]
         annexb = BitStreamFilterContext("h264_mp4toannexb", video)
         if first > 0:
@@ -305,9 +305,15 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
             return near
         # With only keyframes, as in ProRes, the next frame's time gives the
         # same picture and leaves nothing to encode, which smartcut cannot do
-        # in every such codec.
+        # in most such codecs. Behind a frame that is held for longer, it would
+        # give the clip another length, so there H.264 and HEVC are encoded, and
+        # the others fail once it is a second or more.
         if only_keyframes:
-            return times[i] - container.start_time if i < len(times) else container.duration
+            following = times[i] - container.start_time if i < len(times) else container.duration
+            held = (Fraction(3, 2) / container.video_stream.guessed_rate
+                    if source_codec in ("h264", "hevc") else 1)
+            if following - t < held:
+                return following
         return t
 
     def keep_date(output):
@@ -318,6 +324,7 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
         return _NoPackets()
 
     try:
+        source_codec = container.video_stream.codec_context.name
         only_keyframes = len(container.video_keyframe_indices) == len(container.video_frame_times)
         asked, spans = spans, [(exact(start), exact(end)) for start, end in spans]
         for (start, end), (a, b) in zip(spans, asked):
@@ -345,7 +352,10 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
     finally:
         container.close()
     if failure is not None:
-        raise RuntimeError(f"smart cut failed: {failure}; try single clips with --re-encode") from failure
+        way_out = "" if isinstance(failure, OSError) else (
+            "; try single clips with --re-encode"
+            + ("" if source_codec in _SOURCE_CODEC else " --codec prores"))
+        raise RuntimeError(f"smart cut failed: {failure}{way_out}") from failure
 
 
 def _reencode(path: str, start: float, end: float, out: str, encode: Encode,

@@ -447,9 +447,61 @@ def test_a_prores_cut_between_two_frames_starts_and_ends_at_the_next(tmp_path, t
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("start, end", [(2, 6), (6, 12)])
+def test_a_cut_beside_a_frame_held_for_seconds_is_as_long_as_asked(tmp_path, start, end):
+    """The frame at 4 s stays until 10 s."""
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=14:size=192x128:rate=25",
+         "-f", "lavfi", "-i", "sine=duration=14", "-vf", "select='not(between(t,4.01,9.99))'",
+         "-fps_mode", "vfr", "-c:v", "libx264", "-g", "1", "-c:a", "aac", str(tmp_path / "held.mp4")],
+        check=True, capture_output=True)
+    out, _, _ = export_clip(str(tmp_path / "held.mp4"), start, end, str(tmp_path / "clip.mp4"))
+    sound = float(subprocess.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration",
+         "-of", "csv=p=0", out], capture_output=True, text=True, check=True).stdout)
+    assert abs(sound - (end - start)) < 0.05
+
+
+@requires_ffmpeg
+def test_prores_is_cut_where_its_picture_ends_before_its_sound_but_not_beside_a_held_frame(tmp_path):
+    """The picture ends at 2 s, the sound at 2.1; the frame at 3 s stays until 6 s."""
+    for name, picture, sound, frames in (("tail.mov", 2, 2.1, "1"),
+                                         ("held.mov", 7, 7, "not(between(t,3.01,5.99))")):
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi",
+             "-i", f"testsrc2=duration={picture}:size=192x128:rate=25",
+             "-f", "lavfi", "-i", f"sine=duration={sound}", "-vf", f"select='{frames}'",
+             "-fps_mode", "vfr", "-c:v", "prores_ks", "-c:a", "pcm_s16le", str(tmp_path / name)],
+            check=True, capture_output=True)
+    out, _, _ = export_clip(str(tmp_path / "tail.mov"), 1, 2, str(tmp_path / "clip.mov"))
+    assert len(_frame_times(out)) == 25
+    with pytest.raises(RuntimeError, match="smart cut failed: .*; try single clips with --re-encode$"):
+        export_clip(str(tmp_path / "held.mov"), 4, 7, str(tmp_path / "no.mov"))
+
+
+@requires_ffmpeg
+def test_a_title_in_another_encoding_does_not_stop_a_cut(tmp_path):
+    video = _made(tmp_path, "cafe.mp4", "-c:v", "libx264", "-g", "25", "-metadata", b"title=Caf\xe9")
+    out, _, _ = export_clip(str(video), 1.2, 3.32, str(tmp_path / "clip.mp4"))
+    assert _closest(_frames(out), _frames(video)) == list(range(30, 83))
+
+
+@requires_ffmpeg
+def test_a_full_disk_is_not_answered_with_another_way_to_cut(tmp_path, fast_video, monkeypatch):
+    def full(*_, **__):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("smartcut.cut_video.smart_cut", full)
+    with pytest.raises(RuntimeError, match=r"smart cut failed: .*No space left on device$"):
+        export_clip(str(fast_video), 1.0, 2.0, str(tmp_path / "clip.mp4"))
+
+
+@requires_ffmpeg
 def test_a_cut_that_smartcut_cannot_do_names_the_way_out(tmp_path):
     video = _made(tmp_path, "dnx.mov", "-frames:v", "50", "-c:v", "dnxhd",
                   "-profile:v", "dnxhr_sq", "-pix_fmt", "yuv422p")
-    with pytest.raises(RuntimeError, match="smart cut failed: .*; try single clips with --re-encode"):
+    with pytest.raises(RuntimeError, match="; try single clips with --re-encode --codec prores$"):
         export_clip(str(video), 0.5, 1.0, str(tmp_path / "clip.mov"))
     assert list(tmp_path.iterdir()) == [video]
+    out, _, _ = export_clip(str(video), 0.52, 1.0, str(tmp_path / "clip.mov"), encode=Encode(codec="prores"))
+    assert _closest(_frames(out), _frames(video)) == list(range(13, 25))
