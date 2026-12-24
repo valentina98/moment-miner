@@ -1,3 +1,4 @@
+import json
 import subprocess
 
 import numpy as np
@@ -6,7 +7,7 @@ from click.testing import CliRunner
 
 from moment_miner.cli import main
 from moment_miner.export import Encode, export_clip, shift_timecode
-from moment_miner.ffbin import ffmpeg_exe
+from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
 from moment_miner.probe import probe
 
 from .conftest import requires_ffmpeg
@@ -17,7 +18,8 @@ W, H = 320, 240
 def _frames(path) -> np.ndarray:
     raw = subprocess.run(
         [ffmpeg_exe(), "-v", "error", "-i", str(path), "-map", "0:v:0", "-vf", f"scale={W}:{H}",
-         "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+         "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+        capture_output=True, check=True).stdout
     return np.frombuffer(raw, np.uint8).reshape(-1, H, W).astype(np.int16)
 
 
@@ -49,6 +51,43 @@ def test_a_re_encoded_clip_starts_and_ends_on_the_exact_frames(tmp_path, fast_vi
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("ext, start, end, first, last, audio", [
+    ("ts", 1.2, 1.8, 59, 88, True), ("ts", 2.31, 2.6, 115, 128, False),
+    ("mkv", 2.31, 2.6, 115, 128, True), ("mp4", 2.31, 2.6, 116, 129, True),
+    ("mp4", 0.013, 0.3, 1, 14, True), ("flv", 1.2, 1.8, 59, 88, True)])
+def test_a_re_encoded_clip_is_exact_in_every_container(tmp_path, ext, start, end, first, last,
+                                                       audio):
+    """Keyframes 2 s apart, and starts between two frames. The picture of the TS,
+    the MKV and the FLV begins about 0.02 s into the file, behind the sound."""
+    video = tmp_path / f"v.{ext}"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=3:size=320x240:rate=50",
+         "-f", "lavfi", "-i", "sine=duration=3:sample_rate=44100", "-c:v", "libx264",
+         "-preset", "ultrafast", "-bf", "2", "-g", "100", "-c:a", "aac", str(video)],
+        check=True, capture_output=True)
+    out, _, _ = export_clip(str(video), start, end, str(tmp_path), encode=Encode(audio=audio))
+    source, clip = _frames(video), _frames(out)
+    assert (len(clip), _closest(clip[0], source), _closest(clip[-1], source)) == (
+        last - first + 1, first, last)
+
+    streams = json.loads(subprocess.run(
+        [ffprobe_exe(), "-v", "error", "-show_entries", "stream=codec_type,start_time", "-of", "json",
+         out], capture_output=True, check=True).stdout)["streams"]
+    begins = {s["codec_type"]: float(s["start_time"]) for s in streams}
+    assert set(begins) == ({"video", "audio"} if audio else {"video"})
+    one_aac_frame = 1024 / 44100 + 0.002
+    assert abs(begins.get("audio", begins["video"]) - begins["video"]) <= one_aac_frame
+
+
+@requires_ffmpeg
+def test_a_re_encoded_clip_between_two_frames_is_refused(tmp_path, fast_video):
+    """The frames are at 2.20 and 2.22."""
+    with pytest.raises(RuntimeError, match=r"no picture between 2\.205 and 2\.215 s"):
+        export_clip(str(fast_video), 2.205, 2.215, str(tmp_path / "clip.mp4"), encode=Encode())
+    assert not (tmp_path / "clip.mp4").exists()
+
+
+@requires_ffmpeg
 def test_every_setting_not_given_is_the_sources(tmp_path, stamped_video):
     out, _, _ = export_clip(str(stamped_video), 2.0, 3.0, str(tmp_path), encode=Encode())
     got, src = probe(out), probe(str(stamped_video))
@@ -64,7 +103,7 @@ def test_without_crf_the_clip_aims_at_the_sources_bitrate(tmp_path):
     src = tmp_path / "noisy.mp4"
     subprocess.run(
         [ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi",
-         "-i", "testsrc2=duration=6:size=320x240:rate=50,noise=alls=20:allf=t",
+         "-i", "testsrc2=duration=3:size=320x240:rate=50,noise=alls=20:allf=t",
          "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", str(src)],
         check=True, capture_output=True)
     rates = {}

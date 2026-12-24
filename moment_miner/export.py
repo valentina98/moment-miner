@@ -251,13 +251,22 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
               source: dict, codec: str) -> None:
     """The clip encoded again with ffmpeg, from the exact start frame.
 
-    Seeking before the input decodes from the keyframe before `start` and
-    drops what precedes it, so both ends are exact. Without --crf the clip
+    Both ends are exact because ffmpeg starts to decode ahead of the keyframe
+    before `start` and drops what precedes `start`. Without --crf the clip
     targets the source's bitrate, the one setting a constant-quality scale
     cannot copy. Audio is copied, not re-encoded.
     """
-    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", path,
-           "-t", f"{end - start:.3f}", "-map", "0:v:0"]
+    # MPEG-TS has no index, so a seek can land on the keyframe after the time it
+    # is given; a second of room makes that the one before `start` at the latest.
+    # -copyts keeps the file's own times, which ffmpeg otherwise shifts in a TS
+    # whose sound is left out. They count from `offset`, but the seek from 0.
+    offset = source["start_time"]
+    seek = max(0.0, keyframe_before(path, start + offset) - offset - 1)
+    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-progress", "pipe:1", "-copyts"]
+    # Without a seek to 0, after which an FLV gives no picture.
+    cmd += ["-ss", f"{seek:.6f}"] if seek else []
+    cmd += ["-i", path, "-ss", f"{start + offset:.6f}", "-t", f"{end - start:.6f}",
+            "-map", "0:v:0"]
     cmd += ["-map", "0:a?", "-c:a", "copy"] if encode.audio else ["-an"]
     cmd += ["-c:v", ENCODERS[codec]]
     if codec == "prores":
@@ -266,16 +275,26 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         cmd += ["-crf", str(encode.crf)]
     elif source.get("bit_rate"):
         cmd += ["-b:v", str(source["bit_rate"])]
+    # -t counts from the first frame kept, which can be later than `start`.
+    filters = [f"trim=end={end + offset:.6f}"]
     if encode.size:
-        cmd += ["-vf", "scale={}:{}".format(*encode.size)]
+        filters.append("scale={}:{}".format(*encode.size))
+    cmd += ["-vf", ",".join(filters)]
     if encode.fps:
         cmd += ["-r", f"{encode.fps:g}"]
+    else:
+        # Every frame at its own time. ffmpeg otherwise moves them to a constant
+        # rate, which repeats or drops one when `start` is between two frames.
+        cmd += ["-fps_mode", "vfr", "-enc_time_base", "1:90000"]
     cmd += ["-map_metadata", "0"]
     if source.get("timecode") and source.get("fps"):
         cmd += ["-timecode", shift_timecode(source["timecode"], source["fps"], start)]
     result = ffbin.run_while_growing(cmd + [out], out, text=True)
     if result.returncode != 0 or not os.path.isfile(out):
         raise RuntimeError(f"ffmpeg re-encode failed: {result.stderr.strip()}")
+    # ffmpeg calls a clip without a picture a success.
+    if not re.search(r"^frame=\s*[1-9]", result.stdout, re.MULTILINE):
+        raise RuntimeError(f"no picture between {start:.3f} and {end:.3f} s")
 
 
 def shift_timecode(timecode: str, fps: float, seconds: float) -> str:
