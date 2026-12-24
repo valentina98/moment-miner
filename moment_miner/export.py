@@ -53,6 +53,9 @@ _PRORES_PROFILES = {"Proxy": 0, "LT": 1, "Standard": 2, "HQ": 3, "4444": 4, "444
 # the time of a frame with 3 or 6 digits, and rounding to 3 moves it this far.
 ROUNDED_S = 0.0005
 
+# The type of an H.264 frame that nothing after it reaches behind.
+IDR = 5
+
 
 @dataclass(frozen=True)
 class Encode:
@@ -169,13 +172,21 @@ def _stream_copy(path: str, start: float, end: float, out: str) -> None:
     raise RuntimeError("ffmpeg export failed: " + " | ".join(errors))
 
 
-def _fill_packet_durations(cutter) -> None:
-    """smartcut 1.7 muxes the frames it re-encodes without a packet duration.
+def _complete_cutter(cutter) -> None:
+    """Two things smartcut 1.7 leaves out.
+
+    It muxes the frames it re-encodes without a packet duration.
     The MP4's last sample then lasts 0, its edit list ends where that sample
     starts, and every decoder drops the last frame of a cut that ends between
     keyframes (upstream skeskinen/smartcut#27, unanswered). Gives each such
-    packet one frame's duration; remuxed source packets keep their own."""
-    if getattr(cutter, "_fills_durations", False):
+    packet one frame's duration; remuxed source packets keep their own.
+
+    A GOP that does not start with an IDR frame can need the GOP before it.
+    smartcut encodes the frames that do again in HEVC, but fails when that is
+    the file's first and has no decode times, as in MKV. In H.264 it copies
+    them all, and a decoder drops frames. Encodes such a GOP again, unless it
+    follows the copy of the GOP before it."""
+    if getattr(cutter, "_completed", False):
         return
     segment, finish = cutter.segment, cutter.finish
 
@@ -185,9 +196,59 @@ def _fill_packet_durations(cutter) -> None:
             p.duration = p.duration or frame
         return packets
 
-    cutter.segment = lambda self, s: filled(self, segment(self, s))
+    def needs_the_gop_before(self, gop):
+        source = self.media_container
+        if self.last_remuxed_segment_gop_index == gop - 1:
+            return False
+        if self.codec_name == "h264" and not source.gop_has_rasl[gop]:
+            # Behind other frames its B-frames are put in the wrong order.
+            return (source.gop_start_nal_types[gop] != IDR and self.segment_start_in_output > 0
+                    and self.in_stream.codec_context.has_b_frames)
+        untimed = source.gop_start_times_dts[gop - 1] == -100_000_000   # smartcut's own mark
+        return source.gop_has_rasl[gop] and (self.codec_name == "h264" or untimed)
+
+    def decodable(self, s):
+        if needs_the_gop_before(self, s.gop_index):
+            s.require_recode = True
+        return segment(self, s)
+
+    cutter.segment = lambda self, s: filled(self, decodable(self, s))
     cutter.finish = lambda self: filled(self, finish(self))
-    cutter._fills_durations = True
+    cutter._completed = True
+
+
+def _mark_open_gops(container, start: float, end: float) -> None:
+    """Tell smartcut which H.264 GOPs between `start` and `end` begin with an
+    IDR frame, and which show frames before their first one. It looks for the
+    second only in HEVC, as `gop_has_rasl`, and for the first only at the start
+    of a packet, where an MP4 can hold something else."""
+    if (container.video_stream.codec_context.name != "h264"
+            or all(nal == IDR for nal in container.gop_start_nal_types)):
+        return
+    import av
+    from av.bitstream import BitStreamFilterContext
+    from smartcut.nal_tools import get_h264_nal_unit_type
+
+    shown = np.array([float(t) for t in container.gop_start_times_pts_s])
+    first = int(np.searchsorted(shown, start, side="right")) - 1
+    seen = set()
+    with av.open(container.path, metadata_errors="ignore") as source:
+        video = source.streams.video[0]
+        annexb = BitStreamFilterContext("h264_mp4toannexb", video)
+        if first > 0:
+            source.seek(container.gop_start_times_dts[first], stream=video)
+        for packet in source.demux(video):
+            if packet.pts is None or not packet.is_keyframe:
+                continue
+            t = float(packet.pts * packet.time_base)
+            gop = int(np.searchsorted(shown, t, side="right")) - 1
+            if shown[gop] > end:
+                break
+            if gop > 0 and gop not in seen:
+                seen.add(gop)
+                nal = get_h264_nal_unit_type(b"".join(map(bytes, annexb.filter(packet))))
+                container.gop_start_nal_types[gop] = nal
+                container.gop_has_rasl[gop] = nal != IDR and t > shown[gop]
 
 
 class _NoPackets:
@@ -228,7 +289,7 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
         raise RuntimeError(
             "smart cut needs the 'smartcut' extra: pip install -e '.[smartcut]'"
         ) from exc
-    _fill_packet_durations(VideoCutter)
+    _complete_cutter(VideoCutter)
 
     container = MediaContainer(path)
 
@@ -240,7 +301,20 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
         near = min((f - container.start_time for f in times[max(0, i - 1):i + 1]),
                    key=lambda f: abs(f - t), default=t)
         # The file's start is itself rounded to a microsecond.
-        return near if abs(near - t) <= ROUNDED_S + 1e-6 else t
+        if abs(near - t) <= ROUNDED_S + 1e-6:
+            return near
+        # With only keyframes, as in ProRes, the next frame's time gives the
+        # same picture and leaves nothing to encode, which smartcut cannot do
+        # in most such codecs. Behind a frame that is held for longer, it would
+        # give the clip another length, so there H.264 and HEVC are encoded, and
+        # the others fail once it is a second or more.
+        if only_keyframes:
+            following = times[i] - container.start_time if i < len(times) else container.duration
+            held = (Fraction(3, 2) / container.video_stream.guessed_rate
+                    if source_codec in ("h264", "hevc") else 1)
+            if following - t < held:
+                return following
+        return t
 
     def keep_date(output):
         # smartcut copies no tags. A factory is its one hook that gets the
@@ -250,29 +324,38 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
         return _NoPackets()
 
     try:
-        spans = [(exact(start), exact(end)) for start, end in spans]
-        for start, end in spans:
+        source_codec = container.video_stream.codec_context.name
+        only_keyframes = len(container.video_keyframe_indices) == len(container.video_frame_times)
+        asked, spans = spans, [(exact(start), exact(end)) for start, end in spans]
+        for (start, end), (a, b) in zip(spans, asked):
             # smartcut writes such a part without a picture and reports nothing.
             first, last = np.searchsorted(container.video_frame_times, [
                 start + container.start_time, end + container.start_time])
             if first == last:
-                raise RuntimeError(f"no picture between {float(start):.3f} and {float(end):.3f} s")
+                raise RuntimeError(f"no picture between {a:.3f} and {b:.3f} s")
+        _mark_open_gops(container, float(spans[0][0] + container.start_time),
+                        float(spans[-1][1] + container.start_time))
         audio = [AudioExportSettings(codec="passthru")] * len(container.audio_tracks)
-        # smart_cut returns the exception instead of raising it.
-        failure = _smart_cut(
-            container,
-            spans,
-            out,
-            audio_export_info=AudioExportInfo(output_tracks=audio),
-            video_settings=VideoSettings(VideoExportMode.SMARTCUT,
-                                         VideoExportQuality.NEAR_LOSSLESS, "copy"),
-            log_level="error",
-            external_generator_factories=[keep_date],
-        )
+        try:
+            failure = _smart_cut(
+                container,
+                spans,
+                out,
+                audio_export_info=AudioExportInfo(output_tracks=audio),
+                video_settings=VideoSettings(VideoExportMode.SMARTCUT,
+                                             VideoExportQuality.NEAR_LOSSLESS, "copy"),
+                log_level="error",
+                external_generator_factories=[keep_date],
+            )
+        except Exception as exc:   # it returns some and raises others
+            failure = exc
     finally:
         container.close()
     if failure is not None:
-        raise RuntimeError(f"smart cut failed: {failure}") from failure
+        way_out = "" if isinstance(failure, OSError) else (
+            "; try single clips with --re-encode"
+            + ("" if source_codec in _SOURCE_CODEC else " --codec prores"))
+        raise RuntimeError(f"smart cut failed: {failure}{way_out}") from failure
 
 
 def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
