@@ -107,6 +107,16 @@ def test_index_of_a_folder_whose_videos_all_match_skip_does_not_fail(tmp_path):
     assert "skipped: 1 video(s) matching --skip" in result.output
 
 
+@requires_ffmpeg
+def test_an_index_run_that_left_videos_out_ends_with_an_error(tmp_path, synthetic_video):
+    (synthetic_video.parent / "broken.mp4").write_bytes(b"x" * 64)
+    result = _mm(tmp_path / "mm_data", "index", str(synthetic_video.parent), "--backend", "mock",
+                 "--no-asr", "--no-estimate")
+    assert "'indexed': 1" in result.output
+    assert result.exit_code == 1 and "1 video(s) could not be read" in result.output
+    assert "ERROR: not a video that can be read: Invalid data found" in result.output
+
+
 def _indexed(tmp_path, synthetic_video):
     data_dir = tmp_path / "mm_data"
     result = _mm(data_dir, "index", str(synthetic_video.parent), "--backend", "mock",
@@ -512,7 +522,8 @@ def test_speech_is_added_to_indexed_videos_without_a_new_vector(speech):
     assert "words2.mp4" in speech.mm("search", "watch", "--backend", "mock", "-k", "1").output
 
     again = speech.index()
-    assert again.exit_code == 0 and "speech" not in again.output
+    assert again.exit_code == 0 and "speech: " not in again.output
+    assert "without speech" not in again.output
     assert speech.heard == []
     assert "without speech" not in speech.mm("status").output
 
@@ -549,7 +560,8 @@ def test_a_speech_pass_that_is_stopped_or_fails_goes_on_in_the_next_run(speech):
     assert speech.index("--yes").exit_code == 1
     speech.says["words2.mp4"] = RuntimeError("no memory")
     failed = speech.index("--yes")
-    assert failed.exit_code == 0 and "ERROR: no memory" in failed.output
+    assert failed.exit_code == 1 and "ERROR: no memory" in failed.output
+    assert "the speech of 1 video(s) could not be read" in failed.output
     assert "added to 0 video(s) indexed earlier, 0 without a spoken word, 1 failed" in failed.output
     speech.says["words2.mp4"] = words
     assert speech.index("--yes").exit_code == 0

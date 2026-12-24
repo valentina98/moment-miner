@@ -97,6 +97,7 @@ def _stream_frames(path: str, fps: float, w: int, h: int):
                 raise ffbin.FFmpegTimeout(
                     f"ffmpeg produced no frame in {timeout:.0f} s")
             if len(buf) < size:
+                ffbin.check_not_killed(proc.args[0], proc.wait(timeout))
                 return
             yield np.frombuffer(buf, np.uint8).reshape(h, w, 3)
     finally:
@@ -160,7 +161,7 @@ def extract_windows(
     for t0, t1 in direct:
         try:
             yield t0, t1, extract_frames(path, t0, t1, n=n, w=w, h=h)
-        except ffbin.FFmpegTimeout:
+        except (ffbin.FFmpegTimeout, ffbin.FFmpegKilled):
             raise
         except Exception:
             yield t0, t1, None
