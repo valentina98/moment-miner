@@ -117,6 +117,36 @@ def test_an_index_run_that_left_videos_out_ends_with_an_error(tmp_path, syntheti
     assert "ERROR: not a video that can be read: Invalid data found" in result.output
 
 
+@requires_ffmpeg
+def test_a_drive_that_drops_out_ends_the_command_in_one_error(tmp_path, synthetic_video, monkeypatch):
+    from moment_miner import indexer
+
+    data_dir, drive = _indexed(tmp_path, synthetic_video), tmp_path / "drive"
+    drive.mkdir()
+    # Another video, so that it is no copy of the one indexed.
+    (drive / "b.mp4").write_bytes(synthetic_video.read_bytes() + b"more")
+
+    def unplugged(*_, **__):
+        drive.rename(tmp_path / "unplugged")
+        return iter(())
+
+    monkeypatch.setattr(indexer, "extract_windows", unplugged)
+    result = _mm(data_dir, "index", str(drive), "--backend", "mock", "--no-asr", "--no-estimate")
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert "is the drive still connected?" in result.output
+
+
+def test_a_video_hidden_since_leaves_the_index_with_the_right_reason(tmp_path, capsys):
+    from moment_miner.cli import _forget_missing
+    m, folder = _two_indexed(tmp_path)
+    (folder / "a.mp4").rename(folder / ".a.mp4")
+    with m.conn:
+        m.conn.execute("UPDATE videos SET path = ? WHERE path = ?",
+                       (str(folder.resolve() / ".a.mp4"), str(folder.resolve() / "a.mp4")))
+    _forget_missing(m, m.scan(folder), tmp_path / "data", folder)
+    assert ".a.mp4 (hidden, deleted or cut by mm, so no footage)" in capsys.readouterr().out
+
+
 def _indexed(tmp_path, synthetic_video):
     data_dir = tmp_path / "mm_data"
     result = _mm(data_dir, "index", str(synthetic_video.parent), "--backend", "mock",
@@ -564,7 +594,8 @@ def test_a_speech_pass_that_is_stopped_or_fails_goes_on_in_the_next_run(speech):
     assert "the speech of 1 video(s) could not be read" in failed.output
     assert "added to 0 video(s) indexed earlier, 0 without a spoken word, 1 failed" in failed.output
     speech.says["words2.mp4"] = words
-    assert speech.index("--yes").exit_code == 0
+    # Unasked: the run that failed was to add it.
+    assert speech.index().exit_code == 0
     assert speech.heard == ["words2.mp4"]
     said = {Path(s["path"]).name: s["text"].partition("mock caption")[0] for s in speech.segments()}
     assert said == {"quiet.mp4": "psst ", "silent.mp4": "", "words2.mp4": "watch this "}

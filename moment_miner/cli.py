@@ -2,6 +2,7 @@ import csv
 from collections import Counter
 import json as jsonlib
 import math
+import os
 import re
 import signal
 import sqlite3
@@ -141,6 +142,8 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     manifest = Manifest(data_dir / "manifest.db")
     counts = manifest.scan(folder, skip)
     unreadable = counts.pop("unreadable")
+    if why := unreadable.get(str(Path(folder).resolve())):
+        raise click.ClickException(f"cannot be opened: {on_host(folder)} ({why})")
     for path, why in unreadable.items():
         click.echo(f"cannot be opened: {on_host(path)} ({why})")
     # Docker Desktop binds an unmounted drive as an empty folder, so an empty
@@ -189,11 +192,13 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
         # By id, because identical files share their speech.
         speechless = list({
             r["id"]: r for r in manifest.not_transcribed(folder)
-            if r["id"] not in indexing and Path(r["path"]).exists()
+            if r["id"] not in indexing and os.path.exists(r["path"])
             and (max_duration is None or r["duration"] <= max_duration)}.values())
-    if speechless and not yes and not _add_speech_too(speechless):
-        click.echo(f"left without speech: {len(speechless)} video(s) indexed earlier")
-        speechless = []
+    # One whose speech failed was to have it, so it is tried again unasked.
+    optional = [r for r in speechless if not r["error"]]
+    if optional and not yes and not _add_speech_too(optional):
+        click.echo(f"left without speech: {len(optional)} video(s) indexed earlier")
+        speechless = [r for r in speechless if r["error"]]
     eta, segments, failed = (_estimate(data_dir, be, pending, window, stride, asr, max_duration)
                              if estimate and pending else (None, None, {}))
     started = time.time()
@@ -224,7 +229,8 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
         click.echo(f"speech: added to {speech['spoken']} video(s) indexed earlier, "
                    f"{speech['wordless']} without a spoken word, {speech['errors']} failed; "
                    f"took {(time.time() - started) / 60:.1f} min, no vector was computed again")
-    refreshed = refresh_segments(manifest, store, captions, axis_store, folder)
+    refreshed = 0 if result["not_found"] else refresh_segments(
+        manifest, store, captions, axis_store, folder)
     if refreshed:
         click.echo(f"refreshed: {refreshed} segment(s) indexed earlier took the captions and "
                    "speech stored since")
@@ -243,7 +249,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
                         "names them, and the next `mm index` tries them again")
     if result["speech_failed"]:
         left_out.append(f"the speech of {result['speech_failed']} video(s) could not be read; "
-                        "the next `mm index` offers to add it")
+                        "the next `mm index` tries it again, --no-asr leaves it out")
     if result["not_found"]:
         left_out.append(f"stopped, because the last {result['not_found']} video(s) cannot be found "
                         "any more -- is the drive still connected? The next `mm index` goes on "
@@ -445,7 +451,9 @@ def _forget_missing(manifest, counts, data_dir, folder):
                    "missing -- a different mount root? Nothing removed; `mm prune` "
                    "removes them after asking.")
         return
-    _forget(manifest, missing, data_dir, "file no longer on disk")
+    there = {p for p in missing if os.path.exists(p)}
+    _forget(manifest, [p for p in missing if p not in there], data_dir, "file no longer on disk")
+    _forget(manifest, sorted(there), data_dir, "hidden, deleted or cut by mm, so no footage")
     counts["removed"] = len(missing)
 
 
