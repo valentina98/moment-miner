@@ -445,9 +445,9 @@ def test_a_prores_cut_between_two_frames_starts_and_ends_at_the_next(tmp_path):
 
 
 @requires_ffmpeg
-def test_a_cut_that_smartcut_cannot_do_names_the_way_out(tmp_path, fast_video, monkeypatch):
-    import smartcut.cut_video
-
-    monkeypatch.setattr(smartcut.cut_video, "smart_cut", lambda *_, **__: ValueError("no encoder"))
-    with pytest.raises(RuntimeError, match="no encoder; try single clips with --re-encode"):
-        export_clip(str(fast_video), 0.0, 1.0, str(tmp_path / "clip.mp4"))
+def test_a_cut_that_smartcut_cannot_do_names_the_way_out(tmp_path):
+    video = _made(tmp_path, "dnx.mov", "-frames:v", "50", "-c:v", "dnxhd",
+                  "-profile:v", "dnxhr_sq", "-pix_fmt", "yuv422p")
+    with pytest.raises(RuntimeError, match="smart cut failed: .*; try single clips with --re-encode"):
+        export_clip(str(video), 0.5, 1.0, str(tmp_path / "clip.mov"))
+    assert list(tmp_path.iterdir()) == [video]

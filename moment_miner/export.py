@@ -327,17 +327,19 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
         _mark_open_gops(container, float(spans[0][0] + container.start_time),
                         float(spans[-1][1] + container.start_time))
         audio = [AudioExportSettings(codec="passthru")] * len(container.audio_tracks)
-        # smart_cut returns the exception instead of raising it.
-        failure = _smart_cut(
-            container,
-            spans,
-            out,
-            audio_export_info=AudioExportInfo(output_tracks=audio),
-            video_settings=VideoSettings(VideoExportMode.SMARTCUT,
-                                         VideoExportQuality.NEAR_LOSSLESS, "copy"),
-            log_level="error",
-            external_generator_factories=[keep_date],
-        )
+        try:
+            failure = _smart_cut(
+                container,
+                spans,
+                out,
+                audio_export_info=AudioExportInfo(output_tracks=audio),
+                video_settings=VideoSettings(VideoExportMode.SMARTCUT,
+                                             VideoExportQuality.NEAR_LOSSLESS, "copy"),
+                log_level="error",
+                external_generator_factories=[keep_date],
+            )
+        except Exception as exc:   # it returns some and raises others
+            failure = exc
     finally:
         container.close()
     if failure is not None:
