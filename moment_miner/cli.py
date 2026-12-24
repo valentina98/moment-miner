@@ -678,7 +678,8 @@ def caption_drop(data_dir, axis, yes):
     if not yes:
         click.confirm(f"Delete {axis!r} from {unused[axis]} caption(s)?", abort=True)
     cache.drop_axis(axis)
-    click.echo(f"deleted: {axis!r} from {unused[axis]} caption(s)")
+    click.echo(f"deleted: {axis!r} from {unused[axis]} caption(s); a search can still find it "
+               "until the next `mm index`")
 
 
 @main.command()

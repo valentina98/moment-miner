@@ -27,6 +27,8 @@ ABSENT = "none"
 # The other fields of a caption and of a segment, which an axis stands beside.
 TAKEN = {"id", "video_id", "path", "t0", "t1", "text", "vector", "motion", "caption", "model",
          "written"}
+# YAML reads these four as true or false.
+QUOTES = "yes, no, on and off need quotes"
 NUMBERS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 
 
@@ -49,7 +51,7 @@ class Axes:
             for asked in self.prompts.values():
                 self._checked(asked)
         except (OSError, ValueError, yaml.YAMLError) as e:
-            raise click.ClickException(f"{on_host(file)}: {e}") from e
+            raise click.ClickException(f"{on_host(file)}: {' '.join(str(e).split())}") from e
 
     def _checked(self, asked) -> tuple[str, ...]:
         wrong = [a for a in asked if a not in self.defined] + [
@@ -116,7 +118,7 @@ class Axes:
         """A caption as search stores it: the default prompt's axes joined into
         one text, and each profile axis under its own name."""
         own = self.profile_axes()
-        values = {a: v for a, v in values.items() if v.strip().lower() != ABSENT}
+        values = {a: v for a, v in values.items() if v.strip(" .").lower() != ABSENT}
         return (self.joined({a: v for a, v in values.items() if a not in own}),
                 {a: values.get(a, "") for a in own})
 
@@ -172,11 +174,13 @@ def _read(file) -> tuple[dict[str, dict], dict[str, list[str]]]:
     for name, axis in axes.items():
         # Also a column of the index, and what the prompt's `- axis:` line holds.
         if not isinstance(name, str) or not re.fullmatch("[a-z][a-z0-9_]*", name) or name in TAKEN:
-            raise ValueError(f"axis {name!r} needs another name, of lowercase letters, digits and `_`")
+            raise ValueError(f"axis {name!r} needs another name, of lowercase letters, digits and `_`; "
+                             + QUOTES)
         if not _is_axis(axis):
             raise ValueError(
                 f"axis {name!r} takes one of `text: words`, `list: words` and `values: [a, b]`, "
-                "each value a text without a comma, and `per-clip: true` beside `text` or `values`")
+                "each value a text without a comma, and `per-clip: true` beside `text` or `values`; "
+                + QUOTES)
     for name, asked in prompts.items():
         if not isinstance(name, str) or not isinstance(asked, list) or not all(
                 isinstance(a, str) for a in asked):

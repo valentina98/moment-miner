@@ -53,7 +53,7 @@ def test_a_prompt_is_built_from_the_data_folders_own_axes(tmp_path):
 
 def test_an_answer_that_an_axis_does_not_apply_is_not_searched_text(tmp_path):
     _define(tmp_path, WEDDING.replace("wedding:", "general:"))
-    values = {"action": "toast", "moment": "None", "guests": "bride", "move": "none"}
+    values = {"action": "toast", "moment": "None", "guests": "bride", "move": "none."}
     assert Axes(tmp_path).search_fields(values) == ("toast, bride", {"things": "", "move": ""})
 
 
@@ -150,7 +150,9 @@ def test_a_segment_of_an_index_without_the_column_is_replaced(tmp_path):
     ("axes:\n  moment: what happens\n", "axis 'moment' takes one of"),
     ("axes:\n  moment:\n    text: x\n    list: y\n", "axis 'moment' takes one of"),
     ("axes:\n  moment:\n    list: x\n    per-clip: true\n", "axis 'moment' takes one of"),
-    ("axes:\n  moment:\n    values: [yes, no]\n", "axis 'moment' takes one of"),
+    ("axes:\n  moment:\n    values: [yes, no]\n", "yes, no, on and off need quotes"),
+    ("axes:\n  on:\n    text: x\n", "yes, no, on and off need quotes"),
+    ("axes:\n\tmoment:\n", "cannot start any token"),
     ("axes:\n  moment:\n    values: ['vows, rings']\n", "axis 'moment' takes one of"),
     ("prompts:\n  wedding: moment\n", "prompt 'wedding' takes a list"),
     ("prompts:\n  wedding: [action, moment]\n", "asks moment; it can ask action, who"),
@@ -163,3 +165,4 @@ def test_a_wrong_axes_file_is_one_error_line_before_anything_is_bought(tmp_path,
                                        "--model", "mock"])
     assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
     assert result.output.startswith(f"Error: {tmp_path / 'axes.yaml'}: ") and message in result.output
+    assert result.output.count("\n") == 1
