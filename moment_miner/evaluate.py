@@ -36,6 +36,8 @@ def load_labels(path: str, timed: bool = True) -> list[dict]:
                     t0, t1 = (parse_ts(start), parse_ts(end)) if has_time else (None, None)
                 except ValueError as e:
                     raise ValueError(f"line {rows.line_num}: {e}") from None
+                if has_time and not t0 < t1:
+                    raise ValueError(f"line {rows.line_num}: the end is not after the start")
                 labels.append({"query": query, "video": video, "t0": t0, "t1": t1})
         except csv.Error as e:
             raise ValueError(f"after line {rows.line_num}: {e}; check the quotes there") from None

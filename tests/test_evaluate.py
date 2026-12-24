@@ -77,6 +77,8 @@ def test_eval_scores_nothing_when_no_row_is_filled(tmp_path):
      "labels CSV needs columns: query,video"),
     ("query,video,start,end\nlazy,clip0.mp4,soon,2\n",
      "line 2: could not convert string to float: 'soon'"),
+    ("query,video,start,end\nlazy,clip0.mp4,1,2\nkong,clip0.mp4,4,3\n",
+     "line 3: the end is not after the start"),
     ('query,video,start,end\nkong,clip0.mp4,1,2\n"lazy,clip0.mp4,3,4\ndash,clip0.mp4,5,6\n',
      "after line 2: unexpected end of data; check the quotes there"),
 ])
