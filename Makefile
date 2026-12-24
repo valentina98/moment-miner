@@ -100,9 +100,10 @@ test: dev-image
 calibrate: image
 	$(RUN_NO_KEYS) $(IMAGE) calibrate "/videos/$(SUB)" $(PROFILE_OPT) $(ARGS)
 
-# Asks before it indexes videos again; ARGS=--yes does so without asking. It gets the
-# input only in the foreground of a terminal: a shell loop over folders keeps its own,
-# and a run in the background is not stopped for reading the terminal.
+# Asks before it indexes videos again or adds speech to indexed ones; ARGS=--yes does so
+# without asking. It gets the input only in the foreground of a terminal: a shell loop
+# over folders keeps its own, and a run in the background is not stopped for reading the
+# terminal.
 index: image
 	$(RUN_NO_KEYS) $(if $(ASK),$$(test -t 0 && ps -o stat= -p $$$$ | grep -q + && echo $(ASK))) $(IMAGE) index "/videos/$(SUB)" $(PROFILE_OPT) $(ARGS)
 
