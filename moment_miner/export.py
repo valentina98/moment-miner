@@ -17,7 +17,7 @@ from .ffbin import ffmpeg_exe
 from .guard import WriteRefused, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
-from .probe import has_picture, keyframe_before, probe
+from .probe import has_picture, keyframe_before, probe, seek_delay
 
 
 class NameTaken(click.ClickException):
@@ -143,7 +143,11 @@ def _stream_copy(path: str, start: float, end: float, out: str) -> None:
     # seeks 3/23 s early in a file with B-frames. MP4 and MOV are excepted from
     # that, and MPEG-TS, which has no index, needs it to land ahead of the keyframe.
     source = probe(path)
-    early = 3 / 23 if source["b_frames"] and source["container"] in ("matroska,webm", "flv") else 0.0
+    early = 0.0
+    if source["b_frames"] and source["container"] in ("matroska,webm", "flv"):
+        early = 3 / 23
+    elif source["b_frames"] and "mp4" in source["container"]:
+        early = seek_delay(path, start + source["start_time"])
     seek = start + early + ROUNDED_S
     # shortcut: a clip shorter than `early` ends a few frames late;
     # end it another way once so short a copy matters.

@@ -288,6 +288,24 @@ def test_no_smart_starts_at_the_keyframe_it_names(tmp_path, exact_video):
     assert _closest(_frames(out), _frames(exact_video))[:50] == list(range(50, 100))
 
 
+@requires_ffmpeg
+@pytest.mark.parametrize("ext", ["mp4", "mov"])
+def test_no_smart_finds_its_keyframe_among_uneven_frame_times(tmp_path, ext):
+    """As from a phone. The first frame is shown for three, so later keyframes
+    are decoded closer to the time they are shown than the first one is."""
+    video = tmp_path / f"uneven.{ext}"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25",
+         "-vf", "setpts='if(N,N+2,0)/25/TB'", "-fps_mode", "passthrough", "-frames:v", "100",
+         "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-g", "25", str(video)],
+        check=True, capture_output=True)
+    times = _frame_times(video)
+    out, start, _ = export_clip(str(video), times[60], times[80],
+                                str(tmp_path / f"clip.{ext}"), smart=False)
+    assert start == pytest.approx(times[50], abs=1e-5)
+    assert _closest(_frames(out), _frames(video))[:30] == list(range(50, 80))
+
+
 def test_a_stream_copy_without_a_picture_is_refused(tmp_path, monkeypatch):
     from moment_miner import export
 
