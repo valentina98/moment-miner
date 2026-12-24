@@ -146,6 +146,25 @@ def keyframe_before(path: str, t: float, offset: float = 0.0, lookback: float = 
     return 0.0
 
 
+def seek_delay(path: str, t: float) -> float:
+    """How far past the keyframe at `t` a seek in an MP4 or MOV must aim to
+    find it. ffmpeg searches by decode time, and takes every frame to be
+    decoded as long before it is shown as the first one; with uneven frame
+    times a keyframe can be decoded later than that."""
+    out = ffbin.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0",
+         "-read_intervals", f"%+#1,{t:.6f}%{t + 0.5:.6f}", path],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    frames = [(float(shown), float(shown) - float(decoded))
+              for shown, decoded in (line.split(",")[:2] for line in out.split())
+              if "N/A" not in (shown, decoded)]
+    if not frames:
+        return 0.0
+    return max(0.0, frames[0][1] - min(frames, key=lambda f: abs(f[0] - t))[1])
+
+
 def keyframe_after(path: str, t: float, lookahead: float = 30.0) -> float | None:
     """Earliest keyframe strictly after t; None when the file has none left."""
     for la in (lookahead, lookahead * 10):
