@@ -701,6 +701,13 @@ def test_a_file_that_does_not_say_how_long_it_is_ends_with_its_last_packet(tmp_p
 
 
 @requires_ffmpeg
+def test_a_stream_without_any_times_is_refused_with_the_reason(tmp_path):
+    video = _made(tmp_path, "raw.h264", "-c:v", "libx264")
+    with pytest.raises(ClickException, match="cannot be read .it does not say when"):
+        cut_project(_project(video, (0.0, 2.0)), tmp_path / "out")
+
+
+@requires_ffmpeg
 def test_a_video_trimmed_in_a_held_frame_is_copied_from_the_keyframe_after_it(tmp_path, monkeypatch):
     from smartcut.cut_video import VideoCutter
 

@@ -581,8 +581,6 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     # Of H.265, only frames that are halves are marked. A file can say that it is
     # interlaced and hold whole ones.
     hevc = source["codec"] == "hevc"
-    # shortcut: a part with whole pictures less than two seconds or so after halves
-    # is refused too, look only from `keyframe` on when such a recording turns up.
     fields = interlaced(path, seek + offset, end + offset, frames_only=hevc)
     if fields and hevc:
         raise RuntimeError(H265_FIELDS)
@@ -792,6 +790,8 @@ def open_project(project: str | Path, find: Callable[[str | Path, str], str | No
     try:
         info = probe(video)
         duration = info["duration"] or last_packet(video) - info["start_time"]
+        if duration == math.inf:
+            raise RuntimeError("it does not say when its frames are shown")
     except Exception as e:
         raise click.ClickException(
             f"{on_host(project)}: its video {on_host(video)} cannot be read ({e})") from e
