@@ -349,7 +349,7 @@ def test_a_video_read_in_part_counts_as_moved_only_with_its_time(tmp_path, damag
 @pytest.mark.parametrize("whole", [True, False])
 def test_a_video_moves_over_the_name_of_one_read_in_part(tmp_path, whole):
     m, a = _indexed(tmp_path)
-    b = _fake_video(Path(a).with_name("b.mp4"), b"y" * 4096)
+    b = _fake_video(Path(a).with_name("b.mp4"), b"y" * 4097)
     m.scan(b.parent)
     m.mark_done(a, 10.0, SETTINGS, whole=whole)
     m.mark_done(str(b), 10.0, SETTINGS, whole=False)
