@@ -96,6 +96,15 @@ def test_a_reply_without_token_counts_is_paid_for_in_full(monkeypatch, usage, se
     assert be.spent_usd == pytest.approx((sent * 0.30 + be.max_tokens * 2.50) / 1e6)
 
 
+def test_nothing_meant_for_openai_is_sent_to_google(monkeypatch):
+    monkeypatch.setenv("OPENAI_ORG_ID", "org-1")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-1")
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Gateway: secret")
+    be = GeminiCaptionBackend(MODEL, env=KEY, **PAID)
+    be.preflight()
+    assert not {"secret", "org-1", "proj-1"} & set(be.client.default_headers.values())
+
+
 def test_a_missing_key_names_the_key_of_the_model():
     with pytest.raises(MissingCaptionCredentials, match="^no GEMINI_API_KEY"):
         GeminiCaptionBackend(MODEL, env={"OPENAI_API_KEY": "sk"}, **PAID).preflight()

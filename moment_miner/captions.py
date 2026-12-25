@@ -552,6 +552,13 @@ class GeminiCaptionBackend(HostedCaptionBackend):
     # A 400, as for a wrong request.
     bad_key = ("valid API key", "API key expired", "API_KEY_INVALID")
 
+    @property
+    def client(self):
+        # The package puts these into its headers, whatever the address.
+        for name in ("OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "OPENAI_CUSTOM_HEADERS"):
+            os.environ.pop(name, None)
+        return super().client
+
     def _message(self, images, text: str) -> list[dict]:
         return [*({"type": "image_url",
                    "image_url": {"url": f"data:image/jpeg;base64,{_encode(im)}"}} for im in images),
