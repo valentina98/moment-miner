@@ -344,6 +344,7 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             # Noted first: a project written by a run that then stopped would
             # never be known as this video's.
             manifest.add_shorter(project, video["id"], parts)
+            manifest.add_project(project, video["id"], path)
             write_project(project, path, [{"start": a, "end": b, "name": ""} for a, b in parts])
             log(f"project: {on_host(project)}  {fmt_ts(video['duration'])} -> "
                 f"{fmt_ts(length(parts))}")
@@ -375,6 +376,7 @@ def best_of(manifest: Manifest, marks: MarkStore, file: str | Path, out_dir: str
     if project.exists():
         raise FileExistsError(f"not written, the name was taken: {on_host(project)}")
     manifest.add_best(project, video["id"])
+    manifest.add_project(project, video["id"], path)
     write_project(project, path, [{"start": a, "end": b, "name": ""}])
     return project
 

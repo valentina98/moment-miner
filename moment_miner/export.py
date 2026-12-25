@@ -2,6 +2,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 from collections import defaultdict
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
@@ -15,7 +16,7 @@ import numpy as np
 from . import ffbin
 from .ffbin import ffmpeg_exe
 from .guard import WriteRefused, output_folder, writable, write_text
-from .hostpaths import in_container, on_host, shared_places
+from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
 from .probe import (frames_around, has_picture, interlaced, keyframe_before, last_packet,
                     picture_span, probe, seek_delay)
@@ -702,7 +703,11 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path, query: str,
             taken.append(str(out))
             continue
         if manifest is not None:
-            manifest.add_search_project(out, video_id)
+            try:
+                manifest.add_project(out, video_id, path)
+            except sqlite3.Error as e:
+                click.echo(f"{on_host(out)} cannot be noted in the data folder ({e}): after an export from "
+                           "LosslessCut, `mm cut` finds its video only by the name", err=True)
         write_project(out, path, [
             {"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
             for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])])
@@ -775,32 +780,24 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float, str
     return video, segments
 
 
-def open_project(project: str | Path, find: Callable[[str | Path, str], str | None] | None = None
+def open_project(project: str | Path, find: Callable[[str | Path, str], str] | None = None
                   ) -> tuple[str, list[tuple[float, float, str]]]:
     """`read_project`, with the video checked and every segment's end known.
     `find(project, video)` says which video a project means that names this one,
     because LosslessCut exports a project with the video's bare name."""
     named, segments = read_project(project)
-    beside = os.path.dirname(on_host(named)) == os.path.dirname(on_host(project))
+    video = named
     try:
-        video = find(project, named) if find else named
-    except OSError as e:
-        raise click.ClickException(
-            f"{on_host(project)}: its video {on_host(named)} cannot be read ({e})") from e
-    if not video or not os.path.isfile(video):
-        why = ("is another one than it was written for, or was changed since. If it is the right "
-               "one, rename the project" if os.path.isfile(named) else
-               "is not there; plug in its drive" +
-               (", or name its footage folder with VIDEOS" if shared_places() else "") +
-               (". The project holds only the video's name: if several indexed videos have it, or "
-                "the video was changed since, export the project into the folder of its video"
-                if find and beside else ""))
-        raise click.ClickException(f"{on_host(project)}: its video {on_host(named)} {why}")
-    try:
+        if find:
+            video = find(project, named)
+        elif not os.path.isfile(video):
+            raise FileNotFoundError(f"its video {on_host(video)} is not there; plug in its drive")
         info = probe(video)
         duration = info["duration"] or last_packet(video) - info["start_time"]
         if duration == math.inf:
             raise RuntimeError("it does not say when its frames are shown")
+    except FileNotFoundError as e:
+        raise click.ClickException(f"{on_host(project)}: {e}") from e
     except Exception as e:
         raise click.ClickException(
             f"{on_host(project)}: its video {on_host(video)} cannot be read ({e})") from e

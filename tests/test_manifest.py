@@ -11,6 +11,7 @@ from moment_miner.manifest import Manifest, fingerprint
 
 def _fake_video(path, content=b"x" * 4096):
     path.write_bytes(content)
+    return path
 
 
 SETTINGS = {"win": 8.0, "stride": 4.0, "frames_per_window": 8,
@@ -410,6 +411,24 @@ def test_a_video_gone_between_the_listing_and_the_reading_is_not_missing_yet(tmp
         assert counts["missing"] == [] and list(counts["unreadable"]) == [path]
 
 
+def _found(manifest, project, named):
+    """The video of a project, or why there is none."""
+    try:
+        return manifest.find_video(project, str(named))
+    except FileNotFoundError as e:
+        return str(e)
+
+
+def _two_trips(tmp_path):
+    """Two folders with another C0001.MP4 each, both indexed."""
+    m, videos = Manifest(tmp_path / "mm.db"), []
+    for trip, content in (("trip1", b"1"), ("trip2", b"2")):
+        (tmp_path / trip).mkdir()
+        videos.append(_fake_video(tmp_path / trip / "C0001.MP4", content * 4096))
+        m.scan(tmp_path / trip)
+    return m, *videos
+
+
 def test_a_name_two_videos_share_stands_for_neither_while_one_is_unplugged(tmp_path):
     """A project that LosslessCut exported holds only the name, and cameras use
     the same names again on each card."""
@@ -420,37 +439,66 @@ def test_a_name_two_videos_share_stands_for_neither_while_one_is_unplugged(tmp_p
     m.scan(tmp_path / "trip1")
     m.scan(tmp_path / "copy of trip1")
     (tmp_path / "copy of trip1").rename(tmp_path / "unplugged copy")
-    project, exported = tmp_path / "p.llc", str(tmp_path / "C0001.MP4")
-    assert m.find_video(project, exported) == str(tmp_path / "trip1" / "C0001.MP4")
+    project, exported = tmp_path / "p.llc", tmp_path / "C0001.MP4"
+    assert _found(m, project, exported) == str(tmp_path / "trip1" / "C0001.MP4")
     m.scan(tmp_path / "trip2")
-    assert m.find_video(project, exported) is None
+    assert "holds only the video's name" in _found(m, project, exported)
     (tmp_path / "trip1").rename(tmp_path / "unplugged")
-    assert m.find_video(project, exported) is None
+    assert "holds only the video's name" in _found(m, project, exported)
 
 
 def test_a_project_mm_wrote_stays_about_its_video(tmp_path):
-    """By its content, whatever has its name or its place since."""
-    m = Manifest(tmp_path / "mm.db")
-    for trip, content in (("trip1", b"1"), ("trip2", b"2")):
-        (tmp_path / trip).mkdir()
-        _fake_video(tmp_path / trip / "C0001.MP4", content * 4096)
-        m.scan(tmp_path / trip)
-    project, exported = tmp_path / "p.llc", str(tmp_path / "C0001.MP4")
-    video = tmp_path / "trip2" / "C0001.MP4"
-    m.add_search_project(project, m.video(str(video))["id"])
-    assert m.find_video(project, exported) == m.find_video(project, str(video)) == str(video)
-    # Another recording of that name beside the project.
-    _fake_video(tmp_path / "C0001.MP4", b"3" * 4096)
-    assert m.find_video(project, exported) == str(video)
+    """By its content, wherever that lies now."""
+    m, _, video = _two_trips(tmp_path)
+    project, exported = tmp_path / "p.llc", tmp_path / "C0001.MP4"
+    m.add_project(project, m.video(str(video))["id"], video)
+    assert _found(m, project, exported) == _found(m, project, video) == str(video)
     # Its folder was renamed, and another recording took its place.
     (tmp_path / "trip2").rename(tmp_path / "trip3")
     (tmp_path / "trip2").mkdir()
     _fake_video(video, b"4" * 4096)
-    assert m.find_video(project, str(video)) is None
+    assert f"{video} is not the one it was written for, or was changed" in _found(m, project, video)
+    assert _found(m, project, exported).endswith("export the project into its folder")
     m.scan(tmp_path / "trip3")
-    assert m.find_video(project, str(video)) == str(tmp_path / "trip3" / "C0001.MP4")
-    # Saved again in LosslessCut for another video.
-    assert m.find_video(project, str(tmp_path / "B0007.MP4")) is None
+    moved = tmp_path / "trip3" / "C0001.MP4"
+    assert _found(m, project, video) == _found(m, project, exported) == str(moved)
+    (tmp_path / "trip2").rename(tmp_path / "trip4")
+    (tmp_path / "trip3").rename(tmp_path / "unplugged")
+    assert f"its video {video} is not there; plug in its drive" in _found(m, project, exported)
+
+
+def test_a_project_that_took_the_place_of_another_is_about_the_video_it_names(tmp_path):
+    m, first, second = _two_trips(tmp_path)
+    project = tmp_path / "p.llc"
+    m.add_project(project, m.video(str(second))["id"], second)
+    assert _found(m, project, first) == str(first)
+    other = _fake_video(tmp_path / "trip1" / "B0007.MP4", b"3" * 4096)
+    m.scan(tmp_path / "trip1")
+    assert _found(m, project, tmp_path / "B0007.MP4") == str(other)
+
+
+def test_a_file_beside_a_project_is_not_taken_for_the_one_it_was_written_for(tmp_path):
+    m, first, second = _two_trips(tmp_path)
+    project = tmp_path / "trip2" / "p.llc"
+    m.add_project(project, m.video(str(first))["id"], first)
+    assert _found(m, project, second) == str(first)
+    (tmp_path / "trip1").rename(tmp_path / "unplugged")
+    assert _found(m, project, second) == (
+        f"its video {second} is not the one it was written for ({first}), or was changed since. "
+        "If it is the right one, rename the project")
+    assert _found(m, project.with_name("renamed.llc"), second) == str(second)
+
+
+def test_a_project_that_moved_with_its_video_to_the_place_of_another_is_not_cut_from_that(tmp_path):
+    m, first, second = _two_trips(tmp_path)
+    for video in (first, second):
+        m.add_project(video.with_name("p.llc"), m.video(str(video))["id"], video)
+    (tmp_path / "trip1").rename(tmp_path / "old")
+    (tmp_path / "trip2").rename(tmp_path / "trip1")
+    m.scan(tmp_path / "old")
+    m.scan(tmp_path / "trip1")
+    assert _found(m, first.with_name("p.llc"), first).endswith("rename the project")
+    assert _found(m, first.with_name("renamed.llc"), first) == str(first)
 
 
 def test_a_file_that_took_the_place_of_the_indexed_video_is_not_it(tmp_path):
@@ -459,7 +507,7 @@ def test_a_file_that_took_the_place_of_the_indexed_video_is_not_it(tmp_path):
     video = tmp_path / "card" / "C0001.MP4"
     _fake_video(video, b"1" * 4096)
     m.scan(tmp_path / "card")
-    project, exported = tmp_path / "p.llc", str(tmp_path / "C0001.MP4")
-    assert m.find_video(project, exported) == str(video)
+    project, exported = tmp_path / "p.llc", tmp_path / "C0001.MP4"
+    assert _found(m, project, exported) == str(video)
     _fake_video(video, b"2" * 5000)
-    assert m.find_video(project, exported) is None
+    assert "was changed since" in _found(m, project, exported)

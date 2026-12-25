@@ -58,7 +58,7 @@ def test_search_requires_query(server):
     assert e.value.code == 400
 
 
-@pytest.mark.parametrize("k", ["0", "-1", "101", "ten"])
+@pytest.mark.parametrize("k", ["0", "-1", "101", "ten", "1" * 5000])
 def test_search_takes_no_k_that_makes_no_sense_or_reads_the_whole_index(server, k):
     with pytest.raises(urllib.error.HTTPError) as e:
         _get(f"{server}/search?q=kong&k={k}")

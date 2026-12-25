@@ -200,7 +200,7 @@ def test_another_video_of_that_name_is_not_joined_in_its_place(world):
                     "-pix_fmt", "yuv420p", str(world.video)], check=True)
     project = world.out / "test_video-short.llc"
     refused = world.mm("cut", "--join", project, "-o", world.out, code=1)
-    assert "is another one than it was written for" in refused
+    assert "is not the one it was written for" in refused
     assert not (world.out / "test_video-short.mp4").exists()
     world.video.write_bytes(first)
     os.utime(world.video, ns=(st.st_atime_ns, st.st_mtime_ns))
@@ -562,7 +562,7 @@ def test_a_project_is_cut_from_its_own_video_and_not_from_one_of_that_name_besid
     _llc(project, world.video.name, (1.0, 4.0))
     assert f"<- {world.video} " in world.mm("cut", project, "-o", world.out)
     world.video.rename(world.data / "unplugged.mp4")
-    assert "is another one than it was written for" in world.mm(
+    assert "is not the one it was written for" in world.mm(
         "cut", project, "-o", world.data / "clips", code=1)
 
     def damaged(path):

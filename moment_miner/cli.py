@@ -522,8 +522,8 @@ def _check_footage_folder(manifest, data_dir, folder):
 
 
 def _refuse_other_footage(manifest, data_dir):
-    """For `mm search`: with another folder at the place of the indexed one, it
-    would name files that are not there or hold something else."""
+    """For what names indexed videos: with another folder at the place of theirs,
+    the files it names are not there or hold something else."""
     for place, source in shared_places():
         made_from = manifest.footage_folder(place)
         if made_from not in (None, source) and (others := _not_there(manifest, data_dir, place)):
@@ -1050,13 +1050,8 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         return
     if output:
         guard.output(output)
-    try:
-        written, taken = write_llc_projects(
-            hits, output or _cut_dir(data_dir, slug(query)), query, manifest)
-    except sqlite3.Error as e:
-        raise click.ClickException(
-            f"stopped before a project that cannot be noted in {on_host(data_dir / 'manifest.db')} ({e})"
-        ) from e
+    written, taken = write_llc_projects(
+        hits, output or _cut_dir(data_dir, slug(query)), query, manifest)
     for f in written:
         click.echo(f"project: {on_host(f)}", err=as_json)
     _end_run(taken=taken)
@@ -1427,6 +1422,7 @@ def serve(data_dir, host, port, backend):
     from .embeddings import get_backend
     from .serve import make_server
 
+    _refuse_other_footage(Manifest(data_dir / "manifest.db"), data_dir)
     be = get_backend(backend)
     store = SegmentStore(data_dir, be.name)
     be.embed_text(["warmup"])

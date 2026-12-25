@@ -11,7 +11,7 @@ This page takes you from an empty Windows 10 or 11 computer to clips cut out of 
 | Free disk space | about 15 GB on drive C:, and room for the clips |
 | Internet | about 4 GB of downloads, once |
 | Time to install | about an hour with one restart, mostly waiting (estimate) |
-| Time to prepare your videos | 1.3 to 2.5 times their length on a laptop without a special graphics card, and about 1.2 times more when people speak in them; one hour of video needs one and a half to four hours |
+| Time to prepare your videos | 1.3 to 2.5 times their length on a laptop without a special graphics card. When people speak in them, add about 1.2 times their length. One hour of video needs one and a half to four hours |
 
 ## Install, once
 

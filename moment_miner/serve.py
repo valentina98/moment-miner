@@ -49,7 +49,7 @@ def make_server(
                     return
                 k = params.get("k", ["10"])[0]
                 # One request holds the lock, and a large k reads the whole index.
-                if not (k.isdecimal() and 1 <= int(k) <= MAX_K):
+                if not (k.isdecimal() and len(k) <= 3 and 1 <= int(k) <= MAX_K):
                     self._json(400, {"error": f"k must be a whole number from 1 to {MAX_K}"})
                     return
                 try:

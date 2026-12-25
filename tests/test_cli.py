@@ -333,17 +333,18 @@ def test_a_cut_stopped_when_a_clip_just_got_its_name_keeps_it_noted(tmp_path, sy
 
 
 @requires_ffmpeg
-def test_a_search_that_cannot_note_its_project_does_not_write_it(tmp_path, synthetic_video, monkeypatch):
+def test_a_search_that_cannot_note_its_project_writes_it_and_says_so(tmp_path, synthetic_video,
+                                                                      monkeypatch):
     import sqlite3
 
     def full(*_):
         raise sqlite3.OperationalError("database or disk is full")
 
     data_dir, out = _indexed(tmp_path, synthetic_video), tmp_path / "projects"
-    monkeypatch.setattr(Manifest, "add_search_project", full)
+    monkeypatch.setattr(Manifest, "add_project", full)
     r = _mm(data_dir, "search", "pattern", "--backend", "mock", "-o", str(out))
-    assert r.exit_code == 1 and "cannot be noted in" in r.output and "disk is full" in r.output
-    assert not list(out.iterdir())
+    assert r.exit_code == 0 and "cannot be noted in the data folder (database or disk is full)" in r.output
+    assert len(list(out.glob("*.llc"))) == 1
 
 
 @requires_ffmpeg
@@ -1104,10 +1105,11 @@ def test_index_refuses_another_folder_at_the_place_of_the_first(mounted):
 @requires_ffmpeg
 def test_a_search_with_another_folder_names_the_one_of_the_index(mounted):
     mounted.index("2025")
-    refused = mounted.mm("2026", "search", "pattern", "--backend", "mock")
-    assert refused.exit_code == 1
-    assert ("made from /footage/2025, and 2 of its video(s) are not in /footage/2026"
-            in refused.output and "export VIDEOS=/footage/2025" in refused.output)
+    for command in (["search", "pattern"], ["serve"]):
+        refused = mounted.mm("2026", *command, "--backend", "mock")
+        assert refused.exit_code == 1
+        assert ("made from /footage/2025, and 2 of its video(s) are not in /footage/2026"
+                in refused.output and "export VIDEOS=/footage/2025" in refused.output)
     assert mounted.mm("2025", "search", "pattern", "--backend", "mock").exit_code == 0
 
 

@@ -9,7 +9,7 @@ from pathlib import Path
 import pathspec
 
 from .guard import writable
-from .hostpaths import on_host
+from .hostpaths import in_container, on_host, shared_places
 
 VIDEO_EXTS = {
     ".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mts", ".m2ts",
@@ -86,9 +86,10 @@ CREATE TABLE IF NOT EXISTS best_projects (
     project TEXT PRIMARY KEY,
     video_id TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS search_projects (
+CREATE TABLE IF NOT EXISTS written_projects (
     project TEXT PRIMARY KEY,
-    video_id TEXT NOT NULL
+    video_id TEXT NOT NULL,
+    video TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS exported_videos (
     video_id TEXT PRIMARY KEY
@@ -192,11 +193,12 @@ class Manifest:
             self.conn.execute("INSERT OR REPLACE INTO best_projects VALUES (?, ?)",
                               (on_host(Path(project).resolve()), video_id))
 
-    def add_search_project(self, project: str | Path, video_id: str) -> None:
-        """A project `mm search` writes for a video."""
+    def add_project(self, project: str | Path, video_id: str, video: str | Path) -> None:
+        """Any project `mm` writes, with the video it is for and where that lies."""
         with self.conn:
-            self.conn.execute("INSERT OR REPLACE INTO search_projects VALUES (?, ?)",
-                              (on_host(Path(project).resolve()), video_id))
+            self.conn.execute("INSERT OR REPLACE INTO written_projects VALUES (?, ?, ?)",
+                              (on_host(Path(project).resolve()), video_id,
+                               on_host(Path(video).resolve())))
 
     def add_shorter_files(self, project: str | Path, video: str,
                           files: list[tuple[str, list[tuple[float, float]]]]) -> None:
@@ -242,25 +244,46 @@ class Manifest:
         return self.conn.execute("SELECT 1 FROM cut_videos WHERE video_id = ?",
                                  (video_id,)).fetchone() is not None
 
-    def find_video(self, project: str | Path, named: str) -> str | None:
-        """The video a project is about, whose file it names. One that `mm`
-        wrote stays about the same video, known by its content, in whatever
-        folder that lies now: cameras repeat names, and LosslessCut exports a
-        project with the bare name. Any other project means the file it names,
-        or, when it names one in its own folder that is not there, the only
-        indexed video of that name."""
-        known = self.written_for(project)
-        if os.path.isfile(named) and (not known or fingerprint(named) == known):
+    def find_video(self, project: str | Path, named: str) -> str:
+        """The video a project is about, whose file it names; FileNotFoundError
+        says what to do when there is none.
+
+        LosslessCut exports a project with the bare name of its video, and
+        cameras repeat names, so a project that `mm` wrote is known by its place
+        and its video by its content. A project that names any other file is not
+        the one `mm` wrote there. Any other project means the file it names, or,
+        when it names one in its own folder that is not there, the only indexed
+        video of that name."""
+        note, name = self._written(project), os.path.basename(named)
+        beside = os.path.dirname(on_host(named)) == os.path.dirname(on_host(project))
+        same = note and on_host(Path(named).resolve()) == note["video"]
+        if note and not same and not (beside and name == os.path.basename(note["video"])):
+            note = None
+        there = os.path.isfile(named)
+        if there and (not note or fingerprint(named) == note["video_id"]):
             return named
-        if not known and os.path.dirname(on_host(named)) != os.path.dirname(on_host(project)):
-            return None
-        rows = [r for r in self.conn.execute("SELECT * FROM videos ORDER BY path")
-                if Path(r["path"]).name == Path(named).name and known in (None, r["id"])]
-        # One on an unplugged drive counts too: the project can be about that one.
-        if len({r["id"] for r in rows}) != 1:
-            return None
-        return next((r["path"] for r in rows
-                     if Path(r["path"]).is_file() and fingerprint(r["path"]) == r["id"]), None)
+        # One written beside its video may have come here with this one, from another folder.
+        if beside and not (there and same) or note and not beside:
+            rows = [r for r in self.conn.execute("SELECT * FROM videos ORDER BY path")
+                    if (r["id"] == note["video_id"] if note else Path(r["path"]).name == name)]
+            # One on an unplugged drive counts too: the project can be about that one.
+            if len({r["id"] for r in rows}) == 1:
+                for r in rows:
+                    if Path(r["path"]).is_file() and fingerprint(r["path"]) == r["id"]:
+                        return r["path"]
+        video = on_host(named) if there or not note else note["video"]
+        if note and os.path.isfile(in_container(video)):
+            raise FileNotFoundError(
+                f"its video {video} is not the one it was written for"
+                + (f" ({note['video']})" if video != note["video"] else "")
+                + ", or was changed since. If it is the right one, "
+                + ("rename the project" if there else "export the project into its folder"))
+        raise FileNotFoundError(
+            f"its video {video} is not there; plug in its drive"
+            + (", or name its footage folder with VIDEOS" if shared_places() else "")
+            + (". The project holds only the video's name: if several indexed videos have it, or the "
+               "video was changed since, export the project into the folder of its video"
+               if beside and not note else ""))
 
     def shorter_versions(self, video_id: str) -> list[dict]:
         """`project`, `found` as spans, and `files`, each with `file`,
@@ -280,12 +303,12 @@ class Manifest:
 
     def written_for(self, project: str | Path) -> str | None:
         """The id of the video that `mm` itself wrote `project` for."""
-        row = self.conn.execute(
-            "SELECT video_id FROM (SELECT project, video_id FROM shorter_versions"
-            " UNION ALL SELECT project, video_id FROM best_projects"
-            " UNION ALL SELECT project, video_id FROM search_projects) WHERE project = ?",
-            (on_host(Path(project).resolve()),)).fetchone()
+        row = self._written(project)
         return row and row["video_id"]
+
+    def _written(self, project: str | Path) -> sqlite3.Row | None:
+        return self.conn.execute("SELECT * FROM written_projects WHERE project = ?",
+                                 (on_host(Path(project).resolve()),)).fetchone()
 
     def exported(self) -> list[str]:
         return [r["path"] for r in self.conn.execute("SELECT path FROM exports")]
