@@ -83,7 +83,10 @@ def search(
     axes: tuple[str, ...] = (),
     parts: dict[str, str] | None = None,
     rerank: Callable[[str, list[dict]], list[dict]] | None = None,
+    examples: list[tuple[str, float, float]] | None = None,
 ) -> list[dict]:
+    """The `k` best moments for the words of `query`, or, given `examples`
+    (`SegmentStore.like`), those most like them; `query` is then not used."""
     # Filtered before ranking, not after, so k results still come back.
     conditions = store.where_parts(parts) if parts else []
     if static is not None:
@@ -92,11 +95,15 @@ def search(
         # neither side rather than being guessed at.
         conditions.append(f"motion {'<' if static else '>='} {float(static_max)}")
     where = " AND ".join(conditions) or None
-    vec = backend.embed_text([query])[0]
+    if examples:
+        ranked = store.like(examples, where)
+    else:
+        vec = backend.embed_text([query])[0]
     found: list[dict] = []
     candidates = 50
     while True:
-        segments = store.search(vec, query, k=candidates, where=where, axes=axes)
+        segments = (ranked.slice(0, candidates).to_pylist() if examples
+                    else store.search(vec, query, k=candidates, where=where, axes=axes))
         # The first 50 decide the first hits, their order and their length. When
         # they make fewer than k, more segments only add hits below: merged with
         # the first ones, they would stretch each hit and reorder them all.

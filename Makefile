@@ -128,8 +128,10 @@ shorten: image
 best: image
 	$(RUN_NO_KEYS) $(IMAGE) best "/videos/$(SUB)" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
 
+# Examples in ARGS take the place of the words, so then only a Q typed on the
+# command line is passed on, for mm to refuse both together.
 search: image
-	$(if $(findstring --rerank,$(ARGS))$(PROFILE),$(RUN),$(RUN_NO_KEYS)) $(IMAGE) search "$(Q)" -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
+	$(if $(findstring --rerank,$(ARGS))$(PROFILE),$(RUN),$(RUN_NO_KEYS)) $(IMAGE) search $(if $(findstring --example,$(ARGS)),$(if $(filter command,$(origin Q)),"$(Q)"),"$(Q)") -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
 
 cut: image
 	@test -n "$(PROJECT)" || { echo "name the project: make cut PROJECT=<path to a .llc file>"; exit 1; }

@@ -207,7 +207,7 @@ def test_cut_says_when_a_project_holds_only_markers(tmp_path, monkeypatch):
     (tmp_path / "a.mp4").write_bytes(b"x")
     project = tmp_path / "a-proj.llc"
     project.write_text("{version: 2, mediaFileName: 'a.mp4', cutSegments: [{start: 3, name: ''}]}")
-    with pytest.raises(click.ClickException, match="has no segment to cut"):
+    with pytest.raises(click.ClickException, match="has no segment that LosslessCut would export"):
         cut_project(project, tmp_path / "out")
     assert calls == []
 
