@@ -7,6 +7,7 @@ import queue
 import subprocess
 import threading
 import time
+from collections import deque
 from contextlib import suppress
 
 import numpy as np
@@ -156,6 +157,10 @@ def _stacked(pictures: list[np.ndarray]) -> np.ndarray:
     return np.stack(pictures) if pictures else np.empty((0, 0, 0, 3), np.uint8)
 
 
+# How many segments may wait for a picture while the frames are read on, 3 MB each.
+MAX_LATE = 16
+
+
 class _Stills:
     """The pictures `extract_stills` would seek to, at the centre of each
     `step` seconds from where an ffmpeg run starts to read, taken from what
@@ -166,11 +171,18 @@ class _Stills:
     frames, so few pictures wait here at a time."""
 
     def __init__(self, step: float, max_side: int):
-        # A seek is asked for in thousandths too. The millionth lets in a frame
-        # that lies exactly on its time, which a float can fall short of.
-        time_asked = f"round((selected_n+0.5)*{step * 1000:.6f})/1000"
+        # A seek gives the first frame that is not before its time, `fps` the last
+        # that is not after it. So each frame is put at the number of the first
+        # picture that the frame before it came too early for, and `fps` counts the
+        # pictures. The times are rounded as those of a seek are; the millionth
+        # lets in a frame that lies exactly on its time.
+        def came(i: str) -> str:
+            return f"lte(round(({i}+0.5)*{step * 1000:.6f})/1000,PREV_INT+0.000001)"
+
         self.options = [
-            "-vf", f"select='gte(t+0.000001,{time_asked})',{_fitted(max_side)}",
+            "-vf", f"settb=1/1000000,setpts='if(N,st(0,floor(PREV_INT/{step:.9f}-0.5))"
+                   f"+{came('ld(0)')}+{came('ld(0)+1')},0)/TB',fps=1:start_time=0,"
+                   f"{_fitted(max_side)}",
             "-fps_mode", "passthrough", *_AS_PPM]
         out, self._into = os.pipe()
         self.options.append(f"pipe:{self._into}")
@@ -180,10 +192,13 @@ class _Stills:
         threading.Thread(target=self._receive, args=(out,), daemon=True).start()
 
     def _receive(self, out: int) -> None:
+        last = None
         # A ValueError is a picture cut off, by an ffmpeg that was stopped.
         with suppress(ValueError), open(out, "rb") as pictures:
             while (picture := _read_ppm(pictures)) is not None:
-                self._arrived.put(picture)
+                # Repeated for as long as the video shows no other, which can be hours.
+                last = last if np.array_equal(picture, last) else picture
+                self._arrived.put(last)
         self._arrived.put(None)
 
     def close(self) -> None:
@@ -192,19 +207,32 @@ class _Stills:
             os.close(self._into)
             self._into = None
 
+    def _next(self, timeout: float) -> bool:
+        """Take in one more picture; False when none came."""
+        try:
+            picture = self._arrived.get(timeout=timeout)
+        except queue.Empty:
+            return False
+        if picture is None:
+            self._ended = True
+        else:
+            self._held.append(picture)
+        return True
+
+    def there(self, end: int) -> bool:
+        """Whether the pictures before number `end` have come."""
+        while not self._ended and self._first + len(self._held) < end:
+            if not self._next(timeout=0):
+                return False
+        return True
+
     def take(self, i: int, n: int) -> np.ndarray:
         """Pictures `i` to `i + n - 1`, those after the last frame left out.
-        Asked for in the order of time: the ones before `i` are let go."""
-        while not self._ended and self._first + len(self._held) < i + n:
-            try:
-                picture = self._arrived.get(timeout=ffbin.TIMEOUT_S)
-            except queue.Empty:
-                raise ffbin.FFmpegTimeout(
-                    f"ffmpeg produced no picture in {ffbin.TIMEOUT_S:.0f} s") from None
-            if picture is None:
-                self._ended = True
-            else:
-                self._held.append(picture)
+        Asked for in the order of time: the ones before `i` are let go. Waits
+        for them, which nobody may do while ffmpeg has frames left to write."""
+        while not self.there(i + n):
+            if not self._next(ffbin.TIMEOUT_S):
+                raise ffbin.FFmpegTimeout(f"ffmpeg produced no picture in {ffbin.TIMEOUT_S:.0f} s")
         past = max(0, i - self._first)
         self._held, self._first = self._held[past:], self._first + past
         return _stacked(self._held[:n])
@@ -302,10 +330,11 @@ def windows_and_stills(path: str, spans, times_of, max_side: int, n: int = 8, wi
     `extract_stills` gives them. The frames are the same to the byte, because
     ffmpeg only writes a second output from what it decodes for them anyway.
 
-    A picture is the first frame at or after its time, as after a seek. Only a
-    video whose frames stop for longer than a slice, as a screen recording can,
-    gives a neighbouring frame for some. Pictures that lie on no grid the pass
-    over the video can take them from are sought one by one; None when that fails."""
+    A picture is the first frame at or after its time, as after a seek; where the
+    container counts in whole frames, as AVI does, a seek can give the one before.
+    Pictures that lie on no grid the pass over the video can take them from are
+    sought one by one. None instead of the pictures says that they could not be
+    had in time."""
     return _windows(path, spans, n, win, FRAME_W, FRAME_H, rotation, times_of, max_side)
 
 
@@ -338,17 +367,33 @@ def _windows(path, spans, n, win, w, h, rotation, times_of=None, max_side=0):
         pending = dict(seq)
         buf: list[np.ndarray] = []
         stills, step = second_output(win, 1 / rate)
+        # Never waits for a picture while frames come: over a gap in the video
+        # ffmpeg repeats the last frame, and can stand still with a full pipe of
+        # them before it comes to the picture.
+        late = deque()
+
+        def on_grid(t0: float) -> bool:
+            return stills is not None and abs(t0 / step - round(t0 / step)) < 1e-6
+
+        def there(t0: float) -> bool:
+            return not on_grid(t0) or stills.there(round((t0 + win) / step))
+
+        def pictures(t0: float, t1: float) -> np.ndarray | None:
+            return (stills.take(round(t0 / step), round(win / step)) if on_grid(t0)
+                    else sought(t0, t1))
+
         for i, frame in enumerate(
                 _stream_frames(path, rate, w, h,
                                [*_needed_only(path, 1 / rate), *ffbin.turn(rotation)], stills)):
             buf.append(frame)
             if len(buf) > n:
                 buf.pop(0)
-            for t0, t1 in pending.pop(i, ()):
-                on_grid = stills and abs(t0 / step - round(t0 / step)) < 1e-6
-                yield t0, t1, np.stack(buf), (
-                    stills.take(round(t0 / step), round(win / step)) if on_grid
-                    else sought(t0, t1))
+            late += [(t0, t1, np.stack(buf)) for t0, t1 in pending.pop(i, ())]
+            while late and (there(late[0][0]) or len(late) > MAX_LATE):
+                t0, t1, window = late.popleft()
+                yield t0, t1, window, pictures(t0, t1) if there(t0) else None
+        for t0, t1, window in late:
+            yield t0, t1, window, pictures(t0, t1)
         for waiting in pending.values():
             for t0, t1 in waiting:
                 yield t0, t1, None, None

@@ -41,6 +41,24 @@ def test_one_reading_gives_the_frames_of_the_index_and_the_pictures_of_the_capti
         assert np.array_equal(stills, want) and len(want) == len(times(t0, t1))
 
 
+@pytest.mark.parametrize("shown", ["lt(t,5)+gt(t,20)", "not(mod(n,45))"])
+def test_a_video_that_stands_still_is_read_like_any_other(tmp_path, monkeypatch, shown):
+    """ffmpeg repeats the last frame over a gap, more often than its pipe holds,
+    before it comes to the next picture."""
+    path = _made(tmp_path / "a.mp4", 44, 15, "800x450", "-vf", f"select='{shown}'",
+                 "-fps_mode", "vfr")
+    monkeypatch.setattr(ffbin, "TIMEOUT_S", 10)
+    spans = list(indexer.windows(probe(path)["duration"]))
+    alone = {(t0, t1): f for t0, t1, f in frames.extract_windows(path, spans)}
+    seen = 0
+    for t0, t1, got, stills in frames.windows_and_stills(path, spans, still_times, 640):
+        assert np.array_equal(got, alone.pop((t0, t1)))
+        if (t0, t1) != spans[-1]:
+            assert np.array_equal(stills, frames.extract_stills(path, still_times(t0, t1), 640))
+            seen += 1
+    assert not alone and seen == len(spans) - 1
+
+
 def test_the_last_segment_may_show_a_neighbouring_frame(tmp_path):
     """It starts between two frames, and a seek rounds that start its own way."""
     path = _made(tmp_path / "a.mp4", 23.5, "30000/1001")
