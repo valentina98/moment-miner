@@ -729,14 +729,15 @@ def test_two_videos_of_one_name_get_their_own_projects_in_every_run(world):
 
 
 @requires_ffmpeg
-def test_a_shorter_version_ffmpeg_hangs_on_does_not_end_the_run(world, monkeypatch):
-    def hangs(*args, **kwargs):
-        raise module.ffbin.FFmpegTimeout("ffmpeg wrote nothing in 300 s")
+@pytest.mark.parametrize("fault", ["FFmpegTimeout", "FFmpegKilled"])
+def test_a_shorter_version_ffmpeg_does_not_finish_does_not_end_the_run(world, monkeypatch, fault):
+    def stops(*args, **kwargs):
+        raise getattr(module.ffbin, fault)("ffmpeg stopped")
 
     world.joined()
-    monkeypatch.setattr(module.ffbin, "run_while_growing", hangs)
+    monkeypatch.setattr(module.ffbin, "run_while_growing", stops)
     output = world.shorten()
-    assert "does not play to its end (ffmpeg wrote nothing in 300 s)" in output and "0 listed" in output
+    assert "does not play to its end (ffmpeg stopped)" in output and "0 listed" in output
 
 
 @requires_ffmpeg

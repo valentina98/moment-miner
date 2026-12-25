@@ -52,13 +52,12 @@ class FFmpegTimeout(RuntimeError):
 
 
 class FFmpegKilled(RuntimeError):
-    """The system ended ffmpeg, so what it left unread says nothing about the file."""
+    """The system ended ffmpeg, so what it left unread or unwritten says nothing about the file."""
 
 
 def check_not_killed(cmd: str, returncode: int) -> None:
     if returncode == -signal.SIGKILL:
-        raise FFmpegKilled(f"{Path(cmd).name} was killed while it read the file, "
-                           "as happens when memory runs out")
+        raise FFmpegKilled(f"{Path(cmd).name} was killed, as happens when memory runs out")
 
 
 def run(cmd: list[str], decodes_s: float = 0.0, **kwargs) -> subprocess.CompletedProcess:
@@ -84,6 +83,7 @@ def run_while_growing(cmd: list[str], out: str | Path, **kwargs) -> subprocess.C
     while True:
         try:
             stdout, stderr = proc.communicate(timeout=min(1.0, TIMEOUT_S / 2))
+            check_not_killed(cmd[0], proc.returncode)
             return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
         except subprocess.TimeoutExpired:
             now = os.path.getsize(out) if os.path.exists(out) else None
