@@ -52,7 +52,7 @@ class FFmpegTimeout(RuntimeError):
 
 
 class FFmpegKilled(RuntimeError):
-    """The system ended ffmpeg, so what it left unread or unwritten says nothing about the file."""
+    """The system ended ffmpeg, or a cut, so what it left unread or unwritten says nothing about the file."""
 
 
 def check_not_killed(cmd: str, returncode: int) -> None:

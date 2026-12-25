@@ -3,6 +3,8 @@ import math
 import os
 import re
 import sqlite3
+import subprocess
+import sys
 from collections import defaultdict
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
@@ -517,6 +519,21 @@ class _NoPackets:
 
 def smart_cut(path: str, spans: list[tuple[float, float]], out: str,
               rotation: int | None = None) -> None:
+    """`cut_here` in a process of its own. The ends of a 4K clip take more than
+    1 GB to encode, and when memory runs out the system ends the largest process:
+    this one, so that `mm` can say so, clean up and go on with the next clip."""
+    # -P: the folder `mm` is run in may hold a file named like a Python module.
+    done = subprocess.run([sys.executable, "-P", "-m", __name__], stderr=subprocess.PIPE,
+                          input=json.dumps([path, spans, out]), text=True, errors="replace")
+    ffbin.check_not_killed("the cut", done.returncode)
+    if done.returncode:
+        raise RuntimeError(done.stderr.strip()
+                           or f"smart cut failed: it ended with exit code {done.returncode}")
+    if rotation is not None:
+        _say_rotation(out, rotation)
+
+
+def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
     """Frame-accurate export via the `smartcut` package (optional extra): the
     `spans` of `path`, in time order and apart from each other, as one video.
 
@@ -652,8 +669,6 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str,
             "; try single clips with --re-encode"
             + ("" if source_codec in _SOURCE_CODEC else " --codec prores"))
         raise RuntimeError(f"smart cut failed: {failure}{way_out}") from failure
-    if rotation is not None:
-        _say_rotation(out, rotation)
 
 
 def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
@@ -994,3 +1009,10 @@ def join_project(project: str | Path, out_dir: str | Path, find=None,
         except Exception as e:
             raise click.ClickException(f"{on_host(project)}: {e}") from e
     return out, video, parts
+
+
+if __name__ == "__main__":
+    try:
+        cut_here(*json.load(sys.stdin))
+    except Exception as e:
+        sys.exit(str(e) or repr(e))

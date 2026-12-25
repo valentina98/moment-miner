@@ -2,6 +2,7 @@ import hashlib
 import json
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +11,8 @@ from click import ClickException
 from click.testing import CliRunner
 
 from moment_miner.cli import main
-from moment_miner.export import Encode, cut_project, export_clip, join_project, smart_cut
+from moment_miner.export import (Encode, cut_here, cut_project, export_clip, join_project,
+                                 smart_cut)
 from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
 from moment_miner.manifest import Manifest
 from moment_miner.probe import keyframe_after, keyframe_before, probe, unreadable_sound
@@ -50,6 +52,14 @@ def test_keyframe_helpers(fast_video):
     assert abs(keyframe_before(path, 2.2) - 2.0) < 0.05
     assert abs(keyframe_after(path, 2.2) - 2.5) < 0.05
     assert keyframe_after(path, 9.99) is None
+
+
+@pytest.fixture
+def in_this_process(monkeypatch):
+    """The default cut in this process, where a test can replace a part of it."""
+    from moment_miner import export
+
+    monkeypatch.setattr(export, "smart_cut", lambda path, spans, out, _: cut_here(path, spans, out))
 
 
 @requires_ffmpeg
@@ -100,7 +110,7 @@ def test_a_clip_of_a_lossless_video_is_lossless(tmp_path, monkeypatch, name, pix
     killed.chmod(0o755)
     monkeypatch.setattr("moment_miner.export.ffmpeg_exe", lambda: str(killed))
     with pytest.raises(RuntimeError, match="memory runs out$"):
-        smart_cut(str(source), [(0.52, 2.6)], str(tmp_path / f"b-{name}"))
+        cut_here(str(source), [(0.52, 2.6)], str(tmp_path / f"b-{name}"))
 
 
 @requires_ffmpeg
@@ -218,6 +228,31 @@ def test_a_cut_that_stops_midway_leaves_no_file(tmp_path, monkeypatch, stop):
     assert list(tmp_path.iterdir()) == []
 
 
+@requires_ffmpeg
+def test_a_cut_killed_for_memory_is_named_and_the_next_clip_is_cut(tmp_path, fast_video, monkeypatch):
+    clips, python = tmp_path / "clips", tmp_path / "python"
+    clips.mkdir()
+    python.write_text(f"""#!/bin/sh
+if [ ! -e {tmp_path}/killed ]; then
+    touch {tmp_path}/killed "{clips}/.partial-fast-00.00.01.000-00.00.02.000.mp4"
+    kill -9 $$
+fi
+exec {sys.executable} "$@"
+""")
+    python.chmod(0o755)
+    monkeypatch.setattr("moment_miner.export.sys.executable", str(python))
+    written, _, failed = cut_project(_project(fast_video, (1.0, 2.0), (3.2, 4.0)), clips)
+    assert [f.split(": ", 1)[1] for f in failed] == ["the cut was killed, as happens when memory runs out"]
+    assert [Path(w[0]) for w in written] == list(clips.iterdir())
+
+
+@requires_ffmpeg
+def test_a_python_file_in_the_working_folder_is_not_run_by_a_cut(tmp_path, fast_video, monkeypatch):
+    (tmp_path / "numpy.py").write_text("raise SystemExit('this file was run')")
+    monkeypatch.chdir(tmp_path)
+    export_clip(str(fast_video), 1.0, 2.0, str(tmp_path / "clip.mp4"))
+
+
 def test_an_index_never_picks_up_a_clip_a_crash_left_half_written(tmp_path):
     from moment_miner.manifest import PARTIAL, Manifest
 
@@ -327,6 +362,7 @@ def test_a_time_that_names_a_frame_cuts_at_that_frame(tmp_path, exact_video, dig
 
 
 @requires_ffmpeg
+@pytest.mark.usefixtures("in_this_process")
 @pytest.mark.parametrize("exact_video", ["mp4"], indirect=True)
 def test_a_cut_on_keyframes_encodes_nothing_again(tmp_path, exact_video, monkeypatch):
     from smartcut.cut_video import VideoCutter
@@ -489,6 +525,7 @@ def test_a_cut_through_open_gops_keeps_every_frame(tmp_path, name, options):
 
 
 @requires_ffmpeg
+@pytest.mark.usefixtures("in_this_process")
 @pytest.mark.parametrize("first, last, encoded", [(0, 80, [3]), (35, 100, [1, 2, 3])])
 def test_an_open_gop_is_copied_only_behind_the_one_before(
         tmp_path, monkeypatch, first, last, encoded):
@@ -591,6 +628,7 @@ def test_a_re_encoded_clip_starts_with_the_held_frame_at_a_time_between_two_tick
 
 
 @requires_ffmpeg
+@pytest.mark.usefixtures("in_this_process")
 @pytest.mark.parametrize("span", [(0.0, 0.98, 1.0), (0.5, 1.98, 2.0), (0.0, 7.96, 8.0)])
 def test_a_clip_that_lacks_a_part_of_its_picture_is_refused(tmp_path, fast_video, monkeypatch, span):
     from moment_miner import export
@@ -650,6 +688,7 @@ def test_a_title_in_another_encoding_does_not_stop_a_cut(tmp_path):
 
 
 @requires_ffmpeg
+@pytest.mark.usefixtures("in_this_process")
 def test_a_full_disk_is_not_answered_with_another_way_to_cut(tmp_path, fast_video, monkeypatch):
     def full(*_, **__):
         raise OSError(28, "No space left on device")
@@ -779,6 +818,7 @@ def test_a_stream_without_any_times_is_refused_with_the_reason(tmp_path):
 
 
 @requires_ffmpeg
+@pytest.mark.usefixtures("in_this_process")
 def test_a_video_trimmed_in_a_held_frame_is_copied_from_the_keyframe_after_it(tmp_path, monkeypatch):
     from smartcut.cut_video import VideoCutter
 
@@ -824,6 +864,7 @@ def test_h264_in_avi_is_refused_with_the_way_that_works(tmp_path):
 
 
 @requires_ffmpeg
+@pytest.mark.usefixtures("in_this_process")
 def test_a_clip_of_a_file_that_starts_clean_is_not_decoded_again(tmp_path, monkeypatch):
     def decoded(_):
         raise AssertionError
