@@ -293,6 +293,40 @@ def test_claude_backend_asks_with_the_images_the_text_and_the_token_limit():
 
 
 @requires_ffmpeg
+def test_requests_that_keep_failing_end_the_run(tmp_path, synthetic_video):
+    from moment_miner.indexer import mark_indexed
+
+    class Down(Replies):
+        def ask(self, images, text, max_tokens):
+            if (reply := super().ask(images, text, max_tokens)) == "down":
+                raise RuntimeError("overloaded")
+            return reply
+
+    for n in range(12):
+        # Other bytes at the end, or it is a copy of a video that is indexed.
+        (synthetic_video.parent / f"{n:02}.mp4").write_bytes(
+            synthetic_video.read_bytes() + b"%d" % n)
+    synthetic_video.unlink()
+    manifest, store = _indexed(tmp_path, synthetic_video)
+
+    def run(*replies, force=False):
+        nonlocal backend
+        backend = Down(*replies)
+        return mark_indexed(manifest, store, backend, synthetic_video.parent, force=force,
+                            data_dir=tmp_path / "data", log=lambda *a: None)
+
+    backend = None
+    with pytest.raises(RuntimeError, match="10 requests failed in a row.*overloaded.*goes on"):
+        run("best 1-2", "down")
+    assert len(backend.asked) == 11
+    # The API answers, so no run is stopped before the videos that come after.
+    counts = run("I cannot tell.")
+    assert (counts["reused"], counts["errors"]) == (1, 11)
+    with pytest.raises(RuntimeError, match="starts again at the first video"):
+        run("down", force=True)
+
+
+@requires_ffmpeg
 def test_a_reply_that_names_no_parts_leaves_the_video_unmarked(tmp_path, synthetic_video):
     """A refusal or a cut-off reply is not a judgment that nothing is worth
     keeping, so it must not mark every segment not important."""
