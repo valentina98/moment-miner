@@ -241,7 +241,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
     if optional and not yes and not _add_speech_too(optional):
         click.echo(f"left without speech: {len(optional)} video(s) indexed earlier")
         speechless = [r for r in speechless if r["error"]]
-    eta, segments, failed = (_estimate(data_dir, be, pending, window, stride, asr, max_duration)
+    eta, segments, failed = (_estimate(manifest, data_dir, be, pending, window, stride, asr, max_duration)
                              if estimate and pending else (None, None, {}))
     started = time.time()
     # tqdm, not click.progressbar: click draws nothing when stdout is not a
@@ -443,7 +443,7 @@ def _confirm(question, unanswered, unanswered_is_no=False) -> bool:
         raise click.ClickException(f"no answer, so nothing was indexed; {unanswered}") from None
 
 
-def _estimate(data_dir, be, pending, window, stride, asr, max_duration=None):
+def _estimate(manifest, data_dir, be, pending, window, stride, asr, max_duration=None):
     """The ETA line, the segment count the progress bar fills, and the files
     whose probe failed here, which the index pass marks failed without waiting
     on the same hung probe a second time."""
@@ -457,7 +457,7 @@ def _estimate(data_dir, be, pending, window, stride, asr, max_duration=None):
         lengths = tqdm(pending, desc="reading how long each video is", unit="video", delay=3,
                        leave=False, dynamic_ncols=True)
         segments, seconds, eta, failed, too_long = estimate(lengths, rate, window, stride,
-                                                            max_duration)
+                                                            max_duration, manifest.note_length)
     except Exception as e:
         click.echo(f"estimate: unavailable ({e})")
         return None, None, {}
@@ -1035,10 +1035,10 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
     for h in hits:
         row = manifest.video(h["path"])
         h["t0"] = max(0.0, h["t0"] - pad)
-        # A video waiting for `mm index` (changed, or left out by
-        # --max-duration) keeps its rows but has no duration yet.
+        # A changed video keeps its rows until `mm index`: its length can be
+        # unknown, or that of a file which now ends before the hit does.
         h["t1"] = h["t1"] + pad if row is None or row["duration"] is None \
-            else min(row["duration"], h["t1"] + pad)
+            else max(h["t1"], min(row["duration"], h["t1"] + pad))
     if as_json:
         click.echo(jsonlib.dumps(
             [{**{k_: h[k_] for k_ in ("t0", "t1", "score", "captions")}, "path": on_host(h["path"])}

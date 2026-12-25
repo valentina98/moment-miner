@@ -408,6 +408,22 @@ def test_search_widens_each_hit_by_pad_inside_the_video(tmp_path, synthetic_vide
 
 
 @requires_ffmpeg
+def test_a_hit_keeps_its_end_when_the_video_is_shorter_now(tmp_path, synthetic_video):
+    from moment_miner.manifest import Manifest
+
+    data_dir = _indexed(tmp_path, synthetic_video)
+
+    def hits():
+        return json.loads(_mm(data_dir, "search", "test pattern", "--backend", "mock", "--json",
+                              "-o", str(tmp_path / "p")).stdout)
+
+    before = hits()
+    Manifest(data_dir / "manifest.db").note_length(str(synthetic_video), 1.0)
+    assert before[0]["t1"] > 1.0
+    assert hits() == before
+
+
+@requires_ffmpeg
 def test_cut_without_output_writes_a_run_folder_named_after_the_project(tmp_path,
                                                                        synthetic_video):
     data_dir = _indexed(tmp_path, synthetic_video)
