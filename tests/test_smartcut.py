@@ -932,7 +932,7 @@ def test_a_clip_of_a_file_that_starts_clean_is_not_decoded_again(tmp_path, monke
     ("a.mp4", ["-movflags", "+faststart"], False), ("a.mp4", ["-movflags", "+faststart"], True),
     ("a.mkv", [], False)])
 def test_a_part_that_an_interrupted_copy_lacks_is_refused(tmp_path, name, options, filled):
-    video = _made(tmp_path, name, "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", *options)
+    video = _made(tmp_path, name, "-c:v", "libx264", "-preset", "ultrafast", "-bf", "3", "-g", "25", *options)
     whole = video.read_bytes()
     assert not may_lack_its_end(str(video))
     there = len(whole) * 55 // 100
@@ -948,15 +948,18 @@ def test_a_part_that_an_interrupted_copy_lacks_is_refused(tmp_path, name, option
 
 
 @requires_ffmpeg
-def test_a_part_that_an_interrupted_copy_has_is_cut(tmp_path):
-    """One picture is held from 3 to 6 s, and as in a browser's recording the file
-    does not say how long it is."""
-    video = _made(tmp_path, "a.webm", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-g", "25",
-                  "-vf", "select='not(between(t,3.02,6))'", "-fps_mode", "vfr", "-live", "1")
-    assert not probe(str(video))["duration"] and not may_lack_its_end(str(video))
+@pytest.mark.parametrize("name, options, says_its_length", [
+    ("a.mkv", ["-c:v", "libx264", "-preset", "ultrafast"], True),
+    ("a.webm", ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-live", "1"], False)])
+def test_a_part_that_an_interrupted_copy_has_is_cut(tmp_path, name, options, says_its_length):
+    """Also while a picture is held, here from 3 to 6 s."""
+    video = _made(tmp_path, name, *options, "-g", "25",
+                  "-vf", "select='not(between(t,3.02,6))'", "-fps_mode", "vfr")
+    assert bool(probe(str(video))["video_duration"]) is says_its_length
     video.write_bytes(video.read_bytes()[:-9000] + bytes(9000))
+    assert may_lack_its_end(str(video))
     for start, end in ((1.4, 2.6), (2.4, 4.6), (6.4, 7.6)):
-        export_clip(str(video), start, end, str(tmp_path / f"{start}.webm"), smart=False)
+        export_clip(str(video), start, end, str(tmp_path / f"{start}{name}"), smart=False)
 
 
 def test_a_long_header_does_not_make_a_whole_mkv_look_incomplete(tmp_path):

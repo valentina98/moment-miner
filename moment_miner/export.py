@@ -156,11 +156,14 @@ def _check_there(path: str, end: float) -> None:
     if not may_lack_its_end(path):
         return
     source = probe(path)
-    length = source["video_duration"] or source["duration"] or math.inf
-    end = min(end, length - BREAK_S)
-    # A file breaks off at one place, so a picture from `end` on shows that all
-    # before it is there. The next one can be far off, where a picture is held.
-    for ahead in (1, 30):
+    length = source["video_duration"]
+    if not length:  # then nothing tells a missing end from sound that is longer than the picture
+        return
+    # A file breaks off at one place, so a picture past the end of the part shows
+    # that all before it is there. Not one right behind it, because with B-frames
+    # a frame can be stored ahead of some that are shown before it.
+    end = min(end + BREAK_S, length - BREAK_S)
+    for ahead in (1, 30):  # the next one can be far off, where a picture is held
         there = last_frame_end(path, max(0.0, end - 1), end + ahead, source["start_time"])
         if there is not None and there >= end - ROUNDED_S:
             return
