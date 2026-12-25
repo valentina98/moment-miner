@@ -1,6 +1,6 @@
 # Moment Miner on Windows
 
-This page takes you from an empty Windows 10 or 11 computer to clips cut out of your own videos. You type a few commands; you do not need to know programming. Moment Miner only reads your videos. It never changes, moves or deletes them, and they do not leave your computer, unless you buy [captions](#optional-captions-for-a-small-price).
+This page takes you from an empty Windows 10 or 11 computer to clips cut out of your own videos. You type a few commands; you do not need to know programming. Moment Miner only reads your videos. It never changes, moves or deletes them, and they do not leave your computer. Only when you buy [captions](#optional-captions-for-a-small-price) or let a model find the [boring parts](#optional-shorter-versions-of-long-videos-for-a-small-price), small still pictures from them are sent to the company whose key you use.
 
 ## What it needs
 
@@ -190,7 +190,7 @@ Docker keeps the disk space it once took. If you use Docker for nothing else, un
 
 ## Optional: captions, for a small price
 
-Search works without this. Captions are a few words about each 8 seconds of video, written by an AI model of the company Anthropic, so that search also finds a moment by word. They cost about $0.45 for an hour of video. For this, and only for this, small still pictures from your videos are sent to Anthropic. More: [captions](captions.md).
+Search works without this. Captions are a few words about each 8 seconds of video, written by an AI model of the company Anthropic, so that search also finds a moment by word. They cost about $0.45 for an hour of video. For this, small still pictures from your videos are sent to Anthropic. More: [captions](captions.md).
 
 **1.** Make an account at the [Claude Console](https://platform.claude.com/), buy a small amount of credit and create an API key, a long password that starts with `sk-ant-`.
 

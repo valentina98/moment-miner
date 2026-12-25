@@ -11,8 +11,8 @@ It works for any kind of footage: sports, weddings, talks, travel, family archiv
 You need Docker and `make`. There is no Python or ffmpeg to install.
 
 ```bash
-export VIDEOS=~/Videos  # your footage; every target below reads it
-make index  # the first run downloads about 2 GB of models
+export VIDEOS=~/Videos  # your footage, a path without spaces; once in every new terminal
+make index  # the first run builds a 3.5 GB image and downloads about 2 GB of models
 make search Q="kong vault" OUT=clips  # the best moments, one project file per video
 make cut OUT=clips PROJECT=clips/<video>-kong-vault.llc  # that project's moments as clips
 ```
@@ -55,11 +55,11 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 
 | Variable | Meaning |
 |---|---|
-| `VIDEOS` | the footage folder, the same one for every target; for a second one, name a data folder of its own with `DATA` ([why](docs/how-it-works.md#indexing)) |
+| `VIDEOS` | the footage folder, the same one for every target, `examples/` when it is not set; for a second one, name a data folder of its own with `DATA` ([why](docs/how-it-works.md#indexing)) |
 | `SUB` | one folder in it; for `caption`, `mark` and `shorten` also one video |
 | `K` | the number of hits, for `search` |
 | `ARGS` | any other option, such as `ARGS="--no-asr"` to index without speech recognition |
-| `GPUS=--gpus=all` | use an NVIDIA graphics card; the image then takes 13.6 GB instead of 3.5 GB |
+| `GPUS=--gpus=all` | use an NVIDIA graphics card; export it, because a target without it builds the smaller image again. The image takes 13.6 GB instead of 3.5 GB |
 
 For the others, and to see every option, open a shell in the container with `make shell`. There the footage is in `/videos` and the command is `mm --data-dir /data`, for example `mm --data-dir /data search --help`.
 
@@ -96,6 +96,7 @@ Everything goes to the data folder, `~/.mm_data` unless `mm --data-dir` (`DATA=`
 - `mm index` leaves out the clips the tool cut, also those of an `mm cut` that was stopped. Leave out others with `--skip PATTERN`, written as in `.gitignore`, on every run or in a profile. The patterns for LosslessCut's own exports are `*-??.??.??.*-??.??.??.*` and `*-merged-[0-9]*`.
 - A deleted index costs a new index run. A deleted `captions.db` costs the captions again.
 - The models are kept in `~/.cache/moment-miner`, outside the data folder.
+- To remove everything: `docker image rm moment-miner`, then delete the data folder, which also holds your projects, clips and paid captions, the models, and the folder of this repository.
 
 How indexing and search work, and what happens with changed, long or damaged videos: [docs/how-it-works.md](docs/how-it-works.md).
 

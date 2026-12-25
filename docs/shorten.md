@@ -17,10 +17,11 @@ With an OpenAI key, add `--model gpt-6-luna` to `mm mark`.
 With `make`, use the same `VIDEOS` and `OUT` each time, and cut one project after the other:
 
 ```bash
-make mark VIDEOS=~/Videos ARGS="--allow-paid --paid-budget-usd 1"
-make shorten VIDEOS=~/Videos OUT=short
-for p in short/*-short*.llc; do make cut VIDEOS=~/Videos OUT=short PROJECT=$p; done
-make shorten VIDEOS=~/Videos OUT=short ARGS=--list-originals
+export VIDEOS=~/Videos
+make mark ARGS="--allow-paid --paid-budget-usd 1"
+make shorten OUT=short
+for p in short/*-short*.llc; do make cut OUT=short PROJECT=$p; done
+make shorten OUT=short ARGS=--list-originals
 ```
 
 ## The shorter version
@@ -56,7 +57,7 @@ mm best ~/Videos/MVI_8460.MP4 -o best  # writes best/MVI_8460-best.llc
 mm cut best/MVI_8460-best.llc -o best
 ```
 
-With `make`, `SUB` is the video under `VIDEOS`: `make best VIDEOS=~/Videos SUB=MVI_8460.MP4 OUT=best`.
+With `make`, `SUB` is the video under `VIDEOS`: `make best SUB=MVI_8460.MP4 OUT=best`.
 
 `mm best` takes one video, never a folder, and uses the best part that `mm mark` named, with one second of room at each end. In the test above it met one of the cuts made by hand in 7 of 11 answers, so check it in LosslessCut first. The clip never puts its original on the list below, because the rest of the video is not in it.
 
