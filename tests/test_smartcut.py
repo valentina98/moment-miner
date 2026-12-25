@@ -73,6 +73,18 @@ def test_smart_cut_is_frame_accurate_at_both_ends(tmp_path, fast_video):
 
 
 @requires_ffmpeg
+def test_a_video_in_rgb_is_refused_with_the_way_that_keeps_its_color(tmp_path):
+    source, out = tmp_path / "a.mp4", tmp_path / "clip.mp4"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=3:size=160x120:rate=25",
+         "-c:v", "libx264rgb", "-g", "25", str(source)], check=True)
+    with pytest.raises(RuntimeError, match="RGB color; try single clips with --no-smart"):
+        smart_cut(str(source), [(0.52, 2.6)], str(out))
+    export_clip(str(source), 0.52, 2.6, str(out), smart=False)
+    assert probe(str(out))["pix_fmt"] == "gbrp"
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("held_s, begins, options", [
     (3, 5, []), (3, 1, []), (130, 132, []), (130, 132, ["-bf", "0"])])
 def test_a_clip_that_ends_soon_after_a_long_held_frame_has_its_own_length(
