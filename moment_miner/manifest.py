@@ -197,8 +197,7 @@ class Manifest:
         """Any project `mm` writes, with the video it is for and where that lies."""
         with self.conn:
             self.conn.execute("INSERT OR REPLACE INTO written_projects VALUES (?, ?, ?)",
-                              (on_host(Path(project).resolve()), video_id,
-                               on_host(Path(video).resolve())))
+                              (on_host(Path(project).resolve()), video_id, on_host(video)))
 
     def add_shorter_files(self, project: str | Path, video: str,
                           files: list[tuple[str, list[tuple[float, float]]]]) -> None:
@@ -255,35 +254,41 @@ class Manifest:
         when it names one in its own folder that is not there, the only indexed
         video of that name."""
         note, name = self._written(project), os.path.basename(named)
+        noted = note and in_container(note["video"])
+        same = note and Path(named).resolve() == Path(noted).resolve()
         beside = os.path.dirname(on_host(named)) == os.path.dirname(on_host(project))
-        same = note and on_host(Path(named).resolve()) == note["video"]
-        if note and not same and not (beside and name == os.path.basename(note["video"])):
+        if note and not same and not (beside and name == os.path.basename(noted)):
             note = None
         there = os.path.isfile(named)
         if there and (not note or fingerprint(named) == note["video_id"]):
             return named
+        rows = [r for r in self.conn.execute("SELECT * FROM videos ORDER BY path")
+                if (r["id"] == note["video_id"] if note else beside and Path(r["path"]).name == name)]
+        # One on an unplugged drive counts too: the project can be about that one.
+        several = len({r["id"] for r in rows}) > 1
+        places = ([noted] if note else []) + ([] if several else [r["path"] for r in rows])
         # One written beside its video may have come here with this one, from another folder.
-        if beside and not (there and same) or note and not beside:
-            rows = [r for r in self.conn.execute("SELECT * FROM videos ORDER BY path")
-                    if (r["id"] == note["video_id"] if note else Path(r["path"]).name == name)]
-            # One on an unplugged drive counts too: the project can be about that one.
-            if len({r["id"] for r in rows}) == 1:
-                for r in rows:
-                    if Path(r["path"]).is_file() and fingerprint(r["path"]) == r["id"]:
-                        return r["path"]
-        video = on_host(named) if there or not note else note["video"]
-        if note and os.path.isfile(in_container(video)):
+        if not (there and same and beside):
+            for place in places:
+                if os.path.isfile(place) and fingerprint(place) == (note["video_id"] if note else rows[0]["id"]):
+                    return place
+        # A place that is away can still hold it; the last one is the latest known.
+        away = [p for p in places if not os.path.isfile(p)]
+        video = named if there or not places else (away or places)[-1]
+        if os.path.isfile(video):
             raise FileNotFoundError(
-                f"its video {video} is not the one it was written for"
-                + (f" ({note['video']})" if video != note["video"] else "")
+                f"its video {on_host(video)} is not the one it was written for"
+                + (f" ({note['video']})" if there and not same else "")
                 + ", or was changed since. If it is the right one, "
                 + ("rename the project" if there else "export the project into its folder"))
+        if several:
+            raise FileNotFoundError(
+                f"its video {on_host(video)} is not there. The project holds only the video's name, "
+                "which several indexed videos have: export the project into the folder of its video")
         raise FileNotFoundError(
-            f"its video {video} is not there; plug in its drive"
-            + (", or name its footage folder with VIDEOS" if shared_places() else "")
-            + (". The project holds only the video's name: if several indexed videos have it, or the "
-               "video was changed since, export the project into the folder of its video"
-               if beside and not note else ""))
+            f"its video {on_host(video)} is not there; plug in its drive"
+            + (", name its footage folder with VIDEOS" if shared_places() else "")
+            + (", or `mm index` the folder it was moved to" if note or beside else ""))
 
     def shorter_versions(self, video_id: str) -> list[dict]:
         """`project`, `found` as spans, and `files`, each with `file`,

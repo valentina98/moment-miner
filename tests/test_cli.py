@@ -1111,6 +1111,11 @@ def test_a_search_with_another_folder_names_the_one_of_the_index(mounted):
         assert ("made from /footage/2025, and 2 of its video(s) are not in /footage/2026"
                 in refused.output and "export VIDEOS=/footage/2025" in refused.output)
     assert mounted.mm("2025", "search", "pattern", "--backend", "mock").exit_code == 0
+    # The same videos in another folder are the same footage, and that is not checked again.
+    shutil.copytree(mounted.root / "2025", mounted.root / "moved")
+    again = mounted.mm("moved", "search", "pattern", "--backend", "mock", "-o", str(mounted.root / "out"))
+    assert again.exit_code == 0, again.output
+    assert Manifest(mounted.data / "manifest.db").footage_folder(str(mounted.root / "videos")) == "/footage/moved"
 
 
 @requires_ffmpeg

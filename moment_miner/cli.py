@@ -10,7 +10,7 @@ import sqlite3
 import time
 from statistics import mode
 from importlib.resources import files as pkg_files
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import click
@@ -526,11 +526,16 @@ def _refuse_other_footage(manifest, data_dir):
     the files it names are not there or hold something else."""
     for place, source in shared_places():
         made_from = manifest.footage_folder(place)
-        if made_from not in (None, source) and (others := _not_there(manifest, data_dir, place)):
+        if made_from in (None, source):
+            continue
+        if others := _not_there(manifest, data_dir, place):
             raise click.ClickException(
                 f"this index was made from {made_from}, and {len(others)} of its video(s) are not "
                 f"in {source}. Name the first with VIDEOS: `export VIDEOS={made_from}`. If it was "
                 "moved, `make index` with its new place says what to do.")
+        # Moved with all its videos: the next search need not read them again.
+        with suppress(sqlite3.Error):
+            manifest.set_footage_folder(place, source)
 
 
 def _forget_missing(manifest, counts, data_dir, folder) -> set[str]:
