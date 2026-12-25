@@ -215,6 +215,12 @@ def test_mm_mark_with_the_mock_model(tmp_path, synthetic_video):
     assert result.exit_code == 0, result.output
     assert "2 of 2 segments important" in result.output
     assert "'videos': 1" in result.output
+    synthetic_video.unlink()
+    failed = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "mark",
+                                       str(synthetic_video.parent), "--model", "mock",
+                                       "--backend", "mock", "--force"])
+    assert failed.exit_code == 1
+    assert "Error: not every video was marked: 1 failed, see above" in failed.output
 
 
 def _question(tmp_path, synthetic_video, monkeypatch, *options):
