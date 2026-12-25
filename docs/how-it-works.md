@@ -31,7 +31,9 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 Hidden files and folders, whose names start with a dot, are left out without a word, and so are deleted videos in the recycle bin of a drive. One that was indexed before leaves the index, and the run names it. Links to folders are not followed.
 
-**Captions are paid for once.** They are stored apart from the index, by the content of the video. After you rename or move a video, `mm index` finds its captions again and buys nothing.
+**A video that you rename or move is not indexed again.** `mm index` on the folder where it is now recognizes it by its content and keeps what every model stored for it, its speech and its marks. Index that folder before you run `mm prune` or index the old one: both drop what is stored of a video that is gone. A copy is indexed like any other video as long as `mm index` can still see the first one.
+
+**Captions are paid for once.** They are stored apart from the index, by the content of the video, so a video that you rename or move keeps them, and so does one that you index again.
 
 **Some videos can wait.** `--max-duration SECONDS` leaves longer videos out of one run, so that a few long takes do not hold up a folder of short clips. A later run without it indexes them. `--skip PATTERN` leaves videos out and removes them from the index if they are in it. It counts for that run only, so give it every time or put it into a profile.
 
