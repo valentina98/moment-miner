@@ -29,9 +29,11 @@ SETTLED = 0.8
 # (no named move in it). Search stores that as an empty value: the word would be
 # shown in every such hit and matched by a query that holds it.
 ABSENT = "none"
-# The other fields of a caption and of a segment, which an axis stands beside.
+# The other fields of a caption and of a segment, and the other options of
+# `mm search`, which an axis stands beside.
 TAKEN = {"id", "video_id", "path", "t0", "t1", "text", "vector", "motion", "caption", "model",
-         "written"}
+         "written", "backend", "json", "k", "output", "pad", "static", "moving", "rerank", "profile",
+         "help"}
 # YAML reads these four as true or false.
 QUOTES = "yes, no, on and off need quotes"
 NUMBERS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
@@ -121,11 +123,11 @@ class Axes:
 
     def search_fields(self, values: dict[str, str]) -> tuple[str, dict[str, str]]:
         """A caption as search stores it: the default prompt's axes joined into
-        one text, and each profile axis under its own name."""
+        one text, and every axis under its own name."""
         own = self.profile_axes()
         values = {a: v for a, v in values.items() if v.strip(" .").lower() != ABSENT}
         return (self.joined({a: v for a, v in values.items() if a not in own}),
-                {a: values.get(a, "") for a in own})
+                {a: values.get(a, "") for a in self.defined})
 
     def joined(self, values: dict[str, str]) -> str:
         """The one-line form a person reads."""
@@ -148,6 +150,22 @@ class Axes:
         v = value.split(",")[0].strip(" .").lower()
         same = [x for x in values if x.lower() == v]
         return next(iter(same + [x for x in values if v and v in x.lower()]), UNKNOWN)
+
+    def values(self, axis: str) -> list[str]:
+        """The closed set of an axis that a segment can hold in the index."""
+        return [v for v in self.defined[axis].get("values", ()) if v != ABSENT]
+
+    def holds(self, axis: str, words: str) -> str:
+        """The condition, for the index, that an axis holds `words`: whole words,
+        so that "man" is not found in "woman"."""
+        if not words.strip():
+            raise ValueError(f"{axis!r} needs a word to look for")
+        phrase = r"(?i)(^|\W)" + r"\s+".join(map(re.escape, words.split())) + r"(\W|$)"
+        values = self.values(axis)
+        if values and not any(re.search(phrase, v) for v in values):
+            raise ValueError(f"{axis!r} is one of {', '.join(values)}, not {words!r}")
+        # Quoted, because an axis may have the name of an SQL word.
+        return "regexp_like(`{}`, '{}')".format(axis, phrase.replace("'", "''"))
 
     def settled(self, rows: list[dict]) -> dict[str, str]:
         """The `per-clip` values that nearly all captions of one video agree on;
@@ -178,7 +196,8 @@ def _read(file) -> tuple[dict[str, dict], dict[str, list[str]]]:
     for name, axis in axes.items():
         # Also a column of the index, and what the prompt's `- axis:` line holds.
         if not isinstance(name, str) or not re.fullmatch("[a-z][a-z0-9_]*", name) or name in TAKEN:
-            raise ValueError(f"axis {name!r} needs another name, of lowercase letters, digits and `_`; "
+            raise ValueError(f"axis {name!r} needs another name, of lowercase letters, digits and `_`, "
+                             "that is no option of `mm search` and no other field of the index; "
                              + QUOTES)
         if not _is_axis(axis):
             raise ValueError(

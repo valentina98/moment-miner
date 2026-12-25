@@ -246,7 +246,8 @@ def test_an_axis_no_longer_in_use_stays_out_of_search_until_it_is_deleted(tmp_pa
     for name in ("default", "trial"):
         CaptionCache(tmp_path, name).put("a:0.0", 0.0, 8.0, axes, "m")
     assert cache.get(segment) == axes
-    assert SHIPPED.search_fields(axes) == ("toast, a man, hall, indoors, table", {"move": ""})
+    text, fields = SHIPPED.search_fields(axes)
+    assert text == "toast, a man, hall, indoors, table" and "mood" not in fields
     cache.export(tmp_path / "all.csv")
     [row] = csv.DictReader((tmp_path / "all.csv").open())
     assert row["mood"] == "cheerful" and "cheerful" not in row["caption"]

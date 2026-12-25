@@ -1,12 +1,14 @@
 import itertools
 import json
+import re
 
+import click
 import pytest
 from click.testing import CliRunner
 
-from moment_miner.axes import Axes
+from moment_miner.axes import TAKEN, Axes
 from moment_miner.captions import CaptionCache, ClaudeCaptionBackend, caption_values
-from moment_miner.cli import main
+from moment_miner.cli import PART, _option_names, main
 from moment_miner.embeddings.mock import MockBackend
 from moment_miner.store import SegmentStore
 
@@ -54,7 +56,9 @@ def test_a_prompt_is_built_from_the_data_folders_own_axes(tmp_path):
 def test_an_answer_that_an_axis_does_not_apply_is_not_searched_text(tmp_path):
     _define(tmp_path, WEDDING.replace("wedding:", "general:"))
     values = {"action": "toast", "moment": "None", "guests": "bride", "move": "none."}
-    assert Axes(tmp_path).search_fields(values) == ("toast, bride", {"things": "", "move": ""})
+    text, fields = Axes(tmp_path).search_fields(values)
+    assert text == "toast, bride" and {a: v for a, v in fields.items() if v} == {
+        "action": "toast", "guests": "bride"}
 
 
 @pytest.mark.parametrize("reply", ["vows.", "Vows, guests"])
@@ -88,6 +92,10 @@ def test_an_axis_added_in_the_data_folder_reaches_the_captions_and_the_search(tm
     (data / "profiles" / "wedding.yaml").write_text("caption:\n  caption-prompt: wedding\n")
     # Nothing has been written since, so there is no column yet.
     assert hits("--profile", "wedding") == []
+    helped = " ".join(mm("help", "search").output.split())
+    assert "--guests" in helped and "'moment': vows, first dance, cake cutting." in helped
+    assert "refreshed: 2 segment(s)" in mm("index", folder, "--backend", "mock", "--no-asr").output
+    assert store.lacking("guests") == 0 and hits("--guests", "bride") == []
 
     mm("caption", folder, "--model", "mock", "--backend", "mock", "--profile", "wedding")
     for r in CaptionCache(data).rows():
@@ -131,6 +139,61 @@ def test_a_segment_of_an_index_without_the_column_is_replaced(tmp_path):
     store.rebuild_fts()
     [segment] = store.segments()
     assert segment["moment"] == "vows" and segment["move"] == ""
+
+
+def test_a_search_keeps_only_what_a_part_of_the_caption_says(tmp_path):
+    _define(tmp_path, WEDDING)
+    captions = {"a": ("a man and a woman", "golden hour", "vows"), "b": ("a woman", "sunny", ""),
+                "c": ("a man", "dusk/dawn", "first dance"), "d": ("", "", "")}
+    SegmentStore(tmp_path, "mock").add([
+        {"id": f"{v}:0", "video_id": v, "path": f"/x/{v}.mp4", "t0": 0.0, "t1": 8.0, "text": "toast",
+         "vector": MockBackend().embed_text(["toast"])[0], "who": who, "light": light,
+         "moment": moment} for v, (who, light, moment) in captions.items()])
+
+    outputs = (str(tmp_path / f"found{n}") for n in itertools.count())
+
+    def search(*args):
+        return CliRunner().invoke(main, ["--data-dir", str(tmp_path), "search", "toast", "--json",
+                                         "--backend", "mock", "-o", next(outputs), *args])
+
+    def found(*args):
+        result = search(*args)
+        assert result.exit_code == 0, result.output
+        return {h["path"][3] for h in json.loads(result.stdout)}
+
+    assert found() == {"a", "b", "c", "d"}
+    assert found("--who", "a  Woman") == {"a", "b"} and found("--who", "man") == {"a", "c"}
+    assert found("--light", "dusk") == {"c"} and found("--moment", "first dance") == {"c"}
+    assert found("--who", "woman", "--light", "sunny") == {"b"}
+    assert found("--who", "o'(brien") == set()
+    (tmp_path / "profiles").mkdir()
+    (tmp_path / "profiles" / "evening.yaml").write_text("search:\n  light: golden hour\n")
+    assert found("--profile", "evening") == {"a"}
+    assert found("--profile", "evening", "--light", "sunny") == {"b"}
+    for args, message in ((("--light", "dark"), "'light' is one of sunny, overcast, golden hour"),
+                          (("--moment", "none"), "one of vows, first dance, cake cutting, not"),
+                          (("--who", " "), "'who' needs a word")):
+        assert search(*args).exit_code == 1 and message in search(*args).output
+    # `not` and `null` are words of the language the index is asked in.
+    _define(tmp_path, "axes:\n  mood:\n    text: calm or lively\n  not:\n    text: x\n  'null':\n    text: x\n")
+    missing = search("--mood", "calm")
+    assert missing.exit_code == 1 and "the index holds no 'mood' yet: `mm index`" in missing.output
+    assert "without captions, run `mm caption`" in missing.output
+    SegmentStore(tmp_path, "mock").add([
+        {"id": "e:0", "video_id": "e", "path": "/x/e.mp4", "t0": 0.0, "t1": 8.0, "text": "toast",
+         "vector": MockBackend().embed_text(["toast"])[0], "mood": "calm", "not": "calm",
+         "null": "calm"}])
+    later = search("--mood", "calm")
+    assert found("--mood", "calm") == found("--not", "calm") == found("--null", "calm") == {"e"}
+    assert "left out: 4 segment(s) indexed before the index held 'mood'" in later.stderr
+
+
+def test_no_part_can_have_the_name_of_another_option_of_a_search():
+    params = [p for p in main.commands["search"].get_params(click.Context(main))
+              if isinstance(p, click.Option) and not p.name.startswith(PART)]
+    names = {o[2:] for p in params for o in p.opts + p.secondary_opts if o.startswith("--")}
+    in_a_profile = set(_option_names(params))
+    assert {o for o in names | in_a_profile if re.fullmatch("[a-z0-9_]+", o)} <= TAKEN
 
 
 @pytest.mark.parametrize("text, message", [

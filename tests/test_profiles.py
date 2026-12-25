@@ -1,5 +1,6 @@
 import json
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -21,7 +22,8 @@ def _own(data_dir, name, text):
 def test_parkour_ships_and_every_key_is_an_option_of_its_command():
     assert "parkour" in profile_names()
     for command, keys in load_profile("parkour", "/nonexistent").items():
-        assert set(keys) <= set(_option_names(main.commands[command])), command
+        params = main.commands[command].get_params(click.Context(main))
+        assert set(keys) <= set(_option_names(params)), command
 
 
 INDEXED_NOTHING = {"indexed": 0, "errors": 0, "segments": 0, "not_found": 0, "speech_failed": 0}
@@ -112,7 +114,7 @@ def test_a_profile_can_say_yes_without_quotes(tmp_path):
     path = tmp_path / "again.yaml"
     path.write_text("index:\n  yes: true\n")
     section = load_profile(str(path), tmp_path)["index"]
-    assert _profile_section("index", section) == {"yes": True}
+    assert _profile_section(click.Context(main), "index", section) == {"yes": True}
 
 
 @pytest.mark.parametrize("text, message", [
@@ -186,8 +188,8 @@ def test_an_axis_the_model_answered_none_is_stored_empty_for_search():
     search_fields = Axes().search_fields
     axes = {"action": "walks", "who": "a man", "scene": "a park", "light": "sunny",
             "things": "", "move": "None"}
-    assert search_fields(axes) == ("walks, a man, a park, sunny", {"move": ""})
-    assert search_fields({**axes, "move": "kong vault"})[1] == {"move": "kong vault"}
+    assert search_fields(axes) == ("walks, a man, a park, sunny", {**axes, "move": ""})
+    assert search_fields({**axes, "move": "kong vault"})[1]["move"] == "kong vault"
 
 
 def test_a_prompt_file_out_of_reach_stops_a_search_and_no_other_command(tmp_path):

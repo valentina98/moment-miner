@@ -81,15 +81,17 @@ def search(
     static: bool | None = None,
     static_max: float = STATIC_MAX,
     axes: tuple[str, ...] = (),
+    parts: dict[str, str] | None = None,
     rerank: Callable[[str, list[dict]], list[dict]] | None = None,
 ) -> list[dict]:
-    where = None
+    # Filtered before ranking, not after, so k results still come back.
+    conditions = store.where_parts(parts) if parts else []
     if static is not None:
-        # Filtered before ranking, not after, so k results still come back.
         # The threshold is applied here rather than at index time so it can be
         # retuned without a re-index. A segment with no motion value matches
         # neither side rather than being guessed at.
-        where = f"motion {'<' if static else '>='} {float(static_max)}"
+        conditions.append(f"motion {'<' if static else '>='} {float(static_max)}")
+    where = " AND ".join(conditions) or None
     vec = backend.embed_text([query])[0]
     found: list[dict] = []
     candidates = 50
