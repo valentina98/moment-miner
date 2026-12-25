@@ -12,6 +12,7 @@ class EmbeddingBackend(ABC):
 
     name: str
     dim: int
+    _last: dict[bytes, np.ndarray] = {}
 
     @abstractmethod
     def embed_text(self, texts: list[str]) -> np.ndarray:
@@ -27,6 +28,14 @@ class EmbeddingBackend(ABC):
         Pooling lives here rather than in each backend so the per-frame vectors stay
         reachable: `locate` scores them individually to find where in a segment the
         action is, which the mean discards.
+
+        Overlapping segments share frames, and a screen recording repeats them.
+        Each one is embedded once, because that is most of the time of a run.
         """
-        pooled = self.embed_frames(frames).mean(axis=0)
+        keys = [f.tobytes() for f in frames]
+        known = self._last
+        if new := {k: i for i, k in enumerate(keys) if k not in known}:
+            known = known | dict(zip(new, self.embed_frames(frames[list(new.values())])))
+        self._last = {k: known[k] for k in keys}
+        pooled = np.stack([known[k] for k in keys]).mean(axis=0)
         return pooled / np.linalg.norm(pooled)

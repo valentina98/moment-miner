@@ -107,7 +107,7 @@ How indexing and search work, and what happens with changed, long or damaged vid
 
 On a 6-core laptop without a GPU:
 
-- **Indexing** takes about 10 seconds a segment, and a new segment starts every 4 seconds: two to four times the length of the footage. Speech recognition adds about 1.2 times the length.
+- **Indexing** takes about 5 seconds a segment for a small web video and 10 seconds for 4K, and a new segment starts every 4 seconds: 1.3 to 2.5 times the length of the footage. Speech recognition adds about 1.2 times the length.
 - **A search** takes 16 to 20 seconds, most of it loading the model. With `mm serve` it takes less than a second.
 
 ## Evaluating search quality

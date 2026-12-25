@@ -36,6 +36,20 @@ def test_embed_segment_is_the_mean_of_embed_frames():
     assert abs(np.linalg.norm(be.embed_segment(frames)) - 1.0) < 1e-6
 
 
+def test_a_frame_in_two_segments_is_embedded_once(monkeypatch):
+    be, embedded = MockBackend(), []
+    embed = be.embed_frames
+    monkeypatch.setattr(be, "embed_frames", lambda f: embedded.append(len(f)) or embed(f))
+    frames = np.random.default_rng(0).integers(0, 255, (12, 4, 4, 3), dtype=np.uint8)
+    still = np.repeat(frames[:1], 8, axis=0)
+    for segment, new in [(frames[:8], 8), (frames[4:], 4), (frames[4:], 0), (still, 1)]:
+        embedded.clear()
+        vector = be.embed_segment(segment)
+        pooled = embed(segment).mean(axis=0)
+        assert np.allclose(vector, pooled / np.linalg.norm(pooled))
+        assert sum(embedded) == new
+
+
 def test_maxsub_finds_the_bump_without_being_told_its_length():
     scores, times = _curve(10, 20)
     (region,) = MaxSubarray().locate(scores, times)
