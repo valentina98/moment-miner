@@ -8,7 +8,7 @@ from click.testing import CliRunner
 from moment_miner.cli import main
 from moment_miner.export import Encode, export_clip, shift_timecode
 from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
-from moment_miner.probe import probe
+from moment_miner.probe import interlaced, probe
 
 from .conftest import requires_ffmpeg
 
@@ -187,10 +187,23 @@ def test_an_interlaced_h265_video_is_only_copied(tmp_path):
          "log-level=none:interlace=tff:keyint=50", str(source)], check=True)
     pytest.importorskip("smartcut")
     for how in ({}, {"encode": Encode()}, {"encode": Encode(codec="h264", size=(160, 120))}):
-        with pytest.raises(RuntimeError, match="half its height.*--no-smart"):
+        with pytest.raises(RuntimeError, match="half its height.*--no-smart") as e:
             export_clip(str(source), 0.7, 2.2, str(tmp_path), **how)
+        assert "--re-encode" not in str(e.value)
     assert [p.name for p in tmp_path.iterdir()] == ["tv.mkv"]
     assert _marks(export_clip(str(source), 0.7, 2.2, str(tmp_path), smart=False)[0]) == {"1,1", "1,0"}
+
+
+@requires_ffmpeg
+def test_an_h265_video_of_whole_interlaced_frames_is_cut(tmp_path):
+    source = tmp_path / "whole.mkv"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=50:duration=3",
+         "-vf", "interlace=scan=tff", "-c:v", "libx265", "-x265-params", "log-level=none:keyint=50",
+         str(source)], check=True)
+    assert interlaced(str(source), 0, 1) and not interlaced(str(source), 0, 1, frames_only=True)
+    [clip] = export_clip(str(source), 0.7, 2.2, str(tmp_path), encode=Encode())
+    assert probe(clip)["height"] == 240
 
 
 @requires_ffmpeg
