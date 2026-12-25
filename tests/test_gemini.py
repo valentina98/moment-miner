@@ -8,6 +8,7 @@ import pytest
 from moment_miner.captions import (
     GeminiCaptionBackend,
     MissingCaptionCredentials,
+    ModelRefused,
     get_caption_backend,
 )
 
@@ -65,24 +66,27 @@ def test_thinking_is_paid_for_as_output(monkeypatch):
     assert be.spent_usd == pytest.approx((9000 * 0.30 + 430 * 2.50) / 1e6)
 
 
-@pytest.mark.parametrize("reply, stops, message", [
-    (_error(400, "Please pass a valid API key."), True, "refused GEMINI_API_KEY .*valid API key"),
-    (_error(400, "API key expired. Please renew the API key."), True, "refused GEMINI_API_KEY"),
-    (_error(403, "Your project has been denied access."), True, "refused GEMINI_API_KEY"),
-    (_error(402, "Your prepayment credits are depleted."), True, "ran out"),
-    (_error(429, "You exceeded your current quota.\n* Limit: 20"), False, "429 - You .* quota. . Limit"),
-    (_error(400, "Unable to process input image."), False, "400 - Unable to process"),
-    ((503, "no list"), False, "503"),
-    (_answer("", "length"), False, "cut off at 8392 tokens"),
-    (_answer("", "content_filter"), False, "no answer .content_filter."),
-    (_answer(""), False, "no answer .stop."),
-    ((200, dict(_answer("")[1], choices=[])), False, "no answer .refused."),
+STOPS, REFUSED, PASSES = MissingCaptionCredentials, ModelRefused, Exception
+
+
+@pytest.mark.parametrize("reply, kind, message", [
+    (_error(400, "Please pass a valid API key."), STOPS, "refused GEMINI_API_KEY .*valid API key"),
+    (_error(400, "API key expired. Please renew the API key."), STOPS, "refused GEMINI_API_KEY"),
+    (_error(403, "Your project has been denied access."), STOPS, "refused GEMINI_API_KEY"),
+    (_error(402, "Your prepayment credits are depleted."), STOPS, "ran out"),
+    (_error(429, "You exceeded your current quota.\n* Limit: 20"), PASSES, "429 - You .* quota. . Limit"),
+    (_error(400, "Unable to process input image."), PASSES, "400 - Unable to process"),
+    ((503, "no list"), PASSES, "503"),
+    (_answer("", "length"), PASSES, "cut off at 8392 tokens"),
+    (_answer("", "content_filter"), REFUSED, "no answer .content_filter."),
+    (_answer(""), REFUSED, "no answer .stop."),
+    ((200, dict(_answer("")[1], choices=[])), REFUSED, "no answer .refused."),
 ])
-def test_only_an_error_every_request_would_get_stops_a_run(monkeypatch, reply, stops, message):
+def test_only_an_error_every_request_would_get_stops_a_run(monkeypatch, reply, kind, message):
     be = GeminiCaptionBackend(MODEL, env=KEY, **PAID)
     with _api(monkeypatch, reply), pytest.raises(Exception, match=message) as e:
         be.caption(frames(1), 1.0)
-    assert isinstance(e.value, MissingCaptionCredentials) == stops
+    assert next(k for k in (STOPS, REFUSED, PASSES) if isinstance(e.value, k)) is kind
 
 
 @pytest.mark.parametrize("usage, sent", [

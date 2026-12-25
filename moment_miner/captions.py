@@ -586,13 +586,15 @@ class GeminiCaptionBackend(HostedCaptionBackend):
 
     def _reply(self, response) -> str | None:
         if not response.choices:
-            raise RuntimeError("the model gave no answer (refused)")
+            raise ModelRefused("the model gave no answer (refused)")
         [choice] = response.choices
         if choice.finish_reason == "length":
             return None
         if choice.finish_reason == "stop" and (text := (choice.message.content or "").strip()):
             return text
-        raise RuntimeError(f"the model gave no answer ({choice.finish_reason})")
+        refused = choice.finish_reason in ("stop", "content_filter")
+        raise (ModelRefused if refused else RuntimeError)(
+            f"the model gave no answer ({choice.finish_reason})")
 
     def _count(self, usage, model: str, share: float = 1.0) -> None:
         # From the total, because thinking is billed as output and Google does not
