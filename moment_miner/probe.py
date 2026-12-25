@@ -1,10 +1,16 @@
 import json
 import math
+import os
+import struct
 import subprocess
 
 from . import ffbin
 from .ffbin import ffprobe_exe
 from .timefmt import parse_ts
+
+# The last frame of a whole file can end a little before the length its
+# container gives; a gap longer than this is a break.
+BREAK_S = 0.5
 
 
 def probe(path: str) -> dict:
@@ -102,6 +108,39 @@ def has_picture(path: str) -> bool:
     )
     ffbin.check_not_killed(done.args[0], done.returncode)
     return bool(done.stdout.strip())
+
+
+def may_lack_its_end(path: str) -> bool:
+    """Whether the file looks like an interrupted copy: it ends in zeros, or an MP4,
+    MOV, MKV or WebM is shorter than its parts say. Reads a few bytes of it."""
+    size, at = os.path.getsize(path), 0
+    with open(path, "rb") as f:
+        f.seek(max(0, size - 4096))
+        if not any(f.read()):
+            return True
+        f.seek(0)
+        head = f.read(64)
+        if head.startswith(b"\x1aE\xdf\xa3"):  # MKV, WebM: a header, then one part with the rest
+            length, at = _ebml_size(head, 4)
+            length, at = _ebml_size(head, at + length + 4)
+            return length is not None and at + length > size
+        if head[4:8] not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
+            return False
+        while at + 16 <= size:
+            f.seek(at)
+            length, _, long_length = struct.unpack(">I4sQ", f.read(16))
+            length = long_length if length == 1 else length
+            if length < 8:  # 0 is a part that goes on to the end, however long that is
+                return False
+            at += length
+    return at > size
+
+
+def _ebml_size(data: bytes, at: int) -> tuple[int | None, int]:
+    """The size written at `at` of an MKV, None for "not known", and where it ends."""
+    n = 9 - data[at].bit_length()
+    size, unknown = int.from_bytes(data[at:at + n], "big") - (1 << 7 * n), (1 << 7 * n) - 1
+    return None if size == unknown else size, at + n
 
 
 def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> float | None:

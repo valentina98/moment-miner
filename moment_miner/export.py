@@ -20,8 +20,9 @@ from .ffbin import ffmpeg_exe
 from .guard import WriteRefused, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
-from .probe import (frames_around, has_picture, interlaced, keyframe_before, last_packet,
-                    picture_span, probe, seek_delay, unreadable_sound)
+from .probe import (BREAK_S, frames_around, has_picture, interlaced, keyframe_before,
+                    last_frame_end, last_packet, may_lack_its_end, picture_span, probe,
+                    seek_delay, unreadable_sound)
 
 
 class NameTaken(click.ClickException):
@@ -121,6 +122,7 @@ def export_clip(
     `Manifest.rotation`: a re-encoded clip is turned, any other says it in the file.
     """
     source, codec = None, None
+    _check_there(path, start, end)
     if encode:
         source = probe(path)
         codec = encode.codec or _SOURCE_CODEC.get(source["codec"])
@@ -144,6 +146,20 @@ def export_clip(
         else:
             _stream_copy(path, start, end, part, rotation)
     return out, start, end
+
+
+def _check_there(path: str, start: float, end: float) -> None:
+    """Refuse a part that an interrupted copy lacks. Camera files list all their
+    frames in front, so the copy opens as if it was whole, and the clip would show
+    the last picture there is until its end."""
+    if not may_lack_its_end(path):
+        return
+    source = probe(path)
+    end = min(end, source["video_duration"] or source["duration"])
+    there = last_frame_end(path, max(start, end - 1), end, source["start_time"])
+    if there is None or there < end - BREAK_S:
+        raise RuntimeError("the end of the video's file is missing, and this part with it; "
+                           "copy the video again")
 
 
 @contextmanager
@@ -1039,6 +1055,7 @@ def join_project(project: str | Path, out_dir: str | Path, find=None,
     out = str(output_folder(out_dir) / name)
     with _new_clip(out, note) as part:
         try:
+            _check_there(video, *parts[-1])
             smart_cut(video, parts, part, rotation(video))
         except Exception as e:
             raise click.ClickException(f"{on_host(project)}: {e}") from e
