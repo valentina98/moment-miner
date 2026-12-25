@@ -89,7 +89,7 @@ An axis a prompt does not ask has no value. A reply that misses an asked axis is
 
 **One failed caption costs only its own segment.** When a request fails, or the stills of a segment cannot be read, the run goes on with the next segment. After three failures in a row it leaves out the rest of the video, and after ten failed requests in a row it ends, because the API is then probably down. A caption or a mark that cannot be stored, as on a full disk, ends the run at once, so that nothing more is paid for and lost. At the end the run says how many segments got no caption, and its exit code is 1. The same command without `--force` tries only those again. A segment that `--force` was to caption anew and could not keeps its older caption, unless that was one of another `--window`, and only `--force` buys it again, with every other caption of the video or folder you name.
 
-**`mm search --rerank` keeps under the limit.** It sends nothing when one answer of the model can cost more than `--paid-budget-usd`: $0.0041 with Haiku 5.5 and `gpt-6-luna`, $0.33 with `gpt-6.3-astra`. An ordinary search costs about $0.0005 on Haiku 5.5.
+**`mm search --rerank` sends nothing when one full-length answer alone would cost more than `--paid-budget-usd`:** $0.0041 with Haiku 5.5 and `gpt-6-luna`, $0.33 with `gpt-6.3-astra`. The text it sends is billed on top and not part of that check. An ordinary search costs about $0.0005 in all on Haiku 5.5.
 
 **Without `--batch`, a run of `mm caption` or `mm mark` can pass the budget by the cost of one request**, because a request's cost is known only after its reply. For a default caption (an 8 s segment, eight 16:9 stills) that is at most $0.005 on Haiku 5.5 and $0.45 on Fable 5; nearly all of it is the 8,392-token reply limit, which an ordinary caption stays far under. For `mm mark` it grows with the video: the longest one request can hold, 81 minutes, costs at most about $0.21 on Haiku 5.5 and $4.30 on Fable 5. `mm mark` can pass the budget by two requests: a video whose first answer leaves out all of it gets its second question even when the first one spent the budget, because one answer alone is not kept. A request that times out reports no tokens, so each of its three tries is counted as a reply of full length, without its prompt. That covers a caption, whose prompt costs far less than such a reply, but not `mm mark` on a long video, whose prompt is most of the cost. A try that is followed by an answer, and a request whose connection drops, are not counted; the Console shows the exact bill.
 
@@ -108,11 +108,11 @@ make search Q="kong vault" ARGS="--rerank --rerank-model gpt-6-luna --allow-paid
 ```
 
 - **The key is one for OpenAI's API**, from [platform.openai.com](https://platform.openai.com/api-keys). A ChatGPT or Codex login does not work here.
-- **The budget, the question before a run and the errors are the same.** `gpt-6-luna` costs per token what Haiku 5.5 does; `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6.3-astra` cost more ([prices](https://developers.openai.com/api/docs/pricing), read 2026-12-25).
+- **The budget and the question before a run are the same.** `gpt-6-luna` costs per token what Haiku 5.5 does in a request of up to 100,000 tokens, and less in a longer one, as `mm mark` sends for a long video; `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6.3-astra` cost more ([prices](https://developers.openai.com/api/docs/pricing), read 2026-12-25).
 - **How good the captions and marks are, and how many tokens a picture takes, is not measured.** The prompts were written and tested with Claude. Start with a small budget; a run that ends normally says what it spent.
 - **To compare with Claude captions you already have,** keep the new ones apart with `--caption-set gpt` and look at both with `mm caption-compare default gpt`. Without Claude captions leave `--caption-set` out, because search reads only the default set.
 - **`--batch` works only with Claude models.**
-- OpenAI [keeps what the API is sent for up to 30 days](https://developers.openai.com/api/docs/guides/your-data) to look for abuse, and does not train on it unless you agree. `mm` asks it not to store the answers beyond that.
+- OpenAI [keeps what the API is sent for up to 30 days](https://developers.openai.com/api/docs/guides/your-data) to look for abuse, and does not train on it unless you agree. `mm` asks it not to store the pictures and answers beyond that.
 
 ## What it costs
 
