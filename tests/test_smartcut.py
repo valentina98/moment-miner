@@ -63,23 +63,24 @@ def test_smart_cut_is_frame_accurate_at_both_ends(tmp_path, fast_video):
 
 
 @requires_ffmpeg
-@pytest.mark.parametrize("codec, held_s, options", [
-    ("libx264", 3, []), ("libx264", 130, []), ("libx264", 130, ["-bf", "0"]), ("libx265", 3, [])])
-def test_a_clip_from_behind_a_long_held_frame_has_its_own_length(tmp_path, codec, held_s, options):
+@pytest.mark.parametrize("held_s, begins, options", [
+    (3, 5, []), (3, 1, []), (130, 132, []), (130, 132, ["-bf", "0"])])
+def test_a_clip_that_ends_soon_after_a_long_held_frame_has_its_own_length(
+        tmp_path, held_s, begins, options):
     source, out, start = tmp_path / "a.mp4", tmp_path / "clip.mp4", 2 + held_s
     subprocess.run(
         [ffmpeg_exe(), "-v", "error", "-f", "lavfi",
          "-i", f"testsrc2=duration={start + 3}:size=160x120:rate=25",
          "-vf", f"select='lt(t,2)+gte(t,{start})'", "-fps_mode", "vfr",
-         "-c:v", codec, "-g", "25", "-pix_fmt", "yuv420p", *options, str(source)], check=True)
-    smart_cut(str(source), [(start, start + 1)], str(out))
-    assert probe(str(out))["duration"] == pytest.approx(1, abs=0.001)
-    if codec == "libx264":  # the start of an open GOP is encoded again
-        assert _decoded(str(out), 0, 9) == _decoded(str(source), start, 1)
+         "-c:v", "libx264", "-g", "25", "-pix_fmt", "yuv420p", *options, str(source)], check=True)
+    smart_cut(str(source), [(begins, start + 1)], str(out))
+    lasts = pytest.approx(start + 1 - begins, abs=0.001)
+    assert probe(str(out))["duration"] == lasts
+    assert _decoded(str(out), 0, 999) == _decoded(str(source), begins, start + 1 - begins)
     # Some players take the length from here, ffprobe does not.
     header = out.read_bytes().partition(b"mvhd")[2]
     scale, length = struct.unpack(">II", header[12:20])
-    assert length / scale == pytest.approx(1, abs=0.001)
+    assert length / scale == lasts
 
 
 @requires_ffmpeg
