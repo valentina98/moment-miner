@@ -958,8 +958,6 @@ def test_index_max_duration_leaves_a_longer_video_for_a_later_run(tmp_path, synt
 
 def test_a_changed_video_left_out_by_max_duration_is_searched_but_not_captioned(
         tmp_path, synthetic_video):
-    import os
-
     data_dir = tmp_path / "mm_data"
 
     def mm(*args):
@@ -967,8 +965,8 @@ def test_a_changed_video_left_out_by_max_duration_is_searched_but_not_captioned(
 
     folder = str(synthetic_video.parent)
     assert mm("index", folder, "--backend", "mock", "--no-asr").exit_code == 0
-    st = synthetic_video.stat()
-    os.utime(synthetic_video, (st.st_atime, st.st_mtime + 60))
+    with synthetic_video.open("ab") as f:
+        f.write(b"\0")
     r = mm("index", folder, "--backend", "mock", "--no-asr", "--max-duration", "5")
     assert r.exit_code == 0 and "'too_long': 1" in r.output, r.output
     r = mm("search", "anything", "--backend", "mock", "--json")

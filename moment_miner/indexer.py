@@ -250,7 +250,7 @@ def index_pending(
             store.delete_path(path)
             store.add(rows)
             store.delete_copies(vid, path)
-            manifest.mark_done(path, duration, settings, broken_at)
+            manifest.mark_done(path, duration, settings, broken_at, whole=not unreadable)
             if unheard:
                 manifest.speech_failed(vid, unheard)
                 counts["speech_failed"] += 1

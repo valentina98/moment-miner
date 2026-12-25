@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS model_settings (
     indexed_at REAL NOT NULL,
     PRIMARY KEY (path, backend)
 );
+CREATE TABLE IF NOT EXISTS partly_read (
+    path TEXT PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS exports (
     path TEXT PRIMARY KEY
 );
@@ -109,8 +112,8 @@ def fingerprint(path: str, chunk: int = 1 << 20) -> str:
     h = hashlib.sha1(str(st.st_size).encode())
     with open(path, "rb") as f:
         h.update(f.read(chunk))
-        if st.st_size > 2 * chunk:
-            f.seek(-chunk, os.SEEK_END)
+        if st.st_size > chunk:
+            f.seek(max(chunk, st.st_size - chunk))
             h.update(f.read(chunk))
     return h.hexdigest()[:16]
 
@@ -296,7 +299,9 @@ class Manifest:
                 unreadable[printable] = "its name is not valid UTF-8: rename it"
                 continue
             row = self.conn.execute(
-                "SELECT id, size, mtime FROM videos WHERE path = ?", (str(p),)
+                "SELECT id, size, mtime, unreadable_from IS NOT NULL OR"
+                " path IN (SELECT path FROM partly_read) AS partly FROM videos WHERE path = ?",
+                (str(p),)
             ).fetchone()
             try:
                 st = os.stat(p)
@@ -313,9 +318,16 @@ class Manifest:
                 if not (isinstance(e, FileNotFoundError) and p.is_symlink()):
                     unreadable[str(p)] = e.strerror
                 continue
+            # A new time alone, as every file of a restored backup can have. Not
+            # for a video read in part: the new file may be the whole one.
+            if row and row["id"] == vid and not row["partly"]:
+                with self.conn:
+                    self.conn.execute("UPDATE videos SET mtime = ? WHERE path = ?",
+                                      (st.st_mtime, str(p)))
+                counts["unchanged"] += 1
+                continue
             with self.conn:
                 if row:
-                    # A file can be written again with the same content.
                     if row["id"] != vid:
                         self._drop_content(row["id"], str(p))
                     # Every model's rows are of the file as it was.
@@ -364,8 +376,8 @@ class Manifest:
             if row is None:
                 return
             self._drop_content(row["id"], path)
-            self.conn.execute("DELETE FROM model_settings WHERE path = ?", (path,))
-            self.conn.execute("DELETE FROM videos WHERE path = ?", (path,))
+            for table in ("model_settings", "partly_read", "videos"):
+                self.conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
 
     def _drop_content(self, vid: str, path: str):
         """Forget what is stored of the content `path` held: its speech, unless
@@ -479,10 +491,11 @@ class Manifest:
         ).fetchone()
 
     def mark_done(self, path: str, duration: float, settings: dict,
-                  unreadable_from: float | None = None):
+                  unreadable_from: float | None = None, whole: bool = True):
         """`unreadable_from` is the second at which the file breaks off, None
-        for a whole one. Both are done: reading an unchanged file again would
-        find the same break.
+        when no such second is known. `whole` is False when segments are missing
+        all the same. All are done: reading an unchanged file again would find
+        the same.
 
         Identical files share one set of segments, so the settings count for
         each of them that is indexed."""
@@ -493,6 +506,9 @@ class Manifest:
                 " indexed_at=?, error=NULL, unreadable_from=? WHERE path=?",
                 (duration, settings["backend"], now, unreadable_from, path),
             )
+            self.conn.execute(
+                "DELETE FROM partly_read WHERE path=?" if whole
+                else "INSERT OR IGNORE INTO partly_read VALUES (?)", (path,))
             self.conn.execute(
                 "UPDATE videos SET duration=? WHERE id=(SELECT id FROM videos WHERE path=?)",
                 (duration, path))

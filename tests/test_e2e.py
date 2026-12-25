@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 
@@ -336,6 +337,19 @@ def test_a_window_that_lost_a_frame_does_not_hide_a_later_break(monkeypatch):
     full = [(0.0, 8.0), (5.0, 13.0), (50.0, 58.0)]
     assert idx._unreadable_from("a.mp4", info, full, [(2.5, 10.5)]) is None
     assert idx._unreadable_from("a.mp4", info, full, [(55.0, 63.0), (2.5, 10.5)]) == 60.0
+
+
+@requires_ffmpeg
+def test_a_file_with_missing_segments_but_no_known_break_is_not_a_whole_one(tmp_path):
+    """FLV does not say how long the picture is, so no break can be told."""
+    video = _video(tmp_path / "archive" / "a.flv", 20)
+    data = video.read_bytes()
+    kept = int(len(data) * 0.6)
+    video.write_bytes(data[:kept] + bytes(len(data) - kept))
+    manifest, _, result = _index(tmp_path, video.parent)
+    assert result["indexed"] == 1 and manifest.partly_unreadable() == []
+    os.utime(video, (1, 1))
+    assert manifest.scan(video.parent)["changed"] == 1
 
 
 @requires_ffmpeg
