@@ -33,7 +33,7 @@ make index-and-caption ARGS="--no-asr --batch --allow-paid --paid-budget-usd 2"
 - **With `--batch`** the requests are sent during the run and fetched at its end. A run stopped before that leaves them to the next one with `--batch`.
 - **The options are those of the two commands**, and a profile's `index:` and `caption:` sections both count; only a `yes: true` has to stand in a section `index-and-caption:` of its own. What is about segments indexed earlier, such as `--force` and `--only-marked`, stays with `mm caption`.
 
-The vectors are the same to the byte as those of `mm index`, and the stills are the frames `mm caption` would send. They stay in memory until their caption has been asked for, and none is written to disk.
+The vectors are the same to the byte as those of `mm index`, and the stills are the frames `mm caption` would send, or now and then the one beside it. They stay in memory until their caption has been asked for, and none is written to disk.
 
 ## The method
 
