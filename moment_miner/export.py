@@ -610,7 +610,8 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str,
     finally:
         container.close()
     if failure is not None:
-        way_out = "" if isinstance(failure, OSError) or H265_FIELDS in str(failure) else (
+        no_help = isinstance(failure, (OSError, ffbin.FFmpegKilled)) or H265_FIELDS in str(failure)
+        way_out = "" if no_help else (
             "; try single clips with --re-encode"
             + ("" if source_codec in _SOURCE_CODEC else " --codec prores"))
         raise RuntimeError(f"smart cut failed: {failure}{way_out}") from failure
