@@ -360,6 +360,15 @@ def test_a_video_moves_over_the_name_of_one_read_in_part(tmp_path, whole):
     assert partly == ([] if whole else [str(b)])
 
 
+def test_a_video_that_failed_with_one_model_moves_with_the_segments_of_another(tmp_path):
+    m, a = _indexed(tmp_path)
+    m.mark_error(a, "out of memory")
+    b = Path(a).rename(Path(a).with_name("b.mp4"))
+    m.scan(b.parent)
+    m.take_over(str(b), m.identical(b.parent)[str(b)], ["mock"])
+    assert m.recorded_settings(str(b), "mock") and [r["path"] for r in m.pending()] == [a, str(b)]
+
+
 def test_a_moved_copy_counts_as_indexed_by_each_model_that_read_any_of_them(tmp_path):
     m, a = _indexed(tmp_path)
     other = {**SETTINGS, "backend": "other"}

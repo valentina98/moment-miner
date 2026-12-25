@@ -491,7 +491,10 @@ class Manifest:
         prefix, found = _prefix(folder), {}
         for r in self.conn.execute(
                 "SELECT new.path AS new, old.path AS old FROM videos new JOIN videos old"
-                " ON old.id = new.id AND old.path != new.path AND old.status = 'done'"
+                " ON old.id = new.id AND old.path != new.path"
+                # Not by its status, which is one for all models: the segments of
+                # one stay good when a run with another failed or was stopped.
+                " AND old.path IN (SELECT path FROM model_settings)"
                 " WHERE new.status = 'pending' AND new.backend IS NULL AND NOT EXISTS"
                 "  (SELECT 1 FROM videos part WHERE part.id = new.id AND part.path != new.path"
                 "   AND part.mtime != new.mtime AND (part.unreadable_from IS NOT NULL"
