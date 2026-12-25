@@ -461,8 +461,7 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path,
 
 
 def project_file(out_dir: str | Path, name: str, others: Iterable[str]) -> Path:
-    """`<name>.llc` in `out_dir`, numbered past the projects of `others`, which
-    belong to another video of the same name."""
+    """`<name>.llc` in `out_dir`, numbered past the projects of `others`."""
     target_dir = output_folder(out_dir)
     out = target_dir / f"{name}.llc"
     n = 1
@@ -528,15 +527,20 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float, str
 def _open_project(project: str | Path, find: Callable[[str | Path, str], str | None] | None = None
                   ) -> tuple[str, list[tuple[float, float, str]]]:
     """`read_project`, with the video checked and every segment's end known.
-    `find(project, name)` looks for a video that is not in the project's own
-    folder, because LosslessCut exports a project with the video's bare name."""
-    video, segments = read_project(project)
-    beside = os.path.dirname(on_host(video)) == os.path.dirname(on_host(project))
-    if find and beside and not os.path.isfile(video):
-        video = find(project, Path(video).name) or video
-    if not os.path.isfile(video):
+    `find(project, video)` says which video a project means that names one in
+    its own folder, because LosslessCut exports a project with the video's bare
+    name."""
+    named, segments = read_project(project)
+    beside = os.path.dirname(on_host(named)) == os.path.dirname(on_host(project))
+    try:
+        video = find(project, named) if find and beside else named
+    except OSError as e:
         raise click.ClickException(
-            f"{on_host(project)}: its video {on_host(video)} is not there")
+            f"{on_host(project)}: its video {on_host(named)} cannot be read ({e})") from e
+    if not video or not os.path.isfile(video):
+        why = ("is another one than it was written for" if os.path.isfile(named)
+               else "is not there")
+        raise click.ClickException(f"{on_host(project)}: its video {on_host(named)} {why}")
     try:
         duration = probe(video)["duration"]
     except Exception as e:

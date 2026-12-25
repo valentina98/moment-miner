@@ -1,23 +1,27 @@
-"""Keep marks: one look at a whole video that marks the segments worth
-captioning, so `mm caption --only-marked` can leave the rest out.
+"""Marks: the parts of a video in which nothing is going on, which `mm shorten`
+leaves out and `mm caption --only-marked` does not caption, and its best part.
 
-A mark is judged against the rest of the video, not segment by segment: a
-take that is all moves keeps all of them, and a long take with one flip keeps
-the flip. That is why the model sees the whole video at once, as numbered
-grids of one still a second.
+A part is judged against the rest of the video, not segment by segment, which
+is why the model sees the whole video at once, as numbered grids of one still a
+second. It is asked what can go and not how good each part is, because its
+answers to that agree with each other and leave the moves alone.
 """
 import math
 import re
 import sqlite3
+from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
 from .captions import CAPTIONS_DB, CaptionBackend
+from .export import merge_spans
 from .frames import extract_stills
 from .guard import check_database, writable
 from .hostpaths import on_host
+from .manifest import spans_from, spans_text
 
 # One still a second, 81 tiles of 286x160 on a 2576-px page: the setting that
 # caught 71-100% of the hand-cut moves on its tuning videos (check 1c).
@@ -37,20 +41,29 @@ THINKING_ROOM = 8192
 # shorter part second can lie past it and find no still. Every segment is
 # longer than this, so the second before it covers the same segment.
 TAIL_MIN_S = 0.25
+# A shorter part stays in, unless it is the whole video: PROMPT asks for this
+# length, and some answers name shorter parts too.
+DULL_S = 10
+# Room before and after each part that is kept, as `mm search --pad` gives a hit.
+# revisit: a test against cuts made by hand
+PAD_S = 1.0
 
 _STILLS = (
     "{intro} from one {dur:.0f}-second {footage}video, one still every second, numbered "
     "across all images; still k shows the moment k - 0.5 seconds into the video. "
 )
 PROMPT = _STILLS + (
-    "An editor wants to cut this video down to the sections worth keeping: {keep}"
-    "anything a viewer would want to see. Sections where nothing happens are not "
-    "important, though a striking shot can still be worth keeping. List the numbers "
-    "of the stills worth keeping. Answer with the numbers only, comma-separated, or \"none\"."
+    "Raw footage often holds long parts that nobody would miss: the camera runs while people "
+    "wait, stand around or walk to a place, or it films the ground or the dark. An editor wants "
+    "to cut those out and keep {keep}anything a viewer would want to see, a beautiful shot in "
+    "which nothing happens included. List the parts of at least 10 stills in which obviously "
+    "nothing is going on, one per line, as cut first-last, for example cut 12-40. A video of "
+    "fewer stills can be one such part as a whole. Leave a part out when in doubt; many videos "
+    "have none. Then give the best part of the video on a last line, as best first-last. "
+    "Answer with these lines only."
 )
-# Asked when PROMPT found nothing. A video without a mark may be thrown away,
-# and two identical requests can disagree, so this one does not compare the
-# parts with each other, and a doubt keeps the video.
+# Asked when the first answer cuts the whole video. Such a video may be thrown
+# away, so this question asks about each still, and a doubt keeps the video.
 NOTHING_PROMPT = _STILLS + (
     "Its owner wants to know whether the whole video can be thrown away. Judge each "
     "still on its own, not against the rest of the video. List the numbers of the stills "
@@ -60,25 +73,33 @@ NOTHING_PROMPT = _STILLS + (
 )
 
 _SCHEMA = """
-CREATE TABLE IF NOT EXISTS video_marks (
+CREATE TABLE IF NOT EXISTS video_parts (
     video_id TEXT PRIMARY KEY,
     judged REAL NOT NULL,
-    kept TEXT NOT NULL,
+    dull TEXT NOT NULL,
+    best TEXT NOT NULL,
     model TEXT NOT NULL,
     written TEXT NOT NULL
 );
 """
 
+Span = tuple[float, float]
+
+
+class Mark(NamedTuple):
+    """`dull` holds the parts in which nothing is going on, one part from 0 to
+    `judged` for a video with nothing worth keeping. `judged` is the second up
+    to which the model saw the video."""
+    judged: float
+    dull: list[Span]
+    best: Span
+
 
 class MarkStore:
-    """What each video has worth keeping, beside the captions in
-    `<data-dir>/captions.db`: it is paid for like a caption, so it outlives a
-    re-index the same way, keyed by the video's content fingerprint.
-
-    Kept as the seconds the model named ("0-3, 8-9"), not as a mark per
-    segment, so that segments of any length are marked from one answer, and
-    with `judged`, the second up to which it saw the video. Empty for a video
-    with nothing worth keeping."""
+    """The mark of each video, beside the captions in `<data-dir>/captions.db`:
+    it is paid for like a caption, so it outlives a re-index the same way,
+    keyed by the video's content fingerprint. Kept as times, so that it holds
+    for segments of any length."""
 
     def __init__(self, data_dir: str | Path):
         path = Path(data_dir) / CAPTIONS_DB
@@ -98,47 +119,54 @@ class MarkStore:
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write marks to {self.path}: {e}") from e
 
-    def kept(self, video_id: str) -> list[tuple[int, int]] | None:
-        """The sections worth keeping as (from, to) in seconds, none for a
-        video with nothing worth keeping; None for one never marked."""
-        row = self.conn.execute(
-            "SELECT kept FROM video_marks WHERE video_id = ?", (video_id,)).fetchone()
-        if row is None:
-            return None
-        return [tuple(int(t) for t in s.split("-")) for s in row[0].split(", ") if s]
+    def of(self, video_id: str) -> Mark | None:
+        """The mark of a video, None for one never marked."""
+        row = self.conn.execute("SELECT judged, dull, best FROM video_parts WHERE video_id = ?",
+                                (video_id,)).fetchone()
+        return row and Mark(row[0], spans_from(row[1]), *spans_from(row[2]))
 
     def get(self, segment: dict) -> bool | None:
-        """Whether anything worth keeping falls in a segment; None when its
-        video was never marked, or was judged only up to a second before the
-        segment's end: another window can reach further into a video that
-        breaks off."""
-        row = self.conn.execute("SELECT judged FROM video_marks WHERE video_id = ?",
-                                (segment["video_id"],)).fetchone()
-        if row is None or segment["t1"] > row[0] + TAIL_MIN_S:
+        """Whether something is going on in a segment: False when one dull part
+        holds all of it. None when its video was never marked, or was judged only
+        up to a second before the segment's end: another window can reach further
+        into a video that breaks off."""
+        mark = self.of(segment["video_id"])
+        if mark is None or segment["t1"] > mark.judged + TAIL_MIN_S:
             return None
-        return important(segment["t0"], segment["t1"], self.kept(segment["video_id"]))
+        return not any(a <= segment["t0"] and min(segment["t1"], mark.judged) <= b
+                       for a, b in mark.dull)
 
-    def put(self, video_id: str, judged: float, kept: list[tuple[int, int]], model: str) -> None:
+    def put(self, video_id: str, mark: Mark, model: str) -> None:
+        # Rounded as the parts are, so that a part that ends with the video still does.
+        judged = round(mark.judged, 3)
         with self.conn:
             self.conn.execute(
-                "INSERT OR REPLACE INTO video_marks VALUES (?, ?, ?, ?, ?)",
-                (video_id, judged, ", ".join(f"{a}-{b}" for a, b in kept), model, date.today().isoformat()))
+                "INSERT OR REPLACE INTO video_parts VALUES (?, ?, ?, ?, ?, ?)",
+                (video_id, judged, spans_text(mark.dull), spans_text([mark.best]), model,
+                 date.today().isoformat()))
 
 
-def important(t0: float, t1: float, kept: list[tuple[int, int]]) -> bool:
-    return any(a < t1 and b > t0 for a, b in kept)
+def worth_keeping(mark: Mark, duration: float) -> list[Span]:
+    """What is left of a video without its dull parts, with PAD_S of room at
+    each cut; nothing when it is all dull."""
+    parts, start = [], 0.0
+    for a, b in mark.dull:
+        if a > 0:
+            parts.append((start, a + PAD_S))
+        if b >= mark.judged:
+            return parts
+        start = b - PAD_S
+    return [*parts, (start, duration)]
 
 
-def sections(stills: set[int]) -> list[tuple[int, int]]:
-    """Still numbers -> the seconds they stand for, still k for second k-1 to
-    k, neighbours joined."""
-    out: list[tuple[int, int]] = []
-    for k in sorted(stills):
-        if out and out[-1][1] == k - 1:
-            out[-1] = (out[-1][0], k)
-        else:
-            out.append((k - 1, k))
-    return out
+def best_part(mark: Mark, duration: float) -> Span:
+    return max(0.0, mark.best[0] - PAD_S), min(duration, mark.best[1] + PAD_S)
+
+
+def spans_of(stills: Iterable[int], n: int, dur: float) -> list[Span]:
+    """The seconds that these of the n stills of a video stand for."""
+    return [(float(a), dur if b == n else float(b))
+            for a, b in merge_spans((k - 1, k) for k in stills)]
 
 
 def still_times(dur: float) -> list[float]:
@@ -147,6 +175,25 @@ def still_times(dur: float) -> list[float]:
     second under TAIL_MIN_S gets none."""
     n = max(1, math.ceil((dur - TAIL_MIN_S) / STEP_S))
     return [(k + min(k + STEP_S, dur)) / 2 for k in (i * STEP_S for i in range(n))]
+
+
+def read_parts(reply: str, n: int) -> tuple[set[int], set[int]]:
+    """The stills a reply to PROMPT cuts and those of its best part, of which
+    none is cut unless all are. Any other reply is refused. So is one with a
+    line that lacks its first word, which happens: it can mean either."""
+    dull, best = set(), []
+    for line in filter(str.strip, reply.splitlines()):
+        m = re.fullmatch(r"\s*(cut|best)\s+(\d+)(?:\s*[-\u2013]\s*(\d+))?\s*", line, re.IGNORECASE)
+        stills = set(range(int(m[2]), min(n, int(m[3] or m[2])) + 1)) if m else set()
+        if not stills or 0 in stills:
+            raise ValueError(f"the reply is not a list of parts: {reply[:120]!r}")
+        if m[1].lower() == "cut":
+            dull |= stills
+        else:
+            best.append(stills)
+    if len(best) != 1:
+        raise ValueError(f"the reply does not name one best part: {reply[:120]!r}")
+    return (dull if len(dull) == n else dull - best[0]), best[0]
 
 
 def kept_numbers(reply: str, n: int) -> set[int]:

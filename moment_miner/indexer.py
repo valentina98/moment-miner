@@ -1,3 +1,4 @@
+import math
 import os
 import sqlite3
 import time
@@ -23,8 +24,8 @@ from .frames import FRAME_H, FRAME_W, extract_stills, extract_windows
 from .guard import WriteRefused
 from .hostpaths import on_host
 from .manifest import Manifest
-from .marks import (COLS, MAX_GRIDS, NOTHING_PROMPT, PROMPT, TILE_W, MarkStore, ask,
-                    kept_numbers, sections)
+from .marks import (COLS, DULL_S, MAX_GRIDS, NOTHING_PROMPT, PROMPT, TILE_W, Mark, MarkStore,
+                    ask, kept_numbers, read_parts, spans_of)
 from .marks import still_times as mark_times
 from .motion import moving_fraction
 from .probe import last_frame_end, probe
@@ -447,6 +448,10 @@ def caption_indexed(
     marks = MarkStore(data_dir) if only_marked else None
     wanted = [r for rows in by_path.values() for r in rows
               if not (marks is not None and marks.get(r) is False)]
+    if marks is not None and (unmarked := sum(
+            all(marks.get(r) is None for r in rows) for rows in by_path.values())):
+        log(f"{unmarked} video(s) have no mark, so all of their segments are captioned: "
+            "`mm mark` looks at them first")
     ends = {path: max(r["t1"] for r in rows) for path, rows in by_path.items()}
     batches = Batches(cache)
     for b in drop_batch:
@@ -620,13 +625,13 @@ def mark_indexed(
     confirm=None,
     answered=None,
 ) -> dict:
-    """Mark which segments are worth captioning, one request per video: the
-    model sees the whole video as numbered grids of one still a second and
-    names the stills worth keeping; a segment is important when one of them
-    falls in it. When it finds none, a second question asks whether the whole
-    video can go, and only two answers of "none" mark it as holding nothing.
-    A video marked before is not asked again unless `force`, whatever window it
-    is indexed with.
+    """Find the parts of each video in which nothing is going on, and its best
+    part, one request per video: the model sees the whole video as numbered
+    grids of one still a second. When it would cut the whole video, a second
+    question asks whether the video can go, and only when that names no still
+    is it marked as holding nothing. A video marked before is not asked again
+    unless `force`, whatever window it is indexed with. A segment is `important`
+    unless it lies in a part in which nothing is going on.
 
     `confirm(stills)` is called once, before the first request, with the number
     of stills of each video to be asked about, and raises to ask nothing.
@@ -669,25 +674,32 @@ def mark_indexed(
             # later number onto the wrong second.
             if len(stills) != n:
                 raise RuntimeError(f"{len(stills)} of {n} stills decoded")
-            # A refusal or a cut-off reply is no judgment that nothing is worth
-            # keeping, so it raises and the video keeps the marks it had.
-            # The second question is asked even when the first spent the budget:
-            # its answer is not stored, so another run would buy it again.
-            for prompt in (PROMPT, NOTHING_PROMPT):
+
+            def reply_to(prompt):
                 try:
-                    reply = ask(backend, stills, dur, footage, keep, prompt)
+                    return ask(backend, stills, dur, footage, keep, prompt)
                 finally:
                     if answered:
                         answered(n)
-                kept = sections(kept_numbers(reply, n))
-                if kept:
-                    break
-            marks.put(rows[0]["video_id"], dur, kept, backend.name)
+
+            # A refusal or a cut-off reply is no judgment that nothing is worth
+            # keeping, so it raises and the video keeps the mark it had.
+            dull, best = read_parts(reply_to(PROMPT), n)
+            # Asked even when the first question spent the budget: its answer is
+            # not stored, so another run would buy it again.
+            if len(dull) == n and (named := kept_numbers(reply_to(NOTHING_PROMPT), n)):
+                dull, best = dull - named, named
+            nothing = len(dull) == n
+            mark = Mark(dur, [(a, b) for a, b in spans_of(dull, n, dur)
+                              if nothing or min(math.ceil(b), n) - a >= DULL_S],
+                        max(spans_of(best, n, dur), key=lambda p: p[1] - p[0]))
+            marks.put(rows[0]["video_id"], mark, backend.name)
             important = sum(marks.get(r) for r in rows)
-            log(f"    {important} of {len(rows)} segments important" if kept else
-                "    nothing worth keeping, asked twice")
+            log("    nothing worth keeping, asked twice" if nothing else
+                f"    nothing going on in {fmt_ts(sum(b - a for a, b in mark.dull))} of {fmt_ts(dur)}, "
+                f"{important} of {len(rows)} segments important")
             counts["videos"] += 1
-            counts["nothing"] += not kept
+            counts["nothing"] += nothing
             counts["segments"] += len(rows)
             counts["important"] += important
         except MissingCaptionCredentials:

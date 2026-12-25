@@ -1,49 +1,76 @@
 # Shortening videos and freeing space
 
-`mm shorten` turns hours of raw footage into what is worth keeping: a shorter version of each video that has good parts, and a list of the videos that could go. It deletes, moves and changes nothing.
+`mm shorten` finds videos with a long part in which nothing is going on, and suggests a shorter version of each: the parts that are left. `mm best` keeps only the best part of one video that you name. On request `mm shorten` also lists the videos that could go. Neither deletes, moves or changes a video.
 
 ```bash
 mm index FOLDER
 mm mark FOLDER --allow-paid --paid-budget-usd 1  # the only step that costs money
-mm shorten FOLDER -o short  # one project per video, and the list
-mm cut --join short/*-short*.llc -o short  # one shorter video per project
-mm shorten FOLDER -o short  # lists the originals that now have a shorter version
+mm shorten FOLDER -o short  # one project per video that can be shorter
+mm cut short/*-short*.llc -o short  # a clip of each part that is left
+mm shorten FOLDER -o short --list-originals  # only if you want to free space: the videos that could go
 ```
 
-`mm mark` asks a model once per video which seconds are worth keeping ([captions](captions.md#captioning-only-the-segments-worth-it)). `--footage` and `--keep`, or a profile, tell it what that means for your footage. `mm shorten` only reads the stored answer, so you can run it as often as you like.
+`mm mark` asks a model once per video in which parts nothing is going on ([captions](captions.md#captioning-only-the-segments-worth-it)). `--footage` and `--keep`, or a profile, tell it what to look for in your footage. `mm shorten` only reads the stored answers, so you can run it as often as you like.
 
 With `make`, use the same `VIDEOS` and `OUT` each time, and cut one project after the other:
 
 ```bash
 make mark VIDEOS=~/Videos ARGS="--allow-paid --paid-budget-usd 1"
 make shorten VIDEOS=~/Videos OUT=short
-for p in short/*-short*.llc; do make cut VIDEOS=~/Videos OUT=short PROJECT=$p ARGS=--join; done
-make shorten VIDEOS=~/Videos OUT=short
+for p in short/*-short*.llc; do make cut VIDEOS=~/Videos OUT=short PROJECT=$p; done
+make shorten VIDEOS=~/Videos OUT=short ARGS=--list-originals
 ```
 
 ## The shorter version
 
-For `MVI_8460.MP4` it writes `MVI_8460-short.llc`, a LosslessCut project with only the parts worth keeping. Each part gets one second of room before and after it, and parts at most two seconds apart become one. Two videos of the same name get `-short.llc` and `-short_2.llc`, and a space in a name becomes `_`, because `make` takes no path that holds one. `mm cut --join` then writes `MVI_8460-short.MP4` ([cutting](cutting.md#one-video-instead-of-clips---join)).
+Only a video with a part of 10 seconds or more in which nothing is going on gets one: the camera runs while people wait or walk to a place, or it films the ground. All other videos stay as they are.
 
-**Check the project in LosslessCut before you cut.** When you change the parts, [export the project over the same file](cutting.md).
+For `MVI_8460.MP4` it writes `MVI_8460-short.llc`, a LosslessCut project with the parts that are left, each with one second of room at the cut. From it you get:
 
-The model's answers vary: for the same 16-minute video, identical requests kept between 40% and 93% of it. They rarely miss a good moment (242 of 246 cuts made by hand were touched, over 22 requests on 4 videos), so there is usually too much in a project, not too little. `mm mark --force` asks again. Move the project away first, because one that is there is not written again.
+- **a clip of each part:** `mm cut`, as above
+- **one video of all parts:** `mm cut --join`, which writes `MVI_8460-short.MP4` ([cutting](cutting.md#one-video-instead-of-clips---join)); with `make`, add `ARGS=--join`
 
-A video of which more than 90% is worth keeping stays as it is.
+Two videos of the same name get `-short.llc` and `-short_2.llc`, and a space in a name becomes `_`, because `make` takes no path that holds one.
+
+**Check the project in LosslessCut before you cut.** When you change the parts, [export the project over the same file](cutting.md). The answers were tested on four parkour videos with 48 cuts made by hand, three answers for each video:
+
+| video | left out | of the cuts made by hand |
+| --- | --- | --- |
+| 5 min, 9 cuts | 10 to 22 s | nothing is lost |
+| 5 min, 8 cuts | 29 to 57 s | one loses 2 to 3 of its 21 s |
+| 16 min, 10 cuts | 22 and 40 s, one answer refused | nothing is lost |
+| 30 min, 21 cuts | 24 s | one loses 15 of its 35 s |
+
+The answers vary a little, and `mm mark --force` asks again.
+
+A project that is there is not written again, because it may hold your corrections. After `mm mark --force`, move it and its shorter version away first. The new project then gets the next number, `MVI_8460-short_2.llc`, so that what you cut from the first one stays known.
+
+## Only the best part of one video
+
+For a video that you know has a single good part, name that video:
+
+```bash
+mm best ~/Videos/MVI_8460.MP4 -o best  # writes best/MVI_8460-best.llc
+mm cut best/MVI_8460-best.llc -o best
+```
+
+With `make`, `SUB` is the video under `VIDEOS`: `make best VIDEOS=~/Videos SUB=MVI_8460.MP4 OUT=best`.
+
+`mm best` takes one video, never a folder, and uses the best part that `mm mark` named, with one second of room at each end. In the test above it met one of the cuts made by hand in 7 of 11 answers, so check it in LosslessCut first. The clip never puts its original on the list below, because the rest of the video is not in it.
 
 ## The list
 
-`free-space_<time>.txt` is written when at least one video could go. It holds, largest first:
+`mm shorten --list-originals` writes `free-space_<time>.txt` when at least one video could go. Without the option there is no list. It holds, largest first:
 
-1. **Nothing worth keeping found.** Two separate questions to the model found nothing in the video. Three stills of each are in the folder of the same name.
-2. **Originals with a shorter version.** Only when the file is byte for byte the one that `mm cut --join` made from the project of `mm shorten`, it is as long as its parts and plays to its end without errors, and it holds all that is worth keeping: every part of its project as it is now, of a newer answer of `mm mark`, of your labels, and of a LosslessCut project of the video that lies beside it. A project that LosslessCut saved in its working directory is seen only when that is the folder of `-o`. The first run after a join plays each new file once, which takes a while.
+1. **Nothing worth keeping found.** The model would leave out the whole video, and to a second question it answered again that the whole video can go. Three stills of each are in the folder of the same name.
+2. **Originals with a shorter version,** either one joined video or a clip of every part. Each file must be byte for byte the one that `mm cut` made from the project of `mm shorten`, be as long as its parts and play to its end without errors. Together they must hold every part of the project as it is now, the moments of your labels, the part in a project that `mm best` wrote for the video, and the parts of a LosslessCut project of the video that lies beside it. A project that LosslessCut saved in its working directory is seen only when that is the folder of `-o`. After `mm mark --force`, a shorter version whose project left out something that would be kept now does not count. Clips cut with `--no-smart` or `--re-encode` do not count, and neither does a project of which a part could not be cut: cut it again into another folder. When a shorter version holds less than `mm mark` would keep, because you made a part shorter in LosslessCut, the list says so behind the original. The first run after a cut plays each new file once, which takes a while.
 
-The list only says what could go. Look at each video before you delete it, by hand.
+The list is for the owner of the videos, and it is no permission to delete anything. A model picked them and can be wrong, so watch a video to its end before you delete it, by hand. Never let a script or an AI assistant delete what is on the list; its first lines say so too.
 
 These are never listed:
 
 - a video with nothing worth keeping that you labelled (`<data>/labels.csv`, or `--labels FILE`), cut, or have a LosslessCut project of, beside it or in the folder of `-o`: you had a reason to work on it
-- a shorter version itself, also after you moved it into the footage
+- a clip or a joined video that `mm cut` wrote, also after you moved it into the footage
 - a video you protect with `--protect`, repeatable, in `.gitignore` syntax: a folder name (`family/`), a path in FOLDER (`trips/family/`) or a whole path, without `~`. A profile can hold patterns, and those on the command line add to them. The run says how many videos each pattern met, so that a misspelt one shows as 0:
 
 ```yaml

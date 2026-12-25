@@ -65,16 +65,28 @@ CREATE TABLE IF NOT EXISTS cut_videos (
 CREATE TABLE IF NOT EXISTS shorter_versions (
     project TEXT PRIMARY KEY,
     video_id TEXT NOT NULL,
-    found TEXT NOT NULL,
-    file TEXT,
-    checksum TEXT,
-    parts TEXT,
-    checked TEXT
+    found TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS joined_videos (
+CREATE TABLE IF NOT EXISTS shorter_files (
+    project TEXT NOT NULL,
+    file TEXT NOT NULL,
+    checksum TEXT NOT NULL,
+    parts TEXT NOT NULL,
+    checked TEXT,
+    PRIMARY KEY (project, file)
+);
+CREATE TABLE IF NOT EXISTS best_projects (
+    project TEXT PRIMARY KEY,
+    video_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS exported_videos (
     video_id TEXT PRIMARY KEY
 );
 """
+
+# Whose video each project is that the tool wrote for one video.
+_PROJECTS = ("SELECT project, video_id FROM shorter_versions "
+             "UNION ALL SELECT project, video_id FROM best_projects")
 
 # Every one of these feeds the segment geometry, and segment ids are
 # `{video_id}:{t0}`, so changing any of them shifts every id a video would
@@ -113,11 +125,11 @@ def checksum(path: str) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def _text(spans: list[tuple[float, float]]) -> str:
+def spans_text(spans: list[tuple[float, float]]) -> str:
     return ", ".join(f"{a:.3f}-{b:.3f}" for a, b in spans)
 
 
-def _spans(text: str) -> list[tuple[float, float]]:
+def spans_from(text: str) -> list[tuple[float, float]]:
     return [tuple(float(t) for t in s.split("-")) for s in text.split(", ") if s]
 
 
@@ -137,33 +149,51 @@ class Manifest:
     def add_shorter(self, project: str | Path, video_id: str,
                     found: list[tuple[float, float]]) -> None:
         """A project `mm shorten` wrote for a video, with the parts found worth
-        keeping. Only a video joined from one of these is a shorter version of
-        it: a joined search result holds what was searched for, not all that is
-        worth keeping."""
+        keeping. Only what is cut from one of these is a shorter version of it:
+        a search result holds what was searched for, not all that is worth
+        keeping. Files cut from an earlier project of that name are no longer
+        one of this project."""
+        name = on_host(Path(project).resolve())
         with self.conn:
+            self.conn.execute("DELETE FROM shorter_files WHERE project = ?", (name,))
             self.conn.execute(
                 "INSERT OR REPLACE INTO shorter_versions (project, video_id, found)"
-                " VALUES (?, ?, ?)", (on_host(Path(project).resolve()), video_id, _text(found)))
+                " VALUES (?, ?, ?)", (name, video_id, spans_text(found)))
 
-    def add_joined(self, project: str | Path, video: str, file: str | Path,
-                   parts: list[tuple[float, float]]) -> None:
-        """Note the video joined from a project, if `mm shorten` wrote that
-        project for the same video. Both are known by their content, because
-        cameras repeat names and another file can lie at either path."""
-        whole = checksum(str(file))
+    def add_best(self, project: str | Path, video_id: str) -> None:
+        """A project `mm best` wrote for a video. Kept apart from the shorter
+        versions, because what is cut from it never stands for its original."""
         with self.conn:
-            self.conn.execute("INSERT OR IGNORE INTO joined_videos VALUES (?)",
-                              (fingerprint(str(file)),))
-            self.conn.execute(
-                "UPDATE shorter_versions SET file = ?, checksum = ?, parts = ?, checked = NULL"
-                " WHERE project = ? AND video_id = ?",
-                (on_host(Path(file).resolve()), whole, _text(parts),
-                 on_host(Path(project).resolve()), fingerprint(video)))
+            self.conn.execute("INSERT OR REPLACE INTO best_projects VALUES (?, ?)",
+                              (on_host(Path(project).resolve()), video_id))
 
-    def is_joined(self, video_id: str) -> bool:
-        """Whether a video was joined by `mm cut --join`, wherever it is now and
-        also when its project was joined again since."""
-        return self.conn.execute("SELECT 1 FROM joined_videos WHERE video_id = ?",
+    def add_shorter_files(self, project: str | Path, video: str,
+                          files: list[tuple[str, list[tuple[float, float]]]]) -> None:
+        """Note the files cut from a project with the parts each one holds, if
+        `mm shorten` wrote that project for the same video. Both are known by
+        their content, because cameras repeat names and another file can lie at
+        either path."""
+        name = on_host(Path(project).resolve())
+        if not self.conn.execute("SELECT 1 FROM shorter_versions WHERE project = ? AND video_id = ?",
+                                 (name, fingerprint(video))).fetchone():
+            return
+        rows = [(name, on_host(Path(f).resolve()), checksum(str(f)), spans_text(parts))
+                for f, parts in files]
+        with self.conn:
+            self.conn.execute("DELETE FROM shorter_files WHERE project = ?", (name,))
+            self.conn.executemany("INSERT INTO shorter_files (project, file, checksum, parts)"
+                                  " VALUES (?, ?, ?, ?)", rows)
+
+    def add_own(self, file: str | Path) -> None:
+        """Remember by its content a video that `mm cut` wrote."""
+        with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO exported_videos VALUES (?)",
+                              (fingerprint(str(file)),))
+
+    def is_own(self, video_id: str) -> bool:
+        """Whether `mm cut` wrote a video, wherever it is now and also when its
+        project was cut again since."""
+        return self.conn.execute("SELECT 1 FROM exported_videos WHERE video_id = ?",
                                  (video_id,)).fetchone() is not None
 
     def _ids(self, video: str) -> set[str]:
@@ -181,38 +211,51 @@ class Manifest:
         return self.conn.execute("SELECT 1 FROM cut_videos WHERE video_id = ?",
                                  (video_id,)).fetchone() is not None
 
-    def find_video(self, project: str | Path, name: str) -> str | None:
-        """The indexed video called `name` that a project is about: the one
-        `mm shorten` wrote the project for, else the only one of that name."""
+    def find_video(self, project: str | Path, beside: str) -> str | None:
+        """The video a project is about that names only its file, so `beside`
+        itself. The one `mm shorten` or `mm best` wrote the project for, also
+        when another video of that name lies there. For any other project the
+        file there, else the only indexed video of that name."""
+        known = self.conn.execute(
+            f"SELECT video_id FROM ({_PROJECTS}) WHERE project = ?",
+            (on_host(Path(project).resolve()),)).fetchone()
+        if os.path.isfile(beside) and (not known or fingerprint(beside) == known["video_id"]):
+            return beside
         rows = [r for r in self.conn.execute("SELECT id, path FROM videos ORDER BY path")
-                if Path(r["path"]).name == name and Path(r["path"]).is_file()]
-        known = self.conn.execute("SELECT video_id FROM shorter_versions WHERE project = ?",
-                                  (on_host(Path(project).resolve()),)).fetchone()
+                if Path(r["path"]).name == Path(beside).name and Path(r["path"]).is_file()]
         if known:
             rows = [r for r in rows if r["id"] == known["video_id"]]
         return rows[0]["path"] if len({r["id"] for r in rows}) == 1 else None
 
     def shorter_versions(self, video_id: str) -> list[dict]:
-        """`project`, `file`, `checksum` and `checked`, with `found` and
-        `parts` as spans."""
+        """`project`, `found` as spans, and `files`, each with `file`,
+        `checksum`, `checked` and `parts` as spans; none before `mm cut`."""
+        def files(project):
+            return [{**r, "parts": spans_from(r["parts"])} for r in self.conn.execute(
+                "SELECT * FROM shorter_files WHERE project = ? ORDER BY file", (project,))]
+
         rows = self.conn.execute(
             "SELECT * FROM shorter_versions WHERE video_id = ? ORDER BY project", (video_id,))
-        return [{**r, "found": _spans(r["found"]), "parts": _spans(r["parts"] or "")}
-                for r in map(dict, rows)]
+        return [{"project": r["project"], "found": spans_from(r["found"]),
+                 "files": files(r["project"])} for r in rows.fetchall()]
+
+    def best_projects(self, video_id: str) -> list[str]:
+        return [r["project"] for r in self.conn.execute(
+            "SELECT project FROM best_projects WHERE video_id = ?", (video_id,))]
 
     def projects_of_others(self, video_id: str) -> list[str]:
-        """The projects `mm shorten` wrote for any other video."""
+        """The projects `mm shorten` and `mm best` wrote for any other video."""
         return [r["project"] for r in self.conn.execute(
-            "SELECT project FROM shorter_versions WHERE video_id != ?", (video_id,))]
+            f"SELECT project FROM ({_PROJECTS}) WHERE video_id != ?", (video_id,))]
 
     def exported(self) -> list[str]:
         return [r["path"] for r in self.conn.execute("SELECT path FROM exports")]
 
-    def shorter_checked(self, project: str, state: str) -> None:
-        """The joined video of `project` was found whole in this state of its file."""
+    def shorter_checked(self, project: str, file: str, state: str) -> None:
+        """A file cut from `project` was found whole in this state of it."""
         with self.conn:
-            self.conn.execute("UPDATE shorter_versions SET checked = ? WHERE project = ?",
-                              (state, project))
+            self.conn.execute("UPDATE shorter_files SET checked = ? WHERE project = ? AND file = ?",
+                              (state, project, file))
 
     def scan(self, folder: str | Path, skip: Iterable[str] = ()) -> dict:
         """Register new/changed videos under folder. Returns counts.

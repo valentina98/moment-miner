@@ -656,14 +656,15 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
 @_yes_option
 @click.pass_obj
 def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, footage, keep, yes):
-    """Find which seconds of the indexed videos under FOLDER, or of one video,
-    are worth keeping, for `mm shorten` and `mm caption --only-marked`.
+    """Find the long parts of the indexed videos under FOLDER, or of one video,
+    in which nothing is going on, for `mm shorten` and
+    `mm caption --only-marked`.
 
     One request per video: the model sees the whole video as numbered grids
-    of one still a second (81 to an image) and names the stills worth
-    keeping, judged against the rest of the video. When it names none, a
-    second request asks whether the whole video can go; two answers of none
-    mark it as holding nothing worth keeping. About 59 image tokens a second
+    of one still a second (81 to an image) and names the parts of 10 seconds or
+    more that nobody would miss, and the best part. When it would leave out the
+    whole video, a second request asks whether the video can go, and only then
+    is it marked as holding nothing. About 59 image tokens a second
     of video and request on Claude 4.7 and later models; older ones see each
     grid shrunk to 1456x815.
     """
@@ -947,8 +948,9 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             if join:
                 out, video, parts = join_project(project, out_dir, manifest.find_video)
                 manifest.add_export(out)
+                manifest.add_own(out)
                 manifest.add_cut(video)
-                manifest.add_joined(project, video, out, parts)
+                manifest.add_shorter_files(project, video, [(out, parts)])
                 click.echo(f"{on_host(out)}  <- {on_host(video)} {len(parts)} part(s), "
                            f"{fmt_ts(sum(b - a for a, b in parts))}")
                 continue
@@ -964,8 +966,13 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             continue
         for out, video, a0, a1 in written:
             manifest.add_export(out)
+            manifest.add_own(out)
             manifest.add_cut(video)
             click.echo(f"{on_host(out)}  <- {on_host(video)} {fmt_ts(a0)} - {fmt_ts(a1)}")
+        # Only the default cut holds the project's exact parts in full quality.
+        if written and smart and not (encode or project_taken or project_failed):
+            manifest.add_shorter_files(project, written[0][1],
+                                       [(out, [(a0, a1)]) for out, _, a0, a1 in written])
         taken += project_taken
         failed += project_failed
     _end_run(taken=taken, failed=failed)
@@ -975,6 +982,9 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
 @click.argument("folder", type=UserPath(exists=True))
 @click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
               help="Folder for the projects and the list [default: DATA_DIR/cuts/shorten_<time>/].")
+@click.option("--list-originals", is_flag=True,
+              help="Also list the videos that could go, for you to look through: those with "
+                   "nothing worth keeping, and originals with a whole shorter version.")
 @click.option("--protect", multiple=True, metavar="PATTERN",
               help="Never list a video that matches PATTERN, written as in .gitignore: a folder "
                    "name such as `family/`, a path in FOLDER or a whole path. Repeatable; a "
@@ -983,14 +993,14 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
               help="Labels CSV: a video in it is never listed as useless, nor when its shorter "
                    "version lacks a labelled moment [default: DATA_DIR/labels.csv].")
 @click.pass_context
-def shorten(ctx, folder, output, protect, labels):
-    """Turn what `mm mark` found worth keeping into shorter videos.
+def shorten(ctx, folder, output, list_originals, protect, labels):
+    """Suggest shorter versions of videos with long parts in which nothing
+    is going on, as `mm mark` found them.
 
-    Writes one LosslessCut project per video under FOLDER, or for one video,
-    with only the parts worth keeping: check it in LosslessCut, then
-    `mm cut --join` makes one shorter video of it. Videos with nothing worth
-    keeping, and originals whose shorter version is there and whole, go on a
-    list, so that you can free the space. Spends nothing and deletes nothing.
+    Writes one LosslessCut project for each such video under FOLDER, or for one
+    video, with the parts that are left: check it in LosslessCut, then `mm cut`
+    writes a clip of each part, or one video of them all with --join. The other
+    videos are left alone. Spends nothing and deletes nothing.
     """
     from .evaluate import load_labels
     from .marks import MarkStore
@@ -1017,19 +1027,48 @@ def shorten(ctx, folder, output, protect, labels):
         guard.check_database(manifest.conn)
         result = run_shorten(manifest, MarkStore(data_dir), folder,
                              output or _cut_dir(data_dir, "shorten"),
-                             labelled=labelled, protect=protect, log=click.echo)
+                             labelled=labelled, protect=protect,
+                             list_originals=list_originals, log=click.echo)
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as e:
         raise click.ClickException(str(e)) from e
     if result["shortened"]:
-        click.echo("next: check the projects in LosslessCut, then `mm cut --join` them")
-    if result["protected"]:
+        click.echo("next: check the projects in LosslessCut, then `mm cut` them")
+    if result["protected"] and list_originals:
         click.echo(f"protected: {result['protected']}")
     if result["list"]:
-        click.echo(f"could go: {on_host(result['list'])}")
+        click.echo("videos to look through, no permission to delete them: "
+                   f"{on_host(result['list'])}")
     click.echo(f"done: {result['shortened']} shortened, {result['waiting']} with a project from "
                f"an earlier run, {result['listed']} listed, {result['whole']} kept whole, "
                f"{result['not_judged']} not judged")
     _end_run(taken=result["taken"])
+
+
+@main.command()
+@click.argument("video", type=UserPath(exists=True, dir_okay=False))
+@click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
+              help="Folder for the project [default: DATA_DIR/cuts/best_<time>/].")
+@click.pass_obj
+def best(data_dir, video, output):
+    """Keep only the best part of one VIDEO, as `mm mark` found it.
+
+    Writes one LosslessCut project, <video>-best.llc: check it in LosslessCut,
+    then `mm cut` writes the clip. For a video with a single good part; `mm
+    shorten` keeps several. Spends nothing, deletes nothing, and never puts
+    VIDEO on the list of videos that could go.
+    """
+    from .marks import MarkStore
+    from .shorten import best_of
+
+    if output:
+        guard.output(output)
+    try:
+        manifest = Manifest(data_dir / "manifest.db")
+        project = best_of(manifest, MarkStore(data_dir), video, output or _cut_dir(data_dir, "best"))
+    except (ValueError, OSError, RuntimeError, sqlite3.Error) as e:
+        raise click.ClickException(str(e)) from e
+    click.echo(f"project: {on_host(project)}")
+    click.echo("next: check it in LosslessCut, then `mm cut` it")
 
 
 @main.command()
