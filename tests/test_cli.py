@@ -57,6 +57,50 @@ def test_annotate_appends_to_a_labels_file_without_a_category_column(tmp_path):
                      "start": "2.0", "end": "5.0"}]
 
 
+def test_annotate_gives_an_empty_labels_file_its_header(tmp_path):
+    folder = tmp_path / "footage"
+    folder.mkdir()
+    (folder / "run1.mp4").write_bytes(b"x")
+    labels = tmp_path / "labels.csv"
+    labels.touch()
+
+    result = CliRunner().invoke(main, ["annotate", str(folder), "--labels", str(labels)],
+                                input="roll\n1\n0:06\n0:07\n\n")
+    assert result.exit_code == 0, result.output
+    assert labels.read_text().split() == ["query,video,start,end", "roll,run1.mp4,6.0,7.0"]
+
+
+def test_annotate_starts_a_line_of_its_own_after_a_file_without_a_last_line_break(tmp_path):
+    folder = tmp_path / "footage"
+    folder.mkdir()
+    (folder / "run1.mp4").write_bytes(b"x")
+    labels = tmp_path / "labels.csv"
+    labels.write_text("query,video,start,end\njump,run1.mp4,1,2")
+
+    result = CliRunner().invoke(main, [
+        "annotate", str(folder), "--labels", str(labels),
+    ], input="backflip\n1\n0:02\n0:05\nroll\n1\n0:06\n0:07\n\n")
+    assert result.exit_code == 0, result.output
+    assert [(r["query"], r["end"]) for r in csv.DictReader(labels.open())] == [
+        ("jump", "2"), ("backflip", "5.0"), ("roll", "7.0")]
+
+
+@requires_ffmpeg
+def test_locate_finds_a_labelled_video_with_brackets_in_its_name(tmp_path, synthetic_video):
+    """Download tools put the video's id in brackets after its title."""
+    folder = tmp_path / "footage"
+    folder.mkdir()
+    shutil.copy(synthetic_video, folder / "Trip [abc123].mp4")
+    labels = tmp_path / "labels.csv"
+    labels.write_text("query,video,start,end\njump,Trip [abc123].mp4,1,2\n"
+                      "roll,/elsewhere/run1.mp4,1,2\n")
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "locate", "--labels",
+                                       str(labels), "--videos", str(folder), "--backend", "mock"])
+    assert result.exit_code == 0, result.output
+    assert "jump  [Trip [abc123].mp4]" in result.output
+    assert "skipped /elsewhere/run1.mp4: not found" in result.output
+
+
 def test_help_command():
     runner = CliRunner()
     top = runner.invoke(main, ["help"])
