@@ -92,6 +92,7 @@ def export_clip(
     prefix: str = "",
     encode: Encode | None = None,
     note: Callable | None = None,
+    rotation: int | None = None,
 ) -> tuple[str, float, float]:
     """Cut [start, end] of `path` into a clip, exactly; no margin is added.
     Returns (out, actual_start, actual_end).
@@ -114,7 +115,8 @@ def export_clip(
     from a WebM, which holds none of the codecs, as `.mp4`, and so is an H.265
     clip from an AVI.
 
-    `note` is entered for the clip, see `_new_clip`.
+    `note` is entered for the clip, see `_new_clip`, and `rotation` is as in
+    `Manifest.rotation`: a re-encoded clip is turned, any other says it in the file.
     """
     source, codec = None, None
     if encode:
@@ -134,11 +136,11 @@ def export_clip(
             out = str(Path(out).with_suffix(".mp4"))
     with _new_clip(out, note) as part:
         if encode:
-            _reencode(path, start, end, part, encode, source, codec)
+            _reencode(path, start, end, part, encode, source, codec, rotation)
         elif smart:
-            smart_cut(path, [(start, end)], part)
+            smart_cut(path, [(start, end)], part, rotation)
         else:
-            _stream_copy(path, start, end, part)
+            _stream_copy(path, start, end, part, rotation)
     return out, start, end
 
 
@@ -172,7 +174,31 @@ def _without_unreadable(path: str) -> list[str]:
     return [arg for i in unreadable_sound(path) for arg in ("-map", f"-0:a:{i}")]
 
 
-def _stream_copy(path: str, start: float, end: float, out: str) -> None:
+def _say_rotation(clip: str, rotation: int) -> None:
+    """Write into a finished clip how far players turn it; its packets stay as
+    they are. smartcut only copies what the source says."""
+    said = str(Path(clip).with_name(f"{PARTIAL}turned-{Path(clip).name.removeprefix(PARTIAL)}"))
+    try:
+        result = ffbin.run_while_growing(
+            [ffmpeg_exe(), "-y", "-v", "error", *ffbin.turn(rotation), "-i", clip,
+             "-map", "0", "-map_metadata", "0", "-c", "copy", said], said, text=True)
+        if result.returncode != 0 or not os.path.isfile(said):
+            raise RuntimeError(f"ffmpeg could not turn the clip: {result.stderr.strip()}")
+        _check_rotation(said, rotation)
+        os.replace(said, clip)
+    finally:
+        if os.path.exists(said):
+            os.remove(said)
+
+
+def _check_rotation(clip: str, rotation: int) -> None:
+    if probe(clip)["rotation"] != rotation:
+        raise RuntimeError(f"a {Path(clip).suffix} file cannot say that it is to be turned, as "
+                           "`mm rotate` set it; cut single clips with --re-encode")
+
+
+def _stream_copy(path: str, start: float, end: float, out: str,
+                 rotation: int | None = None) -> None:
     """Copy [start, end] of `path`, where `start` is a keyframe's time."""
     # A seek to just before the keyframe goes to the one before it, and ffmpeg
     # seeks 3/23 s early in a file with B-frames. MP4 and MOV are excepted from
@@ -194,14 +220,16 @@ def _stream_copy(path: str, start: float, end: float, out: str) -> None:
     errors = []
     for mapping in (["-map", "0", "-ignore_unknown"], ["-map", "0:v", "-map", "0:a?"]):
         result = ffbin.run_while_growing(
-            [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{seek:.6f}", "-i", path,
-             "-t", f"{length:.6f}", *mapping, *unreadable, "-c", "copy",
+            [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{seek:.6f}",
+             *ffbin.turn(rotation), "-i", path, "-t", f"{length:.6f}", *mapping, *unreadable, "-c", "copy",
              "-avoid_negative_ts", "make_zero", out],
             out, text=True,
         )
         if result.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 1024:
             if not has_picture(out):
                 raise RuntimeError(f"no picture between {start:.3f} and {end:.3f} s")
+            if rotation is not None:
+                _check_rotation(out, rotation)
             return
         errors.append(result.stderr.strip())
     raise RuntimeError("ffmpeg export failed: " + " | ".join(errors))
@@ -433,7 +461,8 @@ class _NoPackets:
     finish = list
 
 
-def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
+def smart_cut(path: str, spans: list[tuple[float, float]], out: str,
+              rotation: int | None = None) -> None:
     """Frame-accurate export via the `smartcut` package (optional extra): the
     `spans` of `path`, in time order and apart from each other, as one video.
 
@@ -567,10 +596,12 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
             "; try single clips with --re-encode"
             + ("" if source_codec in _SOURCE_CODEC else " --codec prores"))
         raise RuntimeError(f"smart cut failed: {failure}{way_out}") from failure
+    if rotation is not None:
+        _say_rotation(out, rotation)
 
 
 def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
-              source: dict, codec: str) -> None:
+              source: dict, codec: str, rotation: int | None = None) -> None:
     """The clip encoded again with ffmpeg, from the exact start frame.
 
     Both ends are exact because ffmpeg starts to decode ahead of the keyframe
@@ -593,7 +624,10 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     cmd = [ffmpeg_exe(), "-y", "-v", "error", "-copyts"]
     # Without a seek to 0, after which an FLV gives no picture.
     cmd += ["-ss", f"{seek:.6f}"] if seek else []
-    cmd += ["-i", path, "-ss", f"{max(0.0, start + offset - ROUNDED_S):.6f}",
+    # Turned below and not here, because ffmpeg would do it before the two half
+    # pictures of an interlaced frame are merged.
+    cmd += [*ffbin.turn(None if rotation is None else 0),
+            "-i", path, "-ss", f"{max(0.0, start + offset - ROUNDED_S):.6f}",
             "-t", f"{end - start:.6f}", "-map", "0:v:0"]
     cmd += (["-map", "0:a?", *_without_unreadable(path), "-c:a", "copy"] if encode.audio
             else ["-an"])
@@ -614,9 +648,9 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     fields = interlaced(path, seek + offset, end + offset, frames_only=hevc)
     if fields and hevc:
         raise RuntimeError(H265_FIELDS)
-    # x265 cannot store two fields as one frame, scaling mixes them, and a frame
-    # shown twice plays its first field again after the second.
-    deinterlace = fields and bool(codec == "h265" or encode.size or encode.fps)
+    # x265 cannot store two fields as one frame, scaling and turning mix them, and a
+    # frame shown twice plays its first field again after the second.
+    deinterlace = fields and bool(codec == "h265" or encode.size or encode.fps or rotation)
 
     def tick(t):  # less a little, because a frame's own time can come out just above its tick
         return f"ceil({t + offset:.6f}/TB-0.01)"
@@ -642,6 +676,12 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         if encode.fps:
             # A moved frame keeps its old length, for which -r would show it.
             filters.append(f"fps={encode.fps:g}")
+    if (source["rotation"] if rotation is None else rotation) % 180:
+        # ffmpeg turns a 4:2:2 picture as 4:4:4, which most players cannot show.
+        filters.insert(0, f"format={source['pix_fmt']}")
+    if rotation:
+        filters.insert(0, {90: "transpose=clock", 180: "hflip,vflip",
+                           270: "transpose=cclock"}[rotation])
     if deinterlace:  # first, because it looks at the frames beside each one
         filters.insert(0, "bwdif=mode=send_frame:deint=interlaced")
     elif fields:
@@ -838,17 +878,19 @@ def open_project(project: str | Path, find: Callable[[str | Path, str], str] | N
 
 
 def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
-                encode: Encode | None = None, find=None, note=None):
+                encode: Encode | None = None, find=None, note=None,
+                rotation: Callable[[str], int | None] = lambda video: None):
     """Cut every segment of a project into `out_dir`, exactly as it is.
 
     A segment whose name ends in a rank (`kong vault? #2`) gets it in front,
     `02_<video>-<from>-<to><ext>`, so a folder sorts best match first. A
     taken name or a failed cut is recorded and the next segment still runs.
-    `note` is entered for each clip, see `_new_clip`.
+    `note` is entered for each clip, see `_new_clip`, and `rotation(video)` says
+    how far it is turned, see `Manifest.rotation`.
     Returns (written, taken, failed): written as (clip, video, start, end).
     """
     video, segments = open_project(project, find)
-    target = output_folder(out_dir)
+    target, turned = output_folder(out_dir), rotation(video)
     written, taken, failed = [], [], []
     for start, end, name in segments:
         rank = RANK.search(name)
@@ -857,7 +899,8 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
             if end <= start:
                 raise ValueError(f"nothing to cut from {start:.3f} to {end:.3f} s")
             out, a0, a1 = export_clip(video, start, end, str(target), smart=smart,
-                                      prefix=prefix, encode=encode, note=note)
+                                      prefix=prefix, encode=encode, note=note,
+                                      rotation=turned)
             written.append((out, video, a0, a1))
         except NameTaken as e:
             taken.append(e.path)
@@ -869,13 +912,14 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
 
 
 def join_project(project: str | Path, out_dir: str | Path, find=None,
-                 note=None) -> tuple[str, str, list[tuple[float, float]]]:
+                 note=None, rotation: Callable[[str], int | None] = lambda video: None,
+                 ) -> tuple[str, str, list[tuple[float, float]]]:
     """Write a project's segments as one video, `<project><ext>`, or
     `<project>-joined<ext>` when the source itself has that name, cut as
     `cut_project` cuts by default. They follow each other as in the source,
     and where two overlap, as widened search hits can, the moment is in it
     once. One segment that cannot be cut ends it, so a joined video never
-    lacks a part. `note` is entered for the video, see `_new_clip`. Returns
+    lacks a part. `note` and `rotation` are as in `cut_project`. Returns
     (file, video, the parts it holds)."""
     video, segments = open_project(project, find)
     for start, end, _ in segments:
@@ -890,7 +934,7 @@ def join_project(project: str | Path, out_dir: str | Path, find=None,
     out = str(output_folder(out_dir) / name)
     with _new_clip(out, note) as part:
         try:
-            smart_cut(video, parts, part)
+            smart_cut(video, parts, part, rotation(video))
         except Exception as e:
             raise click.ClickException(f"{on_host(project)}: {e}") from e
     return out, video, parts

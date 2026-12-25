@@ -584,7 +584,7 @@ def indexable(tmp_path, monkeypatch):
     monkeypatch.setattr(idx, "probe", lambda p: {"duration": 10.0, "has_audio": True})
     monkeypatch.setattr(
         idx, "extract_windows",
-        lambda path, spans, n, win: (
+        lambda path, spans, n, win, **_: (
             (t0, t1, np.full((n, 8, 8, 3), int(t0) % 256, dtype=np.uint8))
             for t0, t1 in spans
         ),

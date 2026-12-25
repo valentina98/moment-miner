@@ -44,6 +44,8 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 | `mm mark FOLDER` | find the long parts of each video in which nothing is going on, for `mm shorten` and `mm caption --only-marked`; paid |
 | `mm shorten FOLDER` | suggest a shorter version of each video with a long part in which nothing is going on; `--list-originals` lists the videos that could go ([shortening](docs/shorten.md)) |
 | `mm best VIDEO` | keep only the best part of one video ([shortening](docs/shorten.md#only-the-best-part-of-one-video)) |
+| `mm rotate-suggest FOLDER` | list the videos that seem to lie on their side, with a picture of each ([turning](docs/rotating.md)) |
+| `mm rotate LIST` | use the videos of that list upright from now on, or with `--by` one video; their files stay as they are |
 | `mm caption-compare SET SET…` | show several caption sets side by side for judging |
 | `mm caption-export [SET]` | write a caption set as a CSV file |
 | `mm caption-use SET` | let search read another caption set, for example a second model's ([captions](docs/captions.md#captions-of-two-models)) |
@@ -62,7 +64,7 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 | Variable | Meaning |
 |---|---|
 | `VIDEOS` | the footage folder, the same one for every target, `examples/` when it is not set; for a second one, name a data folder of its own with `DATA` ([why](docs/how-it-works.md#indexing)) |
-| `SUB` | one folder in it; for `caption`, `mark` and `shorten` also one video |
+| `SUB` | one folder in it; for `caption`, `mark`, `shorten` and `rotate-suggest` also one video |
 | `K` | the number of hits, for `search` |
 | `ARGS` | any other option, such as `ARGS="--no-asr"` to index without speech recognition |
 | `GPUS=--gpus=all` | use an NVIDIA graphics card; export it, because a target without it builds the smaller image again. The image takes 13.6 GB instead of 3.5 GB |
@@ -96,11 +98,11 @@ Everything goes to the data folder, `~/.mm_data` unless `mm --data-dir` (`DATA=`
 | captions and marks | `captions.db` |
 | your own caption parts, if you add any | `axes.yaml` ([how](docs/captions.md#what-the-label-carries-and-how-to-change-it)) |
 | labels | `labels.csv` |
-| projects, clips, pages and the list of `mm shorten` | `cuts/<name>_<timestamp>/`, or the folder of `-o` |
+| projects, clips, pages and the lists of `mm shorten` and `mm rotate-suggest` | `cuts/<name>_<timestamp>/`, or the folder of `-o` |
 
 - An existing file is never replaced. A name that is taken is skipped and listed at the end.
 - `mm index` leaves out the clips the tool cut, also those of an `mm cut` that was stopped. Leave out others with `--skip PATTERN`, written as in `.gitignore`, on every run or in a profile. The patterns for LosslessCut's own exports are `*-??.??.??.*-??.??.??.*` and `*-merged-[0-9]*`.
-- A deleted index costs a new index run. A deleted `captions.db` costs the captions again.
+- A deleted index costs a new index run, and forgets what `mm rotate` set: keep its list, which can be given again. A deleted `captions.db` costs the captions again.
 - The models are kept in `~/.cache/moment-miner`, outside the data folder.
 - To remove everything: `docker image rm moment-miner`, also `docker image rm moment-miner:dev` if you ever ran `make shell` or `make test`, then delete the data folder, the models and the folder of this repository. **First move out what you want to keep:** your own videos if you put any into `examples/`; clips, labels, profiles, caption parts and paid captions from the data folder; clips from where `OUT` put them, such as `clips/` in this repository. Cut a project before that, because it finds its video only from where it was written.
 

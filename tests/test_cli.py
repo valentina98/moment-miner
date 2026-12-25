@@ -299,10 +299,10 @@ def test_the_clips_of_a_stopped_cut_are_no_footage(tmp_path, synthetic_video, mo
 
     data_dir, folder, smart_cut = _indexed(tmp_path, synthetic_video), synthetic_video.parent, export.smart_cut
 
-    def stopped_at_the_last(path, spans, out):
+    def stopped_at_the_last(path, spans, out, *turned):
         if spans[0][0] == 5:
             raise KeyboardInterrupt
-        smart_cut(path, spans, out)
+        smart_cut(path, spans, out, *turned)
 
     monkeypatch.setattr(export, "smart_cut", stopped_at_the_last)
     cut = _mm(data_dir, "cut", str(_project_of_three(synthetic_video)), "-o", str(folder))
@@ -1009,7 +1009,8 @@ def test_an_index_run_makes_no_caption_file(tmp_path, synthetic_video):
 
 # cli spec rule 2: one name per option. These are the names it replaced.
 RETIRED = {"--out", "--llc-dir", "--llc", "--top", "--caption"}
-WRITES_RESULTS = {"search", "cut", "caption-compare", "caption-export", "locate", "shorten", "best"}
+WRITES_RESULTS = {"search", "cut", "caption-compare", "caption-export", "locate", "shorten", "best",
+                  "rotate-suggest"}
 
 
 def test_every_option_has_one_name_for_one_thing():

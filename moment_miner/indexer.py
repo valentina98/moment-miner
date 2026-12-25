@@ -217,7 +217,7 @@ def index_pending(
             unreadable = 0
             spans = windows(duration, win, stride)
             for t0, t1, frames in extract_windows(
-                path, spans, n=frames_per_window, win=win
+                path, spans, n=frames_per_window, win=win, rotation=manifest.rotation(path)
             ):
                 if progress:
                     progress(1)
@@ -511,6 +511,7 @@ def caption_indexed(
             "`mm mark` looks at them first")
     ends = {path: max(r["t1"] for r in rows) for path, rows in by_path.items()}
     batches = Batches(cache)
+    rotation = functools.cache(manifest.rotation)
     for b in drop_batch:
         if not batches.rows(b):
             raise RuntimeError(f"no batch {b} is on the way for set {caption_set!r}")
@@ -561,7 +562,7 @@ def caption_indexed(
             index_lock.release()
         try:
             batches.buy(caption_backend, to_buy, stills_per_second, replaced=replaced,
-                        log=log, answered=answered)
+                        log=log, answered=answered, rotation=rotation)
         except RuntimeError as e:
             # Raised at the end: what has been fetched goes into the index first.
             refused = e
@@ -629,7 +630,8 @@ def caption_indexed(
                     continue
                 try:
                     stills = extract_stills(
-                        path, still_times(t0, t1, stills_per_second), MAX_STILL_SIDE)
+                        path, still_times(t0, t1, stills_per_second), MAX_STILL_SIDE,
+                        rotation(path))
                     if len(stills) == 0:
                         log(f"    {r['id']}: no frames decoded, skipped")
                         done.add(r["id"])
@@ -760,7 +762,7 @@ def mark_indexed(
             # Asked per video too, so that a spent budget ends the run before a
             # whole video is decoded for a request that will not be sent.
             backend.preflight()
-            stills = extract_stills(path, times, TILE_W)
+            stills = extract_stills(path, times, TILE_W, manifest.rotation(path))
             # Tiles are numbered in order, so a missing still would move every
             # later number onto the wrong second.
             if len(stills) != n:

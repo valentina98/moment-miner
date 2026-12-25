@@ -165,7 +165,7 @@ def test_a_clip_appears_under_its_name_only_once_complete(tmp_path, fast_video, 
 def test_a_cut_that_stops_midway_leaves_no_file(tmp_path, monkeypatch, stop):
     from moment_miner import export
 
-    def half_written(path, spans, part):
+    def half_written(path, spans, part, *_):
         with open(part, "wb") as f:
             f.write(b"truncated")
         raise stop
@@ -410,7 +410,7 @@ def test_a_project_that_cannot_be_joined_whole_is_not_joined(tmp_path, monkeypat
 
 
 def test_a_failed_join_is_reported_and_leaves_no_file(tmp_path, monkeypatch):
-    def half_written(path, spans, part):
+    def half_written(path, spans, part, *_):
         Path(part).write_bytes(b"truncated")
         raise RuntimeError("no space left on device")
 

@@ -358,7 +358,8 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
     if nothing:
         log(f"taking stills of {len(nothing)} video(s) for the list")
     if nothing or replaced:
-        result["list"] = _write_list(nothing, replaced, folder, out_dir, str(protected))
+        result["list"] = _write_list(nothing, replaced, folder, out_dir, str(protected),
+                                     manifest.rotation)
     return result
 
 
@@ -385,7 +386,8 @@ def _size(n: int) -> str:
     return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.1f} MB"
 
 
-def _write_list(nothing: list, replaced: list, folder, out_dir, protected: str) -> str:
+def _write_list(nothing: list, replaced: list, folder, out_dir, protected: str,
+                rotation) -> str:
     """The list for freeing space, plain text that is no command, with a strip
     of three stills for each video in which nothing was found."""
     from PIL import Image
@@ -414,7 +416,8 @@ def _write_list(nothing: list, replaced: list, folder, out_dir, protected: str) 
         for i, v in enumerate(nothing, 1):
             try:
                 strip = np.concatenate(extract_stills(
-                    v["path"], [v["duration"] * k / 6 for k in (1, 3, 5)], STILL_SIDE), axis=1)
+                    v["path"], [v["duration"] * k / 6 for k in (1, 3, 5)], STILL_SIDE,
+                    rotation(v["path"])), axis=1)
                 Image.fromarray(strip).save(writable(stills / f"{i:03d}.jpg"), quality=85)
                 seen = ""
             except Exception:

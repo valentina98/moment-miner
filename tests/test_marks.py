@@ -299,7 +299,7 @@ def test_requests_that_keep_failing_end_the_run(tmp_path, synthetic_video, monke
     from moment_miner.indexer import mark_indexed
 
     # 480 stills that no model looks at: decoding them takes two minutes.
-    monkeypatch.setattr(indexer, "extract_stills", lambda path, times, side: np.zeros(
+    monkeypatch.setattr(indexer, "extract_stills", lambda path, times, *_: np.zeros(
         (len(times), TILE_H, TILE_W, 3), np.uint8))
 
     class Down(Replies):
@@ -429,7 +429,7 @@ def test_a_still_that_does_not_decode_leaves_the_video_unmarked(tmp_path, synthe
     import moment_miner.indexer as indexer
 
     real = indexer.extract_stills
-    monkeypatch.setattr(indexer, "extract_stills", lambda path, times, side: real(path, times, side)[1:])
+    monkeypatch.setattr(indexer, "extract_stills", lambda *args: real(*args)[1:])
     manifest, store = _indexed(tmp_path, synthetic_video)
     backend = Replies("best 1-10")
     counts = indexer.mark_indexed(manifest, store, backend, synthetic_video.parent,
