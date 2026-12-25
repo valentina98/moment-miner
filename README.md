@@ -55,7 +55,7 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 
 | Variable | Meaning |
 |---|---|
-| `VIDEOS` | the footage folder, the same one for every target |
+| `VIDEOS` | the footage folder, the same one for every target; for a second one, name a data folder of its own with `DATA` ([why](docs/how-it-works.md#indexing)) |
 | `SUB` | one folder in it; for `caption`, `mark` and `shorten` also one video |
 | `K` | the number of hits, for `search` |
 | `ARGS` | any other option, such as `ARGS="--no-asr"` to index without speech recognition |

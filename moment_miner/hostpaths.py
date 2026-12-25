@@ -12,6 +12,13 @@ def _pairs() -> list[tuple[str, str]]:
              filter(None, re.split(";(?=/)", os.environ.get("MM_HOST_PATHS", ""))))]
 
 
+def shared_places() -> list[tuple[str, str]]:
+    """The container paths that can stand for another host folder in each run,
+    with the one they stand for now: `make` mounts any footage folder at
+    /videos. Windows is left out, because mm.cmd gives each folder its own."""
+    return [(inside, outside) for inside, outside in _pairs() if outside.startswith("/")]
+
+
 def on_host(path: str | Path) -> str:
     """`path` as the host sees it, from MM_HOST_PATHS (`/videos=/host/dir;...`).
 

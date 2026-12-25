@@ -16,8 +16,8 @@ import click
 
 from . import ffbin, guard
 from .locate import LOCATORS
-from .hostpaths import UserPath, on_host
-from .manifest import Manifest
+from .hostpaths import UserPath, on_host, shared_places
+from .manifest import Manifest, is_another_file
 from .motion import STATIC_MAX
 from .store import SegmentStore
 from .timefmt import fmt_ts, parse_ts
@@ -174,6 +174,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
     except RuntimeError as e:
         raise click.ClickException(str(e)) from e
     manifest = Manifest(data_dir / "manifest.db")
+    _check_footage_folder(manifest, data_dir, folder)
     counts = manifest.scan(folder, skip)
     unreadable = counts.pop("unreadable")
     if why := unreadable.get(str(Path(folder).resolve())):
@@ -482,6 +483,37 @@ def calibrate(data_dir, video, backend):
 
     _alone(data_dir, "index")
     run(data_dir, get_backend(backend), video, log=click.echo)
+
+
+def _not_there(manifest, data_dir, place) -> list[str]:
+    """The videos under `place` that hold segments and whose file is gone, or
+    another one of the same name."""
+    held = {s["path"] for b in SegmentStore.backends(data_dir)
+            for s in SegmentStore(data_dir, b).segments()}
+    return [p for p in manifest.paths(place)
+            if p in held and (_is_gone(p) or is_another_file(manifest.video(p)))]
+
+
+def _check_footage_folder(manifest, data_dir, folder):
+    """Refuse FOLDER when its container path stood for another host folder that
+    the indexed videos are in: `mm index` would take them for deleted or changed.
+    A folder that holds them all is the same one, moved."""
+    resolved = Path(folder).resolve()
+    for place, source in shared_places():
+        if not resolved.is_relative_to(place):
+            continue
+        made_from = manifest.footage_folder(place)
+        if made_from == source:
+            return
+        if made_from and (others := _not_there(manifest, data_dir, place)):
+            raise click.ClickException(
+                f"this index was made from {made_from}, and {len(others)} of its video(s) are not "
+                f"in {source}. Nothing was changed.\n"
+                f"  For another folder, name a data folder of its own with DATA; for one inside "
+                f"{made_from}, keep VIDEOS and name it with SUB. If {made_from} was moved, "
+                "`make prune` removes the videos that are gone, after asking, and then this works.")
+        manifest.set_footage_folder(place, source)
+        return
 
 
 def _forget_missing(manifest, counts, data_dir, folder) -> set[str]:
@@ -1363,12 +1395,18 @@ def prune(data_dir, folder, yes):
     _alone(data_dir, "index")
     manifest = Manifest(data_dir / "manifest.db")
     known = manifest.paths(folder)
-    missing = [p for p in known if _is_gone(p)]
+    # In another folder than the index was made from, a file of the same name is
+    # another video.
+    replaced = {p for place, source in shared_places()
+                if manifest.footage_folder(place) not in (None, source)
+                for p in _not_there(manifest, data_dir, place) if not _is_gone(p)}
+    missing = [p for p in known if p in replaced or _is_gone(p)]
     if not missing:
         click.echo(f"nothing to prune: all {len(known)} indexed video(s) are on disk")
         return
     for path in missing:
-        click.echo(f"missing: {on_host(path)}")
+        click.echo(f"missing: {on_host(path)}"
+                   + (" (another file has this name)" if path in replaced else ""))
     if len(missing) == len(known):
         click.echo("every indexed video" + (f" under {on_host(folder)}" if folder else "")
                    + " is missing: an unplugged drive or a different mount looks the same")
