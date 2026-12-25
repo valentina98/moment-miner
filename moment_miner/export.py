@@ -60,6 +60,7 @@ _NO_SOUND_IN = {".mov": ("opus", "vorbis", "flac"),
 # A time this close to a frame means that frame: LosslessCut and others write
 # the time of a frame with 3 or 6 digits, and rounding to 3 moves it this far.
 ROUNDED_S = 0.0005
+COLORS = ("color_range", "color_primaries", "color_trc", "colorspace")
 # Screen recordings store one frame for as long as nothing changes. One that is
 # held this long into a clip or up to its end is shown there: a guess at what a
 # viewer sees, not measured.
@@ -264,9 +265,10 @@ def _complete_cutter(cutter) -> None:
     It encodes the ends of a lossless video with loss. ffmpeg's H.264 decoder,
     which many players use, shows garbage when lossless frames follow others.
 
-    It encodes AV1 at the default speed of ffmpeg's encoder, where a frame takes
-    seconds. The fastest normal one is seven times as slow as the realtime mode,
-    which also keeps the picture better at the same `crf`, in a file 5% larger.
+    It encodes AV1 as 8-bit 4:2:0 without the source's color tags, and at the
+    default speed of ffmpeg's encoder, where a frame takes seconds. The fastest
+    normal one is seven times as slow as the realtime mode, which also keeps the
+    picture better at the same `crf`, with 5% more bytes for these frames.
     AV1, VP9 and HEVC from x265 it holds down to the bit rate of the source, which
     encoded a second time looks worse.
 
@@ -284,8 +286,15 @@ def _complete_cutter(cutter) -> None:
     from av.codec.context import Flags
 
     segment, finish, fetch_frame = cutter.segment, cutter.finish, cutter.fetch_frame
-    init_encoder, remux_segment = cutter.init_encoder, cutter.remux_segment
+    init, init_encoder, remux_segment = cutter.__init__, cutter.init_encoder, cutter.remux_segment
     fetch_packet = cutter.fetch_packet
+
+    def with_the_same_colors(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        if self.codec_name == "libaom-av1":
+            self.out_stream.codec_context.pix_fmt = self.in_stream.codec_context.pix_fmt
+            for part in COLORS:
+                setattr(self.out_stream.codec_context, part, getattr(self.in_stream.codec_context, part))
 
     def as_the_source_needs(self):
         init_encoder(self)
@@ -294,6 +303,8 @@ def _complete_cutter(cutter) -> None:
             self.encoding_options["qp"] = "0"
         if self.codec_name == "av1":
             self.encoding_options |= {"usage": "realtime", "cpu-used": "8"}
+            self.encoding_options |= {part: str(int(getattr(self.in_stream.codec_context, part)))
+                                      for part in COLORS}
         if self.codec_name in ("av1", "vp9"):
             self.encoding_options["b"] = "0"
         elif self.codec_name == "hevc" and "crf" in self.encoding_options:
@@ -388,6 +399,7 @@ def _complete_cutter(cutter) -> None:
     cutter.segment = lambda self, s: filled(self, decodable(self, s))
     cutter.finish = lambda self: filled(self, finish(self))
     cutter.fetch_frame = with_held_frames
+    cutter.__init__ = with_the_same_colors
     cutter.init_encoder = as_the_source_needs
     cutter.remux_segment = decoded_close_to_the_start
     cutter.fetch_packet = seeking_once
