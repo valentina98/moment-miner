@@ -536,7 +536,8 @@ def _made(tmp_path, name, *options) -> Path:
 @pytest.mark.parametrize("options", [
     ["-c:v", "libsvtav1", "-preset", "10"],
     ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8"],
-    ["-c:v", "libx265", "-preset", "ultrafast", "-maxrate", "300k", "-bufsize", "300k"]])
+    ["-c:v", "libx265", "-preset", "ultrafast", "-maxrate", "300k", "-bufsize", "300k",
+     "-x265-params", "strict-cbr=1"]])
 def test_the_ends_of_a_clip_are_as_good_as_its_middle_whatever_the_bit_rate(tmp_path, options):
     video = _made(tmp_path, "a.mp4", "-vf", "noise=alls=8:allf=t", *options, "-b:v", "300k", "-g", "50")
     out, _, _ = export_clip(str(video), 1.6, 4.4, str(tmp_path / "clip.mp4"))

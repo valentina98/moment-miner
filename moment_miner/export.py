@@ -298,7 +298,7 @@ def _complete_cutter(cutter) -> None:
             self.encoding_options["b"] = "0"
         elif self.codec_name == "hevc" and "crf" in self.encoding_options:
             self.encoding_options["x265-params"] += (
-                f":crf={self.encoding_options['crf']}:vbv-maxrate=0:vbv-bufsize=0")
+                f":crf={self.encoding_options['crf']}:strict-cbr=0:vbv-maxrate=0:vbv-bufsize=0")
         if self.media_container.held_ends:
             self.encoding_options["bf"] = "0"
             if "x265-params" in self.encoding_options:  # these hold the source's own number
