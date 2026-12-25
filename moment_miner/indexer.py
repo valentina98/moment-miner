@@ -39,6 +39,7 @@ DEFAULT_FRAMES_PER_WINDOW = 8
 # The last frame of a whole file can end a little before the length its
 # container gives; a gap longer than this is a break.
 BREAK_S = 0.5
+INDEX_POLL_S = 5.0
 
 
 def index_settings(
@@ -423,6 +424,7 @@ def caption_indexed(
     only_marked: bool = False,
     batch: bool = False,
     drop_batch: tuple[str, ...] = (),
+    index_lock=None,
     log=print,
     confirm=None,
     answered=None,
@@ -448,7 +450,9 @@ def caption_indexed(
 
     With `batch` the captions are bought in message batches (batches.py), which
     needs a Claude backend, and are written into the index once all have come.
-    `drop_batch` holds the ids of those to give up first.
+    `drop_batch` holds the ids of those to give up first. `index_lock`, the
+    caller's `guard.Lock` on the index, is free while the batches are on the
+    way, which can take a day.
 
     `confirm(stills)` is called once, before the first request, with the number
     of stills of each caption to be bought, and raises to buy nothing.
@@ -495,7 +499,7 @@ def caption_indexed(
     # are done: made, or without a frame to show.
     ids = {r["id"] for r in to_buy} | (set(sent) if batch else set())
     due = {r["id"]: cache.get(r) is not None for r in wanted if r["id"] in ids}
-    done = set()
+    done, outdated = set(), set()
     refused = None
     if to_buy or (batch and sent):
         caption_backend.preflight()
@@ -504,14 +508,38 @@ def caption_indexed(
             confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
     for b in drop_batch:
         batches.forget(b)
+    feeds_search = caption_set == DEFAULT_SET
     if batch and (to_buy or sent):
+        if index_lock:
+            index_lock.release()
         try:
             batches.buy(caption_backend, to_buy, stills_per_second, replaced=replaced,
                         log=log, answered=answered)
         except RuntimeError as e:
             # Raised at the end: what has been fetched goes into the index first.
             refused = e
-        done |= batches.bought | batches.no_frames
+        # On a full disk the index cannot be written either, and its error would
+        # hide the one that says what to do about the captions.
+        unwritable = refused is not None and isinstance(refused.__cause__, sqlite3.Error)
+        feeds_search = feeds_search and not unwritable
+        if index_lock:
+            if feeds_search and not index_lock.take():
+                # Without a new caption there is nothing to wait for.
+                feeds_search = bool(batches.bought)
+                if feeds_search:
+                    if refused:
+                        log(f"ERROR: {refused}")
+                    log("the captions are stored; they go into search once the other mm command "
+                        "that works on this data folder has ended")
+                    while not index_lock.take():
+                        time.sleep(INDEX_POLL_S)
+            # Another command may have changed the index in the meantime.
+            by_path = _indexed_videos(manifest, store, folder, log, may_be_empty=True)
+        # A segment that `mm index --window` gave another end meanwhile has no caption.
+        if not unwritable:
+            outdated = {r["id"] for rows in by_path.values() for r in rows
+                        if r["id"] in batches.bought and cache.get(r) is None}
+        done |= (batches.bought | batches.no_frames) - outdated
         here = {r["id"] for rows in by_path.values() for r in rows}
         if elsewhere := len(batches.bought - here):
             log(f"{elsewhere} of the captions belong to videos outside {on_host(folder)}: "
@@ -520,10 +548,6 @@ def caption_indexed(
             log(f"{elsewhere} of the failed captions belong to videos outside {on_host(folder)}: "
                 "`mm caption` over their folder buys those that have none")
         force = False
-    # On a full disk the index cannot be written either, and its error would
-    # hide the one that says what to do about the captions.
-    feeds_search = caption_set == DEFAULT_SET and not isinstance(
-        getattr(refused, "__cause__", None), sqlite3.Error)
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": len(batches.failed)}
     failed_requests = 0  # In a row, over all videos.
     if only_marked:
@@ -545,7 +569,7 @@ def caption_indexed(
                 if r["id"] in skip:
                     continue
                 t0, t1 = r["t0"], r["t1"]
-                if r["id"] in batches.bought:
+                if r["id"] in batches.bought and r["id"] not in outdated:
                     counts["captioned"] += 1
                     continue
                 if cached.get(r["id"]) is not None:
@@ -608,12 +632,13 @@ def caption_indexed(
                 store.set_texts(_fill_captions(manifest, cache, rows))
     # Asked of the cache, because another run can have bought one meanwhile.
     try:
-        not_made = [due[r["id"]] for r in wanted if r["id"] in due and r["id"] not in done
+        not_made = [due[r["id"]] for r in wanted if r["id"] in due and r["id"] not in done | outdated
                     and (due[r["id"]] or cache.get(r) is None)]
     except sqlite3.Error as e:
         # What ended the run can keep the cache from being read as well.
         raise refused or RuntimeError(f"cannot read {cache.path}: {e}") from e
-    counts.update(unfilled=caption_backend.unfilled, without_caption=not_made.count(False),
+    counts.update(unfilled=caption_backend.unfilled,
+                  without_caption=not_made.count(False) + len(outdated),
                   older_kept=not_made.count(True))
     if feeds_search and (counts["captioned"] or counts["reused"]):
         store.rebuild_fts()
