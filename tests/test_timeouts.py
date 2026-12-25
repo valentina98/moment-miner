@@ -148,6 +148,17 @@ def test_a_clip_that_runs_out_of_memory_says_so_and_leaves_nothing(
     assert not list(clips.iterdir())
 
 
+def test_a_killed_look_for_a_picture_does_not_say_that_there_is_none(tmp_path, monkeypatch):
+    from moment_miner import probe
+
+    fake = tmp_path / "ffprobe"
+    fake.write_text("#!/bin/sh\nkill -9 $$\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(probe, "ffprobe_exe", lambda: str(fake))
+    with pytest.raises(ffbin.FFmpegKilled, match="ffprobe was killed"):
+        probe.has_picture("clip.mp4")
+
+
 @requires_ffmpeg
 def test_a_killed_stream_copy_leaves_no_partial_clip(tmp_path, synthetic_video, monkeypatch):
     from moment_miner import export

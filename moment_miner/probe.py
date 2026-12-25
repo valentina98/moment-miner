@@ -95,11 +95,13 @@ def _duration_tag(stream: dict) -> float | None:
 def has_picture(path: str) -> bool:
     """Whether a file just written holds a video packet. ffmpeg calls one of
     sound alone, or of nothing, a success."""
-    return bool(ffbin.run(
+    done = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=size",
          "-of", "csv=p=0", "-read_intervals", "%+#1", path],
         capture_output=True, text=True,
-    ).stdout.strip())
+    )
+    ffbin.check_not_killed(done.args[0], done.returncode)
+    return bool(done.stdout.strip())
 
 
 def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> float | None:
