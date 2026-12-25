@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .batches import Batches
-from .captions import (MAX_STILL_SIDE, STOP_AFTER, CaptionBackend, CaptionCache,
+from .captions import (MAX_STILL_SIDE, STOP_AFTER, CaptionBackend, CaptionCache, MayBePaidTwice,
                        MissingCaptionCredentials, ModelRefused, still_times)
 from .frames import extract_windows, windows_and_stills
 from .indexer import segment_id
@@ -42,7 +42,8 @@ class CaptionsAlongside:
         self.unsure = False
         # The seconds that the video being read has waited for its captions.
         self.waited = 0.0
-        self._asked: set[str] | None = None
+        self.started = False
+        self._asked: set[str] = set()
         self._failed_in_a_row = 0
         self._request = None
         self._asker = ThreadPoolExecutor(1)
@@ -52,6 +53,7 @@ class CaptionsAlongside:
         if self.batches:
             self.batches.open(self.backend, self.log, self.answered)
         self._asked = set(on_the_way)
+        self.started = True
 
     def __enter__(self):
         return self
@@ -94,16 +96,15 @@ class CaptionsAlongside:
         """Do `work`, whose errors end the captions here and not the indexing."""
         try:
             return work(*args)
-        except MissingCaptionCredentials as e:
-            self.stop(e)
         except Exception as e:
-            self.stop(e, unsure=True)
+            # Of an error that nobody foresaw, nobody knows what it left behind.
+            self.stop(e, unsure=isinstance(e, MayBePaidTwice) or not isinstance(e, RuntimeError))
             # Ctrl-C while a batch was sent, which needs its error shown.
             if isinstance(e.__cause__, KeyboardInterrupt):
                 raise KeyboardInterrupt from e
 
     def _lacking(self, path: str, spans) -> dict[float, dict]:
-        if self._asked is None or self.stopped:
+        if not self.started or self.stopped:
             return {}
         video = self.manifest.video(path)["id"]
         segments = [{"id": segment_id(video, t0), "video_id": video, "path": path,

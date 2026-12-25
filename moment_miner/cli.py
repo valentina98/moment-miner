@@ -925,7 +925,7 @@ def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_
             question = "Go on?"
         if question and not yes and not _confirm(question, "--yes goes on without asking"):
             raise click.Abort
-        if not alongside.stopped:
+        if not alongside.stopped and (to_buy or batch and sent):
             alongside.start(sent)
 
     def lacking():
@@ -944,6 +944,9 @@ def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_
                        + (f", {unfilled} of them with a part missing" if unfilled else ""))
         if alongside.unsure:
             left_out.append(f"no more captions were bought: {alongside.stopped}")
+        elif not alongside.started:  # Nobody has said yes to buying any.
+            if alongside.stopped:
+                left_out.append(f"no captions were bought: {alongside.stopped}")
         elif lacking() or (batch and alongside.batches.rows()):
             if paid:
                 paid.started = time.time()  # the indexing is no part of what captions take
@@ -958,8 +961,12 @@ def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_
                 missing = result["without_caption"]
             except RuntimeError as e:
                 left_out.append(str(e))
+        coming = lacking() & set(Batches(cache).on_the_way())
+        if coming:
+            left_out.append(f"{len(coming)} caption(s) are on the way: the same command with "
+                            "--batch fetches them")
         if missing is None:
-            missing = len(lacking() - set(Batches(cache).on_the_way()))
+            missing = len(lacking() - coming)
         if missing:
             left_out.append(f"{missing} segment(s) have no caption: the same command, or "
                             "`mm caption`, buys them")

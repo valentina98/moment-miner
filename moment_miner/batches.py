@@ -12,8 +12,9 @@ from collections import Counter
 from itertools import groupby
 
 from .captions import (CANCELED, CAPTIONS_DB, CONSOLE_BATCHES, GIVE_UP_AFTER, MAX_STILL_SIDE,
-                       BatchNotFound, CaptionCache, ClaudeCaptionBackend, MissingCaptionCredentials,
-                       caption_values, fills_axes, refuses, reply_text, still_times)
+                       BatchNotFound, CaptionCache, ClaudeCaptionBackend, MayBePaidTwice,
+                       MissingCaptionCredentials, caption_values, fills_axes, refuses, reply_text,
+                       still_times)
 from .frames import extract_stills
 from .hostpaths import on_host
 from .timefmt import fmt_ts
@@ -224,7 +225,7 @@ class Batches:
                 self.cache.forget(self.replaced)
                 self.replaced = []
         except sqlite3.Error as e:
-            raise RuntimeError(
+            raise MayBePaidTwice(
                 f"{batch} is sent, but {CAPTIONS_DB} cannot take it in ({e}): cancel it at "
                 f"{CONSOLE_BATCHES}, or its captions are paid for twice.") from e
 
