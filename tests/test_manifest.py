@@ -464,7 +464,26 @@ def test_a_project_mm_wrote_stays_about_its_video(tmp_path):
     assert _found(m, project, video) == _found(m, project, exported) == str(moved)
     (tmp_path / "trip2").rename(tmp_path / "trip4")
     (tmp_path / "trip3").rename(tmp_path / "unplugged")
-    assert f"its video {video} is not there; plug in its drive" in _found(m, project, exported)
+    assert f"its video {moved} is not there; plug in its drive" in _found(m, project, exported)
+
+
+def test_a_project_mm_wrote_finds_its_video_where_it_was_without_the_index(tmp_path):
+    """One left out with --skip, or that another mount of the folder names otherwise."""
+    m, video, _ = _two_trips(tmp_path)
+    project, exported = tmp_path / "p.llc", tmp_path / "C0001.MP4"
+    m.add_project(project, m.video(str(video))["id"], video)
+    m.forget(str(video))
+    assert _found(m, project, exported) == str(video)
+
+
+def test_a_project_of_a_linked_video_goes_by_the_name_of_the_link(tmp_path):
+    m, first, second = _two_trips(tmp_path)
+    links = [video.with_name("best.mp4") for video in (first, second)]
+    for link in links:
+        link.symlink_to(link.with_name("C0001.MP4"))
+    project = tmp_path / "trip2" / "p.llc"
+    m.add_project(project, m.video(str(first))["id"], links[0])
+    assert _found(m, project, links[0]) == _found(m, project, links[1]) == str(links[0])
 
 
 def test_a_project_that_took_the_place_of_another_is_about_the_video_it_names(tmp_path):

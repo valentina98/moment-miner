@@ -697,7 +697,7 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path, query: str,
     for path, video_hits in by_video.items():
         video_id = video_hits[0][1].get("video_id")
         out = project_file(out_dir, f"{Path(path).stem}-{slug(query)}",
-                           lambda p: str(p) in written or manifest is not None
+                           lambda p: str(p) in written or manifest is not None and p.exists()
                            and manifest.written_for(p) not in (None, video_id))
         if out.exists():
             taken.append(str(out))
