@@ -150,7 +150,7 @@ def test_backend_selection():
 
 def test_cache_is_one_db_in_the_data_folder(tmp_path):
     sc = CaptionCache(tmp_path / "data")
-    sc.put("a:0.0", 0.0, 8.0, parse_axes("a caption", GENERAL), "claude-haiku-4-5")
+    sc.put("a:0.0", 0.0, 8.0, parse_axes("a caption", GENERAL, SHIPPED), "claude-haiku-4-5")
     assert (tmp_path / "data" / "captions.db").is_file()
     [row] = sc.rows()
     assert row["id"] == "a:0.0" and row["video_id"] == "a"
@@ -161,7 +161,7 @@ def test_cache_is_one_db_in_the_data_folder(tmp_path):
 
 def test_a_caption_is_kept_the_moment_it_is_bought(tmp_path):
     """No flush, no close: a pass killed right after `put` still has it."""
-    CaptionCache(tmp_path / "data").put("a:0.0", 0.0, 8.0, parse_axes("cached", GENERAL), "m")
+    CaptionCache(tmp_path / "data").put("a:0.0", 0.0, 8.0, parse_axes("cached", GENERAL, SHIPPED), "m")
     import sqlite3
     other = sqlite3.connect(str(tmp_path / "data" / "captions.db"))
     assert ("action", "cached") in other.execute("SELECT axis, value FROM captions").fetchall()
@@ -171,7 +171,7 @@ def test_a_caption_is_kept_the_moment_it_is_bought(tmp_path):
 
 def test_a_caption_belongs_to_its_time_span(tmp_path):
     cache = CaptionCache(tmp_path)
-    cache.put("a:0.0", 0.0, 8.0, parse_axes("long", GENERAL), "m")
+    cache.put("a:0.0", 0.0, 8.0, parse_axes("long", GENERAL, SHIPPED), "m")
     short = {"id": "a:0.0", "t0": 0.0, "t1": 4.0}
     assert cache.get(short) is None and cache.holds_other_window(short, 60.0)
     # The same window, on a video whose length is read a little differently.
@@ -186,7 +186,7 @@ def test_another_stride_is_not_another_window(tmp_path):
     def conflicts(duration, before, after):
         cache = CaptionCache(tmp_path, f"{duration} {before}")
         for t0, t1 in windows(duration, *before):
-            cache.put(f"a:{t0}", t0, t1, parse_axes("x", GENERAL), "m")
+            cache.put(f"a:{t0}", t0, t1, parse_axes("x", GENERAL, SHIPPED), "m")
         return any(cache.holds_other_window({"id": f"a:{t0}", "t0": t0, "t1": t1}, duration)
                    for t0, t1 in windows(duration, *after))
 
@@ -196,10 +196,10 @@ def test_another_stride_is_not_another_window(tmp_path):
 
 
 def test_caption_sets_are_kept_apart(tmp_path):
-    CaptionCache(tmp_path / "data").put("a:0.0", 0.0, 8.0, parse_axes("one", GENERAL), "m")
+    CaptionCache(tmp_path / "data").put("a:0.0", 0.0, 8.0, parse_axes("one", GENERAL, SHIPPED), "m")
     trial = CaptionCache(tmp_path / "data", "trial")
     assert trial.get({"id": "a:0.0", "t1": 8.0}) is None
-    trial.put("a:0.0", 0.0, 8.0, parse_axes("two", GENERAL), "m")
+    trial.put("a:0.0", 0.0, 8.0, parse_axes("two", GENERAL, SHIPPED), "m")
     assert CaptionCache(tmp_path / "data").get({"id": "a:0.0", "t1": 8.0})["action"] == "one"
     assert trial.sets() == [("default", 1), ("trial", 1)]
 
@@ -211,13 +211,13 @@ def test_a_caption_is_a_row_per_axis_and_per_thing_and_a_new_one_replaces_them_a
         return cache.conn.execute("SELECT axis, item, value FROM captions ORDER BY rowid").fetchall()
 
     cache.put("a:0.0", 0.0, 8.0, parse_axes("climbing, a man, old fort, sunny, tower,rope, tower",
-                                            GENERAL), "m")
+                                            GENERAL, SHIPPED), "m")
     assert [tuple(r) for r in rows()] == [
         ("action", 0, "climbing"), ("who", 0, "a man"), ("scene", 0, "old fort"),
         ("light", 0, "sunny"), ("things", 0, "tower"), ("things", 1, "rope"), ("things", 2, "tower")]
     assert cache.get({"id": "a:0.0", "t1": 8.0})["things"] == "tower, rope, tower"
     cache.put("a:0.0", 0.0, 8.0, parse_axes("vault, a man, park, night, a kong, clean",
-                                            SHIPPED.asked(SHIPPED.prompt("parkour"))), "m")
+                                            SHIPPED.asked(SHIPPED.prompt("parkour")), SHIPPED), "m")
     assert [tuple(r) for r in rows()] == [
         ("action", 0, "vault"), ("who", 0, "a man"), ("scene", 0, "park"),
         ("light", 0, "night"), ("move", 0, "a kong, clean")]
@@ -242,7 +242,7 @@ def test_an_axis_no_longer_in_use_stays_out_of_search_until_it_is_deleted(tmp_pa
     from moment_miner.cli import main
 
     cache, segment = CaptionCache(tmp_path), {"id": "a:0.0", "t1": 8.0}
-    axes = {**parse_axes("toast, a man, hall, indoors, table", GENERAL), "mood": "cheerful"}
+    axes = {**parse_axes("toast, a man, hall, indoors, table", GENERAL, SHIPPED), "mood": "cheerful"}
     for name in ("default", "trial"):
         CaptionCache(tmp_path, name).put("a:0.0", 0.0, 8.0, axes, "m")
     assert cache.get(segment) == axes
@@ -267,7 +267,7 @@ def test_an_axis_no_longer_in_use_stays_out_of_search_until_it_is_deleted(tmp_pa
 def test_an_exported_set_has_every_column_but_the_set(tmp_path):
     sc = CaptionCache(tmp_path / "data", "trial")
     for t0 in (4.0, 0.0):
-        sc.put(f"a:{t0}", t0, t0 + 8, parse_axes(f"at {t0}", GENERAL), "m")
+        sc.put(f"a:{t0}", t0, t0 + 8, parse_axes(f"at {t0}", GENERAL, SHIPPED), "m")
     assert sc.export(tmp_path / "trial.csv") == 2
     rows = list(csv.DictReader((tmp_path / "trial.csv").open()))
     assert [r["id"] for r in rows] == ["a:0.0", "a:4.0"]
@@ -336,7 +336,7 @@ class Recording(MockCaptionBackend):
 
     def caption(self, frames, span):
         self.shapes.append(frames.shape)
-        return parse_axes(self.text, GENERAL)
+        return parse_axes(self.text, GENERAL, SHIPPED)
 
 
 class Refuses(MockCaptionBackend):
@@ -1145,18 +1145,94 @@ def test_light_is_held_to_its_enum():
 
 
 def test_things_takes_the_rest_of_the_line_and_a_short_reply_leaves_it_unclear():
-    full = parse_axes("swimming, a woman, pink salt lake, sunny, pink water; pier, boat", GENERAL)
+    full = parse_axes("swimming, a woman, pink salt lake, sunny, pink water; pier, boat", GENERAL, SHIPPED)
     assert full["light"] == "sunny"
     assert full["things"] == "pink water; pier, boat"
-    assert parse_axes("vault over a rail, one person, park, sunny", GENERAL)["things"] == "unclear"
-    assert parse_axes('{"action": "climbing", "things": "stone tower"}', GENERAL)["things"] == "stone tower"
+    assert parse_axes("vault over a rail, one person, park, sunny", GENERAL, SHIPPED)["things"] == "unclear"
+    assert parse_axes('{"action": "climbing", "things": "stone tower"}', GENERAL, SHIPPED)["things"] == "stone tower"
     listed = '{"action": "climbing", "things": ["stone tower", "ladder"]}'
-    assert parse_axes(listed, GENERAL)["things"] == "stone tower, ladder"
+    assert parse_axes(listed, GENERAL, SHIPPED)["things"] == "stone tower, ladder"
+
+
+def _read(reply, asked=GENERAL, axes=SHIPPED):
+    return list(parse_axes(reply, asked, axes).values())
+
+
+def test_an_answer_the_model_corrects_is_its_first_complete_caption():
+    """Two answers of Claude Haiku 5.5, shortened."""
+    assert _read("""action: cycling on rural road, who: a group, rural road with bare hills, sunny, \
+things: road bike, yellow bike
+
+Wait, I must follow the format: one line, five parts comma-separated. Let me rewrite.
+
+cycling on country road, two people, paved road past bare hills, sunny, road bike, yellow bike""") == [
+        "cycling on rural road", "a group", "rural road with bare hills", "sunny", "road bike, yellow bike"]
+    assert _read("""cycle race on a park road, group of cyclists, park road, overcast, wooden bench
+
+Wait, that breaks the format. Correct line:
+
+racing cyclists riding a park road, group of cyclists, overcast, green jersey, wooden bench, trees""") == [
+        "cycle race on a park road", "group of cyclists", "park road", "overcast", "wooden bench"]
+
+
+LINE = "climbing, a man, park, sunny, stone tower"
+
+
+@pytest.mark.parametrize("reply", [
+    f"{LINE}\n\nNote: the light is one of: sunny, overcast, golden hour, dusk/dawn, night, indoors.",
+    f"```\n{LINE}\n```", f"\r\n {LINE} \r\n\r\nWait, that is wrong, sorry, it is, sunny, there.",
+    f"Here is the caption, as asked:\n{LINE}", f"Here is the caption, as asked:\n\n{LINE}",
+    f"climbing, a man, two friends, park, sunny, rope\n\nCorrected:\n\n{LINE}",
+    f"climbing, , park, sunny, rope\n\n{LINE}"])
+def test_what_stands_around_a_caption_is_left_out(reply):
+    assert _read(reply) == LINE.split(", ")
+
+
+@pytest.mark.parametrize("light", ["unclear", "Unclear.", "shade of a tree"])
+def test_a_note_below_a_light_that_is_not_listed_is_not_the_answer(light):
+    got = parse_axes(f"climbing, a man, park, {light}, tower\n\nThe stills are dark, blurry, grainy, "
+                     "tilted, and cropped.", GENERAL, SHIPPED)
+    assert [got[a] for a in ("action", "who", "scene", "things")] == ["climbing", "a man", "park", "tower"]
+
+
+def test_a_light_that_is_unclear_makes_no_caption_incomplete():
+    assert _read(f"running, a man, park, unclear, tower\n\n{LINE}")[0] == "running"
+
+
+def test_a_note_does_not_replace_parts_without_a_list():
+    assert _read("climbing, a man\n\nNote: the face is not visible, so I guessed.", ("action", "who")) == [
+        "climbing", "a man"]
+    assert _read("chair, table\n\nWait, one more.", ("things",)) == ["chair, table"]
+
+
+@pytest.mark.parametrize("reply, parts", [
+    ("climbing a wall, a man in red, stone fort,\nsunny, stone tower, rope",
+     ["climbing a wall", "a man in red", "stone fort", "sunny", "stone tower, rope"]),
+    ("climbing, a man, park, sunny, stone tower,\nrope, bench",
+     ["climbing", "a man", "park", "sunny", "stone tower, rope, bench"]),
+    ("climbing, a man, park,\ncloudy, rope", ["climbing", "a man", "park", "cloudy", "rope"])])
+def test_a_caption_that_runs_over_lines_is_read_whole(reply, parts):
+    assert fills_axes(reply, GENERAL, SHIPPED)
+    assert _read(reply) == parts
+
+
+def test_a_part_loses_its_label_but_no_other_colon():
+    got = parse_axes("Action: score 2:1, who: a man, scene: park, light: sunny, things: sign: exit",
+                     GENERAL, SHIPPED)
+    assert list(got.values()) == ["score 2:1", "a man", "park", "sunny", "sign: exit"]
+
+
+def test_an_answer_without_a_complete_line_is_asked_again():
+    slip = "climbing, a man, park\n\nWait, that breaks the format:\n\nclimbing, a man, park, sunny"
+    client = replies(slip, "climbing, a man, park, sunny, stone tower")
+    be = ClaudeCaptionBackend("claude-haiku-4-5", client=client)
+    assert be.caption(frames(8), span=8.0)["things"] == "stone tower"
+    assert len(client.messages.calls) == 2 and be.unfilled == 0
 
 
 def test_a_clip_axis_the_prompt_never_asked_is_not_settled():
     asked = ("action", "things")
-    rows = [parse_axes("climbing, stone tower", asked), parse_axes("climbing, ladder", asked)]
+    rows = [parse_axes("climbing, stone tower", asked, SHIPPED), parse_axes("climbing, ladder", asked, SHIPPED)]
     assert SHIPPED.settled(rows) == {}
 
 
@@ -1269,14 +1345,14 @@ def test_a_second_miss_is_stored_and_counted():
 
 
 def test_an_unclear_the_model_wrote_fills_its_axis():
-    assert fills_axes("unclear, nobody, unclear, unclear, unclear", GENERAL)
-    assert fills_axes('{"action": "a", "who": "b", "scene": "c", "light": "d", "things": "e"}', GENERAL)
-    assert not fills_axes(SEMICOLONS, GENERAL)
-    assert not fills_axes('{"action": "climbing"}', GENERAL)
+    assert fills_axes("unclear, nobody, unclear, unclear, unclear", GENERAL, SHIPPED)
+    assert fills_axes('{"action": "a", "who": "b", "scene": "c", "light": "d", "things": "e"}', GENERAL, SHIPPED)
+    assert not fills_axes(SEMICOLONS, GENERAL, SHIPPED)
+    assert not fills_axes('{"action": "climbing"}', GENERAL, SHIPPED)
 
 
 def test_things_is_searchable_and_kept_in_the_cache(tmp_path):
-    axes = parse_axes("climbing, a man, old fort, overcast, stone tower, ladder", GENERAL)
+    axes = parse_axes("climbing, a man, old fort, overcast, stone tower, ladder", GENERAL, SHIPPED)
     assert SHIPPED.joined(axes).endswith("overcast, stone tower, ladder")
     sc = CaptionCache(tmp_path)
     sc.put("v:0.0", 0.0, 8.0, axes, "m")
@@ -1302,11 +1378,11 @@ def test_every_shipped_prompt_asks_the_same_four_axes_first():
 
 def test_an_axis_the_prompt_does_not_ask_has_no_value():
     parkour = SHIPPED.asked(SHIPPED.prompt("parkour"))
-    axes = parse_axes("jump over a wall, a man, skate park, sunny, kong vault", parkour)
+    axes = parse_axes("jump over a wall, a man, skate park, sunny, kong vault", parkour, SHIPPED)
     assert axes["move"] == "kong vault" and "things" not in axes
     assert SHIPPED.joined(axes) == "jump over a wall, a man, skate park, sunny, kong vault"
-    assert fills_axes("jump over a wall, a man, skate park, sunny, none", parkour)
-    assert not fills_axes("jump over a wall, a man, skate park, sunny", parkour)
+    assert fills_axes("jump over a wall, a man, skate park, sunny, none", parkour, SHIPPED)
+    assert not fills_axes("jump over a wall, a man, skate park, sunny", parkour, SHIPPED)
 
 
 @pytest.mark.parametrize("line, named", [

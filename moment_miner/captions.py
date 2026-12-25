@@ -121,7 +121,7 @@ def model_price(model: str, input_tokens: int = 0) -> tuple[float, float] | None
     return PRICES.get(name)
 
 
-def _fields(reply: str, asked: tuple[str, ...]) -> dict:
+def _fields(reply: str, asked: tuple[str, ...], axes: Axes) -> dict:
     """A model's reply -> the values it holds, by axis; a short reply holds fewer."""
     text = reply.strip()
     # The shipped prompts ask for the comma form, not JSON, because the format
@@ -138,28 +138,47 @@ def _fields(reply: str, asked: tuple[str, ...]) -> dict:
         except json.JSONDecodeError:
             got = {}
     else:
-        parts = [p.strip() for p in text.split(",")]
-        if len(parts) > len(asked):
-            parts = parts[:len(asked) - 1] + [", ".join(parts[len(asked) - 1:])]
-        got = dict(zip(asked, parts))
+        def complete(got):
+            return len(got) == len(asked) and all(got.values()) and all(
+                v.strip(" .").lower() == UNKNOWN or axes.held(a, v) != UNKNOWN
+                for a, v in got.items() if axes.defined.get(a, {}).get("values"))
+
+        # Claude Haiku 5.5 sometimes adds a remark below its line, that it breaks
+        # the format, and a second line. The remark can have as many commas as a
+        # caption, so what stands first counts. A line that ends in a colon
+        # announces the next one.
+        text = re.sub(r"(?m)^[ \t]*```.*$", "", text)
+        paragraphs = [_line_fields(" ".join(p.split()), asked)
+                      for p in re.split(r"\n\s*\n|(?<=:)\s*\n", text)
+                      if p.strip() and not p.rstrip().endswith(":")]
+        got = (next(filter(complete, paragraphs), None)
+               or max(paragraphs, key=lambda p: sum(map(bool, p.values())), default={}))
     return got
 
 
-def fills_axes(reply: str, asked: tuple[str, ...]) -> bool:
+def _line_fields(line: str, asked: tuple[str, ...]) -> dict[str, str]:
+    parts = [p.strip() for p in line.split(",")]
+    if len(parts) > len(asked):
+        parts = parts[:len(asked) - 1] + [", ".join(parts[len(asked) - 1:])]
+    # The prompt names each part, "who: ...", and some answers repeat the name.
+    return {a: re.sub(rf"^{re.escape(a)}\s*:\s*", "", p, flags=re.I) for a, p in zip(asked, parts)}
+
+
+def fills_axes(reply: str, asked: tuple[str, ...], axes: Axes) -> bool:
     """Whether a reply holds a value for every asked axis -- its format, not its
     content: an "unclear" the model wrote counts as filled."""
-    got = _fields(reply, asked)
+    got = _fields(reply, asked, axes)
     return all(str(got.get(a) or "").strip() for a in asked)
 
 
-def parse_axes(reply: str, asked: tuple[str, ...]) -> dict[str, str]:
+def parse_axes(reply: str, asked: tuple[str, ...], axes: Axes) -> dict[str, str]:
     """A model's reply -> a value for every asked axis, never empty.
 
     The shipped prompts ask for one comma-separated line, read positionally:
     a comma inside a value shifts everything after it, except in the last
     asked axis, which takes the rest of the line. JSON is read by key.
     """
-    got = _fields(reply, asked)
+    got = _fields(reply, asked, axes)
     # A volunteered JSON reply gives a list axis as an array.
     got = {a: ", ".join(map(str, v)) if isinstance(v, list) else v for a, v in got.items()}
     return {a: str(got.get(a) or UNKNOWN).strip() or UNKNOWN for a in asked}
@@ -250,7 +269,7 @@ def caption_values(text: str, asked: tuple[str, ...], axes: Axes) -> dict[str, s
     # A label is not a sentence, so each value's first character is
     # lowercased here rather than asked for in the prompt: normalising in
     # code is the same for every backend and cannot drift between runs.
-    return {a: axes.held(a, v[:1].lower() + v[1:]) for a, v in parse_axes(text, asked).items()}
+    return {a: axes.held(a, v[:1].lower() + v[1:]) for a, v in parse_axes(text, asked, axes).items()}
 
 
 def spending_allowed(allow_paid: bool, paid_budget_usd: float | None) -> bool:
@@ -387,10 +406,10 @@ class ClaudeCaptionBackend(CaptionBackend):
         # every later axis "unclear". Replies vary between identical requests,
         # so one more ask is worth its call; a second miss is counted, so a
         # model or prompt that changes the format shows in the run's totals.
-        if not fills_axes(text, self.axes):
+        if not fills_axes(text, self.axes, self._defined):
             self.preflight()
             text = self._ask(content)
-            if not fills_axes(text, self.axes):
+            if not fills_axes(text, self.axes, self._defined):
                 self.unfilled += 1
         return caption_values(text, self.axes, self._defined)
 

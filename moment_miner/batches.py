@@ -236,7 +236,7 @@ class Batches:
             if message and self.answered:
                 self.answered(r["stills"])
             text = None if why else reply_text(message)
-            filled = text is not None and fills_axes(text, axes)
+            filled = text is not None and fills_axes(text, axes, self.cache.axes)
             if not filled and why != CANCELED and r["id"] in self.once_more:
                 self.again.append(self.once_more[r["id"]])
             elif text is not None and (filled or self.last_round):
