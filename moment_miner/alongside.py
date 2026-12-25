@@ -76,8 +76,8 @@ class CaptionsAlongside:
                 path, spans, self.times, MAX_STILL_SIDE, n=n, win=win, rotation=rotation):
             # One that gave fewer frames is left for later: the file may break
             # off there, or the drive may be about to go.
-            if (t0 in lacking and frames is not None and len(frames) == n and stills is not None
-                    and not self.stopped):
+            if (t0 in lacking and frames is not None and len(frames) == n
+                    and stills is not None and len(stills) and not self.stopped):
                 started = time.monotonic()
                 self._on_its_own(self._buy, lacking[t0], stills)
                 self.waited += time.monotonic() - started

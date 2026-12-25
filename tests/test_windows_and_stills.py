@@ -59,6 +59,23 @@ def test_a_video_that_stands_still_is_read_like_any_other(tmp_path, monkeypatch,
     assert not alone and seen == len(spans) - 1
 
 
+@pytest.mark.parametrize("second", [["-s", "854x480"], ["-pix_fmt", "yuv444p"]])
+def test_the_pictures_after_a_change_of_size_or_colors_are_of_their_time(tmp_path, second):
+    """As in a screen recording, or in files joined without encoding them again."""
+    for name, options in (("a.ts", ["-pix_fmt", "yuv420p"]), ("b.ts", second)):
+        _made(tmp_path / name, 14, 25, "640x360", *options)
+    path = str(tmp_path / "both.mkv")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i",
+                    f"concat:{tmp_path / 'a.ts'}|{tmp_path / 'b.ts'}", "-c", "copy", path],
+                   check=True, capture_output=True)
+    spans = list(indexer.windows(probe(path)["duration"]))
+    for t0, t1, _, stills in frames.windows_and_stills(path, spans, still_times, 640):
+        want = frames.extract_stills(path, still_times(t0, t1), 640).astype(int)
+        # Not to the byte: ffmpeg gets to RGB in two steps after such a change.
+        assert [int(np.abs(want - still).mean((1, 2, 3)).argmin()) for still in stills] == list(
+            range(len(want))), t0
+
+
 def test_the_last_segment_may_show_a_neighbouring_frame(tmp_path):
     """It starts between two frames, and a seek rounds that start its own way."""
     path = _made(tmp_path / "a.mp4", 23.5, "30000/1001")
@@ -110,7 +127,7 @@ def test_a_slow_model_lets_few_pictures_wait(tmp_path, monkeypatch):
     for _ in range(3):
         next(reading)
         time.sleep(2)
-        assert made[0]._arrived.qsize() + len(made[0]._held) < 60, "of 300 in all"
+        assert made[0]._arrived[1].qsize() + len(made[0]._held) < 60, "of 300 in all"
     reading.close()
 
 

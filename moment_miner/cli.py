@@ -221,8 +221,6 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
             f"no videos found under {on_host(folder)} -- is the drive mounted?")
     _follow_moved(manifest, counts, data_dir, folder)
     be = get_backend(backend)
-    if reindex:
-        manifest.reset(folder, be.name)
     excluded, hidden = counts.pop("excluded"), counts.pop("hidden")
     _forget(manifest, excluded, data_dir, "matches --skip")
     _forget(manifest, hidden, data_dir, "hidden, or deleted on its drive")
@@ -237,7 +235,8 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
     for parent, n in sorted(Counter(str(Path(p).parent) for p in skipped).items()):
         click.echo(f"skipped: {n} video(s) matching --skip in {on_host(parent)}")
     settings = index_settings(be.name, window, stride)
-    pending = [r for r in manifest.pending(settings, folder) if r["path"] not in gone]
+    pending = [r for r in (map(manifest.video, manifest.paths(folder)) if reindex
+                           else manifest.pending(settings, folder)) if r["path"] not in gone]
     store = SegmentStore(data_dir, be.name)
     # The status is one for all models: a video that failed with another one
     # can still hold segments of this one, and so can a new copy of a video.
@@ -277,6 +276,8 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
     if confirm:
         confirm(manifest, store, _lengths(manifest, pending, failed, max_duration),
                 bool(again or optional) and not yes)
+    if reindex:  # After the question, so that a no leaves the index as it is.
+        manifest.reset(folder, be.name)
     started = time.time()
     with tqdm(total=segments, unit="segment", disable=not pending, mininterval=1.0,
               dynamic_ncols=True) as bar:
@@ -871,7 +872,8 @@ def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_
     """
     from .alongside import CaptionsAlongside
     from .captions import CaptionCache, still_times
-    from .indexer import caption_indexed, captions_to_buy, segments_to_come
+    from .indexer import (CaptionsOnTheWay, caption_indexed, captions_to_buy,
+                          segments_to_come)
     from .batches import Batches
 
     caption_backend, paid = _caption_model(data_dir, model, allow_paid, paid_budget_usd,
@@ -894,6 +896,9 @@ def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_
             ends[s["path"]] = max(ends.get(s["path"], 0), s["t1"])
         try:
             to_buy, sent, _ = captions_to_buy(cache, Batches(cache), wanted, ends, batch)
+        except CaptionsOnTheWay as e:
+            to_buy = []
+            alongside.stop(e)
         except RuntimeError as e:
             raise click.ClickException(str(e)) from e
         if to_buy:
@@ -904,7 +909,8 @@ def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_
                 alongside.stop(e)
         question = None
         if alongside.stopped:
-            question = "Index the videos without captions?"
+            if pending or other:
+                question = "Index the videos without captions?"
         elif to_buy and paid:
             videos = {vid for vid, *_ in pending}
             later = sum(s["video_id"] not in videos for s in to_buy)
@@ -923,9 +929,11 @@ def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_
             alongside.start(sent)
 
     def lacking():
-        return sum(cache.get(s) is None for s in segments_to_come(
-            Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend), folder))
+        return {s["id"] for s in segments_to_come(
+            Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend), folder)
+            if cache.get(s) is None}
 
+    missing = None
     try:
         with alongside:
             left_out = _index(data_dir, folder, backend, estimate=True, yes=yes,
@@ -946,9 +954,13 @@ def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_
                     stills_per_second=stills_per_second, batch=batch, batches=alongside.batches,
                     index_lock=index_lock, log=click.echo, answered=paid and paid.answered)
                 click.echo(f"captions: {result}")
+                # Without those that have no picture, which nobody can buy.
+                missing = result["without_caption"]
             except RuntimeError as e:
                 left_out.append(str(e))
-        if missing := lacking():
+        if missing is None:
+            missing = len(lacking() - set(Batches(cache).on_the_way()))
+        if missing:
             left_out.append(f"{missing} segment(s) have no caption: the same command, or "
                             "`mm caption`, buys them")
     finally:

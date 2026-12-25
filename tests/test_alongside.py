@@ -148,6 +148,38 @@ def test_captions_of_another_window_are_not_replaced(archive, tmp_path, monkeypa
     assert _rows(tmp_path / "data") == before
 
 
+def test_a_no_leaves_the_index_as_it_is_also_with_reindex(archive, tmp_path):
+    calibrate._store(tmp_path / "data", "mock", calibrate._speed(100, 100.0))
+    args = ["--data-dir", str(tmp_path / "data"), BOTH, str(archive), "--backend", "mock",
+            "--no-asr", "--model", "mock"]
+    assert CliRunner().invoke(main, args).exit_code == 0
+    settings = {"win": 8.0, "stride": 4.0, "frames_per_window": 8, "frame_w": 456, "frame_h": 256,
+                "backend": "mock"}
+    again = ["--reindex", "--caption-set", "other", "--allow-paid", "--paid-budget-usd", "1"]
+    result = CliRunner().invoke(main, [*args[:-2], *again], input="n\n",
+                                env={"ANTHROPIC_API_KEY": "sk-test"})
+    assert result.exit_code == 1 and "Go on, and spend up to $1? [y/N]" in result.output
+    assert Manifest(tmp_path / "data" / "manifest.db").pending(settings) == []
+
+
+def test_a_segment_without_a_picture_costs_nothing_and_is_not_missed(tmp_path, monkeypatch):
+    """One frame every ten seconds: the last segments have frames, repeated from
+    before, but no picture of their own time."""
+    folder = tmp_path / "slides"
+    folder.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc2=duration=41:size=320x180:rate=1/10", "-c:v", "libx264",
+                    str(folder / "a.mp4")], check=True, capture_output=True)
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        result = _both(monkeypatch, tmp_path, folder)
+        rows = _rows(tmp_path / "data")
+        assert result.exit_code == 0 and "no frames decoded, skipped" in result.output
+        assert len(seen) == len(_captions(tmp_path)) < len(rows)
+        bought = len(seen)
+        again = _both(monkeypatch, tmp_path, folder)
+        assert again.exit_code == 0 and len(seen) == bought, again.output
+
+
 # --- captions fail on their own -------------------------------------------
 
 def test_without_a_key_the_videos_are_indexed_and_the_captions_bought_later(
@@ -333,6 +365,32 @@ def test_the_next_run_fetches_the_batches_of_one_that_was_stopped(
     assert result.exit_code == 0, result.output
     assert "7 captions sent by an earlier run are on the way" in result.output
     assert len(api.sent) == 7 and len(_captions(tmp_path)) == 7
+
+
+def test_batches_on_their_way_do_not_stop_the_indexing(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    monkeypatch.setattr(batches, "time", types.SimpleNamespace(
+        sleep=lambda _: (_ for _ in ()).throw(KeyboardInterrupt)))
+    api.ended = False
+    assert _both(monkeypatch, tmp_path, archive / "a", "--batch").exit_code == 1
+    result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == 1 and len(_rows(tmp_path / "data")) == 7
+    assert "5 captions of set 'default' are on the way" in result.output
+    assert "2 segment(s) have no caption" in result.output and len(api.sent) == 5
+
+
+def test_a_caption_refused_while_the_videos_are_read_is_asked_for_once_more(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    from moment_miner.captions import ClaudeCaptionBackend
+
+    monkeypatch.setattr(ClaudeCaptionBackend, "batch_request", (
+        lambda self, stills, span, real=ClaudeCaptionBackend.batch_request: (
+            real(self, stills, span)[0], 0.4)))
+    monkeypatch.setattr(batches, "POLL_S", 0)
+    api.answer = lambda n: _succeeded("only one part")
+    result = _both(monkeypatch, tmp_path, archive, "--batch")
+    assert result.exit_code == 0, result.output
+    assert len(api.sent) == 14 and len(_captions(tmp_path)) == 7
 
 
 def test_what_a_batch_lacks_is_asked_for_once_more(archive, tmp_path, monkeypatch, api):  # noqa: F811
