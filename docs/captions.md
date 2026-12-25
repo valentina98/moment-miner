@@ -186,7 +186,7 @@ The second model's captions stay beside the first ones, in a set of their own. `
 
 - **Search reads one set at a time.** A segment without a caption in that set is found by its picture and speech only; `mm caption-use` says how many have one, and how many segments of changed videos keep their old text until `mm index`. When it is stopped before its end, search finds captions of both sets; `mm status` says so, and the same command finishes it.
 - **New footage needs the set's name again:** `mm caption` without `--caption-set` writes `default`, also while search reads another set, and says so.
-- **Only `--force` replaces captions, and it says whose.** Without it, a segment that has a caption in the set is left alone, whichever model wrote it.
+- **Only `--force` replaces captions**, whichever model wrote them. The one exception is the last segment of a video, when another `--stride` gave it another end. Before `mm caption` replaces any, it says how many, and whose.
 - **`mm caption-drop --caption-set sonnet` deletes a set** after showing how many captions it holds and which model wrote them. It refuses the set that search reads, and one with captions still [on their way](#the-api-key).
 
 ## Comparing caption sets

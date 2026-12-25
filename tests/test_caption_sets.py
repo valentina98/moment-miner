@@ -1,4 +1,6 @@
+import contextlib
 import shutil
+import sqlite3
 import time
 import types
 
@@ -83,7 +85,7 @@ def test_force_says_whose_captions_it_replaces(tmp_path, synthetic_video):
     data_dir = _captioned(tmp_path, synthetic_video)
     _add_set(data_dir, "default", "kong vault", "claude-haiku-5-5", only=(0.0,))
     caption = ("caption", str(synthetic_video.parent), "--model", "mock", "--backend", "mock")
-    says = "--force replaces captions in set 'default': 1 by claude-haiku-5-5, 1 by mock"
+    says = "this replaces captions in set 'default': 1 by claude-haiku-5-5, 1 by mock"
     assert "replaces" not in _mm(data_dir, *caption).output
     assert "replaces" not in _mm(data_dir, *caption, "--force", "--caption-set", "new").output
     assert says in _mm(data_dir, *caption, "--force").output
@@ -97,7 +99,7 @@ def test_force_says_so_too_when_the_captions_are_of_another_window(tmp_path, syn
                "--window", "4", "--yes").exit_code == 0
     result = _mm(data_dir, "caption", folder, "--model", "mock", "--backend", "mock", "--force")
     # Of the captions at 0 and 2 s, only the first starts where a new segment does.
-    assert "--force replaces captions in set 'default': 1 by mock;" in result.output
+    assert "this replaces captions in set 'default': 1 by mock;" in result.output
 
 
 @requires_ffmpeg
@@ -129,6 +131,33 @@ def test_a_change_that_was_stopped_is_reported_until_it_is_finished(
 
 
 @requires_ffmpeg
+def test_the_same_command_again_renews_the_word_index_too(tmp_path, synthetic_video, monkeypatch):
+    data_dir = _captioned(tmp_path, synthetic_video)
+    _add_set(data_dir, "sonnet", "kong vault", "m")
+    renewed, rebuild_fts = [], SegmentStore.rebuild_fts
+
+    def stopped(self):
+        raise RuntimeError("stopped")
+
+    monkeypatch.setattr(SegmentStore, "rebuild_fts", stopped)
+    assert _mm(data_dir, "caption-use", "sonnet").exit_code == 1
+    monkeypatch.setattr(SegmentStore, "rebuild_fts",
+                        lambda self: (renewed.append(1), rebuild_fts(self)))
+    assert _mm(data_dir, "caption-use", "sonnet").exit_code == 0 and renewed
+
+
+@requires_ffmpeg
+def test_a_caption_replaced_without_force_is_announced_too(tmp_path, synthetic_video):
+    data_dir = _captioned(tmp_path, synthetic_video)
+    with contextlib.closing(sqlite3.connect(data_dir / "captions.db")) as db, db:
+        # As if --stride had given the last segment another end.
+        db.execute("UPDATE captions SET t1 = t1 - 1, model = 'claude-haiku-4-5' WHERE t0 > 0")
+    result = _mm(data_dir, "caption", str(synthetic_video.parent), "--model", "mock",
+                 "--backend", "mock")
+    assert "this replaces captions in set 'default': 1 by claude-haiku-4-5;" in result.output
+
+
+@requires_ffmpeg
 def test_a_changed_video_keeps_its_speech_until_it_is_indexed_again(tmp_path, synthetic_video):
     data_dir = _captioned(tmp_path, synthetic_video)
     manifest = Manifest(data_dir / "manifest.db")
@@ -151,6 +180,7 @@ def test_search_can_go_back_to_an_empty_default_set(tmp_path, synthetic_video):
     for name, texts in (("sonnet", {"kong vault"}), ("default", {""})):
         assert _mm(data_dir, "caption-use", name).exit_code == 0
         assert set(_search_state(data_dir).values()) == texts
+    assert "captions: none in set 'default', read by search" in _mm(data_dir, "status").output
     assert _mm(data_dir, "caption-drop", "--caption-set", "sonnet", "--yes").exit_code == 0
 
 
@@ -200,6 +230,7 @@ def test_only_a_set_that_search_does_not_read_can_be_deleted(tmp_path):
                                   input=answer)
 
     assert drop().exit_code == drop("mood", "--caption-set", "sonnet").exit_code == 2
+    assert drop("mood", "--caption-set", "", "--yes").exit_code == 2
     assert "there are: default, sonnet" in drop("--caption-set", "sonet", "--yes").output
     assert "search reads set 'default'" in drop("--caption-set", "default", "--yes").output
     asked = drop("--caption-set", "sonnet", answer="n\n")
