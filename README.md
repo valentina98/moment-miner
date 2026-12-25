@@ -2,13 +2,26 @@
 
 Search a large video archive in plain language, get exact ranked timestamps, and export the moments as lossless clips. Your footage is never changed.
 
+Indexing and search run on your computer. Only the paid commands send anything to a model's company: small stills from your videos, or your search with what was said and captioned in them ([what is sent](docs/how-it-works.md#what-it-sends)).
+
 It works for any kind of footage: sports, weddings, talks, travel, family archives. The examples search a parkour archive, because the tool was built and measured on one.
 
 ## Quickstart
 
 **On Windows, follow [Moment Miner on Windows](docs/windows.md)**, which starts from an empty computer. The steps here use `make`, which Windows does not have.
 
-You need Docker and `make`. There is no Python or ffmpeg to install.
+You need Docker and `make`. There is no Python or ffmpeg to install. On a Mac, install and start [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/), and type `xcode-select --install` in the Terminal for `make`.
+
+Download Moment Miner once:
+
+```bash
+cd ~
+curl -L -o moment-miner.zip https://github.com/valentina98/moment-miner/archive/refs/heads/main.zip
+unzip moment-miner.zip
+cd moment-miner-main
+```
+
+Then type in this folder:
 
 ```bash
 export VIDEOS=~/Videos
@@ -17,9 +30,9 @@ make search Q="kong vault" OUT=clips
 make cut OUT=clips PROJECT=clips/<video>-kong-vault.llc
 ```
 
-1. `VIDEOS` is the folder of your footage, a path without spaces. Set it again in every new terminal.
+1. `VIDEOS` is the folder of your footage, a path without spaces, on a Mac for example `~/Movies`. Set it again in every new terminal.
 2. The first `make index` builds a 3.5 GB image and downloads about 2 GB of models.
-3. `make search` finds the best moments and writes one project file per video.
+3. `make search` finds the best moments and writes one project file per video. To search the same words again, name another `OUT`, because an existing project is not replaced.
 4. `make cut` writes the moments of the project you name as clips.
 
 The search prints where the moments are and writes the projects:
@@ -71,7 +84,7 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 
 For the others, and to see every option, open a shell in the container with `make shell`. There the footage is in `/videos` and the command is `mm --data-dir /data`, for example `mm --data-dir /data search --help`.
 
-A paid command needs an API key, `--allow-paid` and a limit, `--paid-budget-usd`. The key is `ANTHROPIC_API_KEY` for the default model, `OPENAI_API_KEY` with `--model gpt-6-luna` (`--rerank-model gpt-6-luna` for a search), or `TYPESAFE_API_KEY` for `--ranker jev`. It says what it will buy and waits for a yes; `--yes` skips the question. `mm search --rerank` spends about $0.0005 with the default model and does not ask. For `make`, keys go into `.env`; copy `.env.example`.
+A paid command needs an API key, `--allow-paid` and a limit, `--paid-budget-usd`. The key is `ANTHROPIC_API_KEY` for the default model, `OPENAI_API_KEY` with `--model gpt-6-luna` (`--rerank-model gpt-6-luna` for a search), or `TYPESAFE_API_KEY` for `--ranker jev`. It says what it will buy and waits for a yes; `--yes` skips the question. `mm search --rerank` spends about $0.0005 with the default model and does not ask. For `make`, keys go into the file `.env`: `cp .env.example .env`, then write yours into it.
 
 `make serve` answers on port 7700: `curl "localhost:7700/search?q=kong+vault&k=5"`. `k` goes up to 100. It asks for no password and listens to the whole network, so run it only where you trust everyone.
 
@@ -131,6 +144,19 @@ make eval
 The first adds labels to `<data>/labels.csv`, the second scores the index against them.
 
 How to write labels that give an honest score: [docs/labels.md](docs/labels.md).
+
+## Report a problem
+
+[Open an issue](https://github.com/valentina98/moment-miner/issues/new). A free GitHub account is enough. Write:
+
+1. what you typed, and whether on Windows, a Mac or Linux
+2. what you expected, and what happened instead
+3. the last lines on the screen
+4. what `make status` and `make models` print, on Windows `.\mm.cmd status` and `.\mm.cmd models`: how much is indexed, your processor and your memory, and no file names
+
+Everyone can read an issue. Replace your user name and the names of videos and folders in the lines you copy, and never attach `.env` or an API key. `mm status --errors` lists the full paths of your videos, so look through it before you copy a line.
+
+Wishes and questions are welcome there too.
 
 ## Not built yet
 
