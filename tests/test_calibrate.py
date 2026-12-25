@@ -23,15 +23,40 @@ def test_calibration_is_stored_per_machine_and_backend(tmp_path, synthetic_video
 def test_estimate_counts_segments_the_indexer_would_cut(monkeypatch):
     import moment_miner.calibrate as cal
     monkeypatch.setattr(cal, "probe", lambda path: {"duration": {"a": 24.0, "b": 4.0}[path]})
-    assert estimate([{"path": "a"}, {"path": "b"}], {"s_per_segment": 10.0}, win=8.0,
-                    stride=4.0) == (5 + 1, 28.0, 60.0, {}, [])
+    assert estimate([{"path": "a", "duration": None}, {"path": "b", "duration": None}],
+                    {"s_per_segment": 10.0}, win=8.0, stride=4.0) == (5 + 1, 28.0, 60.0, {}, [])
 
 
 def test_estimate_leaves_out_videos_over_the_limit(monkeypatch):
     import moment_miner.calibrate as cal
     monkeypatch.setattr(cal, "probe", lambda path: {"duration": {"a": 24.0, "b": 4.0}[path]})
-    assert estimate([{"path": "a"}, {"path": "b"}], {"s_per_segment": 10.0}, win=8.0, stride=4.0,
-                    max_duration=10.0) == (1, 4.0, 10.0, {}, ["a"])
+    assert estimate([{"path": "a", "duration": None}, {"path": "b", "duration": None}],
+                    {"s_per_segment": 10.0}, win=8.0, stride=4.0, max_duration=10.0) == (1, 4.0, 10.0, {}, ["a"])
+
+
+def test_a_length_is_read_from_the_file_once(tmp_path, monkeypatch):
+    import moment_miner.calibrate as cal
+    from moment_miner.manifest import Manifest
+
+    read = []
+    monkeypatch.setattr(cal, "probe", lambda path: read.append(path) or {"duration": 24.0})
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    video = archive / "a.mp4"
+    video.write_bytes(b"a" * 1000)
+
+    def run():
+        """A run stopped after the estimate, before it indexed anything."""
+        manifest = Manifest(tmp_path / "data" / "manifest.db")
+        manifest.scan(archive)
+        return estimate(manifest.pending(), {"s_per_segment": 1.0}, 8.0, 4.0,
+                        note=manifest.note_length)
+
+    assert run() == run() == (5, 24.0, 5.0, {}, [])
+    assert len(read) == 1
+    video.write_bytes(b"b" * 2000)
+    run()
+    assert len(read) == 2
 
 
 def test_every_indexed_video_corrects_a_measured_speed(tmp_path, monkeypatch):

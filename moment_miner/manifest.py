@@ -599,6 +599,12 @@ class Manifest:
                 (*(settings[c] for c in SETTINGS_COLUMNS), path),
             )
 
+    def note_length(self, path: str, duration: float):
+        """Of a video still to be indexed: on an external drive reading it takes
+        about a second, and a run over an archive is started more than once."""
+        with self.conn:
+            self.conn.execute("UPDATE videos SET duration=? WHERE path=?", (duration, path))
+
     def mark_error(self, path: str, error: str):
         with self.conn:
             self.conn.execute(
