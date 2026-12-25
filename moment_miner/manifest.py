@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS best_projects (
     project TEXT PRIMARY KEY,
     video_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS search_projects (
+    project TEXT PRIMARY KEY,
+    video_id TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS exported_videos (
     video_id TEXT PRIMARY KEY
 );
@@ -188,6 +192,12 @@ class Manifest:
             self.conn.execute("INSERT OR REPLACE INTO best_projects VALUES (?, ?)",
                               (on_host(Path(project).resolve()), video_id))
 
+    def add_search_project(self, project: str | Path, video_id: str) -> None:
+        """A project `mm search` writes for a video."""
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO search_projects VALUES (?, ?)",
+                              (on_host(Path(project).resolve()), video_id))
+
     def add_shorter_files(self, project: str | Path, video: str,
                           files: list[tuple[str, list[tuple[float, float]]]]) -> None:
         """Note the files cut from a project with the parts each one holds, if
@@ -232,22 +242,25 @@ class Manifest:
         return self.conn.execute("SELECT 1 FROM cut_videos WHERE video_id = ?",
                                  (video_id,)).fetchone() is not None
 
-    def find_video(self, project: str | Path, beside: str) -> str | None:
-        """The video a project is about that names only its file, so `beside`
-        itself. The one `mm shorten` or `mm best` wrote the project for, also
-        when another video of that name lies there. For any other project the
-        file there, else the only indexed video of that name."""
-        known = self.shortened(project)
-        if os.path.isfile(beside) and (not known or fingerprint(beside) == known):
-            return beside
-        rows = [r for r in self.conn.execute("SELECT id, path FROM videos ORDER BY path")
-                if Path(r["path"]).name == Path(beside).name]
-        if known:
-            rows = [r for r in rows if r["id"] == known]
+    def find_video(self, project: str | Path, named: str) -> str | None:
+        """The video a project is about, whose file it names. One that `mm`
+        wrote stays about the same video, known by its content, in whatever
+        folder that lies now: cameras repeat names, and LosslessCut exports a
+        project with the bare name. Any other project means the file it names,
+        or, when it names one in its own folder that is not there, the only
+        indexed video of that name."""
+        known = self.written_for(project)
+        if os.path.isfile(named) and (not known or fingerprint(named) == known):
+            return named
+        if not known and os.path.dirname(on_host(named)) != os.path.dirname(on_host(project)):
+            return None
+        rows = [r for r in self.conn.execute("SELECT * FROM videos ORDER BY path")
+                if Path(r["path"]).name == Path(named).name and known in (None, r["id"])]
         # One on an unplugged drive counts too: the project can be about that one.
         if len({r["id"] for r in rows}) != 1:
             return None
-        return next((r["path"] for r in rows if Path(r["path"]).is_file()), None)
+        return next((r["path"] for r in rows
+                     if Path(r["path"]).is_file() and fingerprint(r["path"]) == r["id"]), None)
 
     def shorter_versions(self, video_id: str) -> list[dict]:
         """`project`, `found` as spans, and `files`, each with `file`,
@@ -265,11 +278,12 @@ class Manifest:
         return [r["project"] for r in self.conn.execute(
             "SELECT project FROM best_projects WHERE video_id = ?", (video_id,))]
 
-    def shortened(self, project: str | Path) -> str | None:
-        """The id of the video `mm shorten` or `mm best` wrote `project` for."""
+    def written_for(self, project: str | Path) -> str | None:
+        """The id of the video that `mm` itself wrote `project` for."""
         row = self.conn.execute(
             "SELECT video_id FROM (SELECT project, video_id FROM shorter_versions"
-            " UNION ALL SELECT project, video_id FROM best_projects) WHERE project = ?",
+            " UNION ALL SELECT project, video_id FROM best_projects"
+            " UNION ALL SELECT project, video_id FROM search_projects) WHERE project = ?",
             (on_host(Path(project).resolve()),)).fetchone()
         return row and row["video_id"]
 

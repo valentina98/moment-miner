@@ -359,6 +359,13 @@ def test_mm_cut_join_writes_one_video_that_an_index_leaves_out(tmp_path, dated_v
     assert again.exit_code == 1 and "the name was taken" in again.output
 
 
+def test_a_joined_video_never_has_the_name_of_its_source(tmp_path, dated_video):
+    """Beside a project with that bare name it would be cut as the source."""
+    project = _project(dated_video, (1.0, 2.0)).rename(dated_video.with_suffix(".llc"))
+    out, video, _ = join_project(project, tmp_path / "out")
+    assert video == str(dated_video) and Path(out).name == f"{dated_video.stem}-joined{dated_video.suffix}"
+
+
 @pytest.mark.parametrize("option", ["--no-smart", "--re-encode"])
 def test_join_goes_with_no_other_way_to_cut(tmp_path, option):
     (tmp_path / "a.llc").write_text("{}")

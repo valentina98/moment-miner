@@ -191,14 +191,17 @@ def test_a_clip_up_to_the_end_of_a_video_is_whole(tmp_path, rate, gop, name):
 
 
 @requires_ffmpeg
-def test_a_join_of_another_video_of_that_name_is_no_shorter_version(world):
+def test_another_video_of_that_name_is_not_joined_in_its_place(world):
     """Cameras repeat names, so another card's video can lie at the same path."""
     world.mark((2, 3), (7, 8))
     world.shorten()
     first, st = world.video.read_bytes(), world.video.stat()
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=10",
                     "-pix_fmt", "yuv420p", str(world.video)], check=True)
-    world.mm("cut", "--join", world.out / "test_video-short.llc", "-o", world.out)
+    project = world.out / "test_video-short.llc"
+    refused = world.mm("cut", "--join", project, "-o", world.out, code=1)
+    assert "is another one than it was written for" in refused
+    assert not (world.out / "test_video-short.mp4").exists()
     world.video.write_bytes(first)
     os.utime(world.video, ns=(st.st_atime_ns, st.st_mtime_ns))
     assert "0 listed" in world.shorten() and world.listed() == ""
