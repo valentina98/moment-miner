@@ -303,7 +303,7 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
         def why_pending(self, row, settings): return "new or changed file"
         def transcript_between(self, *a): return "spoken words"
         def forget_settings(self, *a): pass
-        def mark_done(self, *a): pass
+        def mark_done(self, *a, **k): pass
         def mark_error(self, *a): raise AssertionError("indexing failed")
 
     class S:

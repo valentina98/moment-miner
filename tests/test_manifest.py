@@ -3,6 +3,8 @@ import os
 import shutil
 from pathlib import Path
 
+import pytest
+
 from moment_miner import manifest
 from moment_miner.manifest import Manifest, fingerprint
 
@@ -53,6 +55,10 @@ def test_fingerprint_stable_and_content_sensitive(tmp_path):
     assert fingerprint(str(f)) == fp1
     _fake_video(f, b"a" * ((3 << 20) - 1) + b"b")
     assert fingerprint(str(f)) != fp1
+    _fake_video(f, b"a" * (3 << 19))
+    fp2 = fingerprint(str(f))
+    _fake_video(f, b"a" * ((3 << 19) - 1) + b"b")
+    assert fingerprint(str(f)) != fp2
 
 
 def test_scan_skips_clips_the_tool_exported(tmp_path):
@@ -292,11 +298,30 @@ def _two_copies(tmp_path):
     return m, a, str(b)
 
 
-def test_a_file_written_again_with_the_same_content_leaves_its_copy_alone(tmp_path):
+def test_a_new_file_time_alone_changes_nothing(tmp_path):
+    """As every file of a restored backup can have."""
     m, a, b = _two_copies(tmp_path)
-    os.utime(b, (1, 1))
+    for path in (a, b):
+        os.utime(path, (1, 1))
+    for _ in range(2):
+        counts = m.scan(tmp_path / "archive")
+        assert counts["unchanged"] == 2 and counts["changed"] == 0
+        assert not m.pending(SETTINGS)
+    assert m.video(a)["mtime"] == 1
+
+
+@pytest.mark.parametrize("damage", [{"unreadable_from": 4.0}, {"whole": False}])
+def test_a_video_read_in_part_is_indexed_again_when_its_file_is_written_again(tmp_path, damage):
+    """The damage can lie between the two ends that tell files apart."""
+    m, a = _indexed(tmp_path)
+    m.mark_done(a, 10.0, SETTINGS, **damage)
+    os.utime(a, (1, 1))
     m.scan(tmp_path / "archive")
-    assert [r["path"] for r in m.pending(SETTINGS)] == [b]
+    assert [r["path"] for r in m.pending(SETTINGS)] == [a]
+    m.mark_done(a, 10.0, SETTINGS)
+    os.utime(a, (2, 2))
+    m.scan(tmp_path / "archive")
+    assert not m.pending(SETTINGS)
 
 
 def test_a_copy_is_indexed_again_when_the_other_leaves_after_a_stopped_reindex(tmp_path):
