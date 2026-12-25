@@ -45,7 +45,8 @@ MAX_STILL_SIDE = 640
 # Seconds one caption request may take before it fails, the same limit as the
 # ranker's call (rankers.py). A caption takes ~3 s; the SDK's own default is
 # 600 s, retried twice, so a hung request stalled a pass for 30 minutes. A
-# failed request fails its video, and the next pass buys only what is missing.
+# failed request costs its segment the caption, and the next pass buys only
+# what is missing.
 REQUEST_TIMEOUT_S = 60.0
 # Claude 5 models think before they answer unless told not to, and the output
 # limit covers that thinking as well as the reply. Thinking stays at the
@@ -65,6 +66,13 @@ UPLOAD_TIMEOUT_S = 900.0
 # seconds in between.
 SEND_TRIES = 10
 SEND_AGAIN_S = 60.0
+# After this many failures in a row the rest of a video is left out of the run:
+# when the API or the drive is down, each segment would wait for its own error.
+GIVE_UP_AFTER = 3
+# After this many failed requests in a row, over all videos, the run ends: with
+# the API down, each further one would wait for up to a minute and count against
+# the budget.
+STOP_AFTER = 10
 CONSOLE_BATCHES = "https://platform.claude.com/workspaces/default/messages/batches"
 CANCELED = "canceled"  # The API's word for a request of a batch someone stopped.
 # What an API error says when no request can succeed until someone pays or a

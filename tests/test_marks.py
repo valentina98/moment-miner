@@ -450,3 +450,28 @@ def test_a_video_too_long_for_one_request_is_not_asked_about(tmp_path, synthetic
                                   data_dir=tmp_path / "data", log=lambda *a: None,
                                   confirm=asked.append)
     assert asked == [] and counts["errors"] == 1
+
+
+@requires_ffmpeg
+def test_a_mark_that_cannot_be_stored_ends_the_run(tmp_path, synthetic_video, monkeypatch):
+    import shutil
+    import sqlite3
+
+    from moment_miner.indexer import mark_indexed
+
+    # Another length, so that it is no copy.
+    other = synthetic_video.with_name("other.mp4")
+    shutil.copy(synthetic_video, other)
+    with other.open("ab") as f:
+        f.write(b"more")
+    manifest, store = _indexed(tmp_path, synthetic_video)
+
+    def full(*_):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(MarkStore, "put", full)
+    backend = Replies("1", "1")
+    with pytest.raises(RuntimeError, match="cannot write marks to .*: database or disk is full"):
+        mark_indexed(manifest, store, backend, synthetic_video.parent, data_dir=tmp_path / "data",
+                     log=lambda *a: None)
+    assert len(backend.asked) == 1

@@ -581,7 +581,7 @@ def test_a_caption_request_that_never_answers_fails_its_video_not_the_pass(
         for c in held:
             c.close()
         server.close()
-    assert counts["errors"] == 1 and counts["captioned"] == 0
+    assert counts["errors"] == 2 and counts["captioned"] == 0
     assert held, "the request never reached the server"
     # Each try is counted as a reply of full length, at $0.50 per million tokens.
     assert be.spent_usd == round(len(held) * be.max_tokens * 0.50 / 1e6, 10)
@@ -820,8 +820,12 @@ def test_a_request_the_api_rejects_fails_its_video_and_the_command_goes_on(
     _indexed(tmp_path, synthetic_video)
     with _api(monkeypatch, BAD_IMAGE) as seen:
         result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent)
-    assert result.exit_code == 0 and len(seen) == 2, result.output
-    assert result.output.count("    ERROR: ") == 2 and "'errors': 2" in result.output
+    # Two videos, of three segments together.
+    requests, exit_code = (3, 1) if command == "caption" else (2, 0)
+    assert result.exit_code == exit_code and len(seen) == requests, result.output
+    assert result.output.count("ERROR: ") == requests
+    assert f"'errors': {requests}" in result.output
+    assert ("3 segment(s) got no caption" in result.output) == (command == "caption")
 
 
 @requires_ffmpeg
@@ -1175,7 +1179,7 @@ def test_a_caption_request_leaves_room_for_thinking():
 
 
 @requires_ffmpeg
-def test_a_caption_cut_off_at_the_limit_fails_its_video_and_stores_nothing(
+def test_a_caption_cut_off_at_the_limit_fails_and_stores_nothing(
         tmp_path, synthetic_video):
     """Thinking can use up the whole limit, which leaves a reply with no text."""
     from moment_miner.indexer import caption_indexed
@@ -1193,9 +1197,9 @@ def test_a_caption_cut_off_at_the_limit_fails_its_video_and_stores_nothing(
     said = []
     counts = caption_indexed(manifest, store, be, synthetic_video.parent,
                              data_dir=tmp_path / "data", log=lambda *a: said.append(str(a)))
-    assert counts["errors"] == 1 and counts["captioned"] == 0
+    assert counts["errors"] == 2 and counts["captioned"] == 0
     assert any("cut off at 8392 tokens" in s for s in said)
-    assert len(client.messages.calls) == 1
+    assert len(client.messages.calls) == 2
     cache = CaptionCache(tmp_path / "data")
     assert not any(cache.get(r) for r in store.segments())
 
@@ -1300,19 +1304,226 @@ def test_a_clip_axis_is_settled_when_four_of_five_segments_agree(lights, settled
     assert SHIPPED.settled(rows) == ({"light": settled} if settled else {})
 
 
-@requires_ffmpeg
-def test_search_gets_the_settled_value_and_the_cache_keeps_what_was_bought(tmp_path, synthetic_video):
+def _five_segments(tmp_path, synthetic_video, *names):
+    """An index of one video of five segments for each name."""
     import subprocess
+
+    folder = tmp_path / "long"
+    folder.mkdir()
+    for i, name in enumerate(names):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "4", "-i",
+                        str(synthetic_video), "-c", "copy", "-t", f"{24 - i / 10}",
+                        str(folder / name)], check=True, capture_output=True)
+    manifest, store = _indexed(tmp_path, folder / names[0])
+    assert store.count() == 5 * len(names)
+    return manifest, store, folder
+
+
+class FailsAt(MockCaptionBackend):
+    """Raises for the requests with these numbers, counted from 1."""
+
+    def __init__(self, *numbers):
+        self.numbers, self.asked = numbers, 0
+
+    def caption(self, frames, span):
+        self.asked += 1
+        if self.asked in self.numbers:
+            raise RuntimeError("the API is overloaded")
+        return super().caption(frames, span)
+
+
+@requires_ffmpeg
+def test_a_failed_request_costs_one_segment_its_caption_and_the_next_run_buys_it(
+        tmp_path, synthetic_video):
+    from moment_miner.indexer import caption_indexed
+
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, "a.mp4", "b.mp4")
+
+    def run(*numbers):
+        backend = FailsAt(*numbers)
+        counts = caption_indexed(manifest, store, backend, folder, data_dir=tmp_path / "data",
+                                 log=lambda *a: None)
+        return backend.asked, *(counts[k] for k in ("videos", "captioned", "errors",
+                                                    "without_caption"))
+
+    assert run(2, 4, 5) == (10, 1, 7, 3, 3)
+    assert run() == (3, 2, 3, 0, 0)
+
+
+@requires_ffmpeg
+def test_three_failures_in_a_row_leave_the_rest_of_a_video_to_the_next_run(tmp_path, synthetic_video):
+    from moment_miner.indexer import caption_indexed
+
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, "a.mp4", "b.mp4")
+    backend = FailsAt(*range(1, 5))
+    counts = caption_indexed(manifest, store, backend, folder, data_dir=tmp_path / "data",
+                             log=lambda *a: None)
+    # Three of the first video, all five of the second.
+    assert backend.asked == 8
+    assert (counts["captioned"], counts["errors"], counts["without_caption"]) == (4, 4, 6)
+
+
+@requires_ffmpeg
+def test_requests_that_keep_failing_end_the_run(tmp_path, synthetic_video):
+    from moment_miner.indexer import caption_indexed
+
+    names = [f"{n}.mp4" for n in range(5)]
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, *names)
+    backend = FailsAt(*range(2, 100))
+    lines = []
+    with pytest.raises(RuntimeError, match="10 requests failed in a row.*overloaded"):
+        caption_indexed(manifest, store, backend, folder, data_dir=tmp_path / "data",
+                        log=lines.append)
+    assert backend.asked == 11
+    assert lines[-1] == ("24 segment(s) have no caption yet: the same command without --force "
+                         "buys them")
+    assert sum("mock caption" in r["text"] for r in store.segments()) == 1
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("has_older", [True, False])
+def test_the_last_line_says_how_to_buy_what_force_could_not(tmp_path, synthetic_video, monkeypatch,
+                                                            has_older):
+    from click.testing import CliRunner
+
+    from moment_miner.cli import main
+
+    _, _, folder = _five_segments(tmp_path, synthetic_video, "a.mp4")
+
+    def caption(*options, fails=()):
+        backend = FailsAt(*fails)
+        monkeypatch.setattr("moment_miner.captions.get_caption_backend", lambda *a, **kw: backend)
+        result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "caption",
+                                           str(folder), "--model", "mock", "--backend", "mock",
+                                           *options])
+        return result, backend.asked
+
+    if has_older:
+        assert caption()[0].exit_code == 0
+    result, _ = caption("--force", fails=[2])
+    assert result.exit_code == 1
+    assert ("1 segment(s) keep an older caption: only --force" in result.output) == has_older
+    assert ("1 segment(s) got no caption: the same command, without --force, tries them again"
+            in result.output) != has_older
+    result, asked = caption()
+    assert result.exit_code == 0 and asked == (0 if has_older else 1)
+
+
+@requires_ffmpeg
+def test_a_caption_that_another_run_bought_meanwhile_is_not_missing(tmp_path, synthetic_video):
+    from moment_miner.indexer import caption_indexed
+
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, "a.mp4")
+
+    class Overtaken(FailsAt):
+        def caption(self, frames, span):
+            if self.asked == 0:
+                for s in store.segments():
+                    CaptionCache(tmp_path / "data").put(s["id"], s["t0"], s["t1"],
+                                                        {"action": "theirs"}, "mock")
+            return super().caption(frames, span)
+
+    counts = caption_indexed(manifest, store, Overtaken(1), folder, data_dir=tmp_path / "data",
+                             log=lambda *a: None)
+    assert (counts["errors"], counts["without_caption"], counts["older_kept"]) == (1, 0, 0)
+
+
+@requires_ffmpeg
+def test_a_broken_video_costs_the_next_one_only_its_own_damage(tmp_path, synthetic_video, monkeypatch):
+    from moment_miner import indexer
+
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, "a.mp4", "b.mp4")
+    read = indexer.extract_stills
+
+    def damaged(path, times, *args):
+        if path.endswith("a.mp4") or times[0] < 1:
+            raise RuntimeError("damaged")
+        return read(path, times, *args)
+
+    monkeypatch.setattr(indexer, "extract_stills", damaged)
+    counts = indexer.caption_indexed(manifest, store, FailsAt(), folder,
+                                     data_dir=tmp_path / "data", log=lambda *a: None)
+    # Three tries in a.mp4, and the first segment of b.mp4.
+    assert (counts["captioned"], counts["errors"], counts["without_caption"]) == (4, 4, 6)
+
+
+@requires_ffmpeg
+def test_a_captioned_segment_between_two_failures_ends_the_row(tmp_path, synthetic_video,
+                                                               monkeypatch):
+    from moment_miner import indexer
+
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, "a.mp4")
+    read = indexer.extract_stills
+
+    def damaged(path, times, *args):
+        if int(times[0]) // 4 in (0, 2, 3):
+            raise RuntimeError("damaged")
+        return read(path, times, *args)
+
+    monkeypatch.setattr(indexer, "extract_stills", damaged)
+    for fails, captioned in ((2,), 1), ((), 1):
+        counts = indexer.caption_indexed(manifest, store, FailsAt(*fails), folder,
+                                         data_dir=tmp_path / "data", log=lambda *a: None)
+        assert counts["captioned"] == captioned
+    assert (counts["reused"], counts["without_caption"]) == (1, 3)
+
+
+@requires_ffmpeg
+def test_a_segment_without_frames_is_not_a_missing_caption(tmp_path, synthetic_video, monkeypatch):
+    from moment_miner import indexer
+
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, "a.mp4")
+    read = indexer.extract_stills
+    monkeypatch.setattr(indexer, "extract_stills", lambda path, times, *args: (
+        [] if int(times[0]) == 8 else read(path, times, *args)))
+    counts = indexer.caption_indexed(manifest, store, FailsAt(), folder,
+                                     data_dir=tmp_path / "data", log=lambda *a: None)
+    assert (counts["captioned"], counts["without_caption"], counts["videos"]) == (4, 0, 1)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("locked", [False, True])
+def test_a_caption_that_cannot_be_stored_ends_the_run(tmp_path, synthetic_video, monkeypatch, locked):
+    import sqlite3
 
     from moment_miner.indexer import caption_indexed
 
-    video = tmp_path / "long" / "long.mp4"
-    video.parent.mkdir()
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "4", "-i", str(synthetic_video),
-                    "-c", "copy", "-t", "24", str(video)], check=True, capture_output=True)
-    manifest, store = _indexed(tmp_path, video)
-    n = store.count()
-    assert n == 5
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, "a.mp4", "b.mp4")
+    put = CaptionCache.put
+
+    def full(self, *args):
+        if self.rows():
+            if locked:
+                monkeypatch.setattr(CaptionCache, "get", full)
+            raise sqlite3.OperationalError("database or disk is full")
+        put(self, *args)
+
+    monkeypatch.setattr(CaptionCache, "put", full)
+    backend = FailsAt()
+    with pytest.raises(RuntimeError, match="cannot write captions to .*: database or disk is full"):
+        caption_indexed(manifest, store, backend, folder, data_dir=tmp_path / "data",
+                        log=lambda *a: None)
+    assert backend.asked == 2 and len(CaptionCache(tmp_path / "data").rows()) == 1
+
+
+def test_batches_do_not_report_a_segment_without_frames_as_missing(tmp_path, monkeypatch):
+    from moment_miner import batches
+
+    b = batches.Batches(CaptionCache(tmp_path))
+    b.log, b.rate = lambda *a: None, 1.0
+    monkeypatch.setattr(batches, "extract_stills", lambda *args: [])
+    b._send([{"id": "v:0.0", "path": "/a.mp4", "t0": 0.0, "t1": 8.0}])
+    assert b.no_frames == {"v:0.0"} and not b.failed
+
+
+@requires_ffmpeg
+def test_search_gets_the_settled_value_and_the_cache_keeps_what_was_bought(tmp_path, synthetic_video):
+    from click.testing import CliRunner
+
+    from moment_miner.cli import main
+    from moment_miner.indexer import caption_indexed
+
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, "a.mp4")
     bought = ["sunny", "overcast", "sunny", "sunny", "sunny"]
 
     class Lights(MockCaptionBackend):
@@ -1325,7 +1536,7 @@ def test_search_gets_the_settled_value_and_the_cache_keeps_what_was_bought(tmp_p
             return {**super().caption(frames, span), "light": self.lights.pop(0)}
 
     def run(lights):
-        caption_indexed(manifest, store, Lights(lights), video.parent,
+        caption_indexed(manifest, store, Lights(lights), folder,
                         data_dir=tmp_path / "data", log=lambda *a: None)
 
     def searched(light):
@@ -1343,6 +1554,12 @@ def test_search_gets_the_settled_value_and_the_cache_keeps_what_was_bought(tmp_p
     for i in range(5):
         cache.put(f"{segment['video_id']}:{i}.5", i + 0.5, i + 8.5, {"light": "night"}, "mock")
     assert [axes["light"] for _, axes in cache.searched(store.segments())] == ["sunny"] * 5
+    (tmp_path / "prompts.txt").write_text("sunny\n")
+    probed = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "probe",
+                                       str(tmp_path / "prompts.txt"), "--axis", "light",
+                                       "--backend", "mock"])
+    assert probed.exit_code == 0 and "overcast" not in probed.output, probed.output
+    assert "night" not in probed.output
 
 
 @requires_ffmpeg

@@ -79,7 +79,7 @@ def test_a_profile_sets_the_still_rate_and_the_flag_wins(tmp_path, monkeypatch):
 
     def fake_caption_indexed(*a, **kw):
         seen["rate"] = kw["stills_per_second"]
-        return {}
+        return {"errors": 0, "without_caption": 0, "older_kept": 0}
 
     monkeypatch.setattr("moment_miner.indexer.caption_indexed", fake_caption_indexed)
     _own(tmp_path / "data", "sparse", "caption:\n  stills-per-second: 0.25\n")

@@ -11,11 +11,12 @@ import time
 from collections import Counter
 from itertools import groupby
 
-from .captions import (CANCELED, CAPTIONS_DB, CONSOLE_BATCHES, MAX_STILL_SIDE, BatchNotFound,
-                       CaptionCache, ClaudeCaptionBackend, MissingCaptionCredentials,
+from .captions import (CANCELED, CAPTIONS_DB, CONSOLE_BATCHES, GIVE_UP_AFTER, MAX_STILL_SIDE,
+                       BatchNotFound, CaptionCache, ClaudeCaptionBackend, MissingCaptionCredentials,
                        caption_values, fills_axes, reply_text, still_times)
 from .frames import extract_stills
 from .hostpaths import on_host
+from .timefmt import fmt_ts
 
 # The API takes 256 MB; a batch is in memory twice while it is sent.
 MAX_BATCH_BYTES = 64_000_000
@@ -46,8 +47,8 @@ class Batches:
         self.conn = cache.conn
         # What `buy` did, for its caller also when it raised.
         self.bought: set[str] = set()
+        self.failed: set[str] = set()
         self.no_frames: set[str] = set()
-        self.errors = 0
 
     def on_the_way(self, without: tuple[str, ...] = ()) -> dict[str, float]:
         """The segments whose captions are bought but not here yet: `t1` by id,
@@ -117,17 +118,26 @@ class Batches:
         by_video = groupby(sorted(segments, key=lambda r: (r["path"], r["t0"])),
                            key=lambda r: r["path"])
         for path, rows in by_video:
+            # shortcut: captioned segments between two failures are not known here, so
+            # such failures count as in a row; a run without --batch buys what that leaves out.
+            failed_in_a_row = 0
             for r in rows:
                 try:
                     stills = extract_stills(
                         path, still_times(r["t0"], r["t1"], self.rate), MAX_STILL_SIDE)
                 except Exception as e:
-                    self.errors += 1
-                    self.log(f"{on_host(path)}: ERROR: {e}")
-                    break
+                    self.failed.add(r["id"])
+                    self.log(f"{on_host(path)}: {fmt_ts(r['t0'])}: ERROR: {e}")
+                    failed_in_a_row += 1
+                    if failed_in_a_row >= GIVE_UP_AFTER:
+                        self.log(f"{on_host(path)}: {failed_in_a_row} failed in a row: the rest of "
+                                 "this video is left out")
+                        break
+                    continue
+                failed_in_a_row = 0
                 if len(stills) == 0:
-                    self.no_frames.add(r["id"])
                     self.log(f"{on_host(path)}: {r['id']}: no frames decoded, skipped")
+                    self.no_frames.add(r["id"])
                     continue
                 request, usd = self.backend.batch_request(stills, r["t1"] - r["t0"])
                 length = sum(len(part["source"]["data"])
@@ -229,9 +239,9 @@ class Batches:
             else:
                 older = ", and the older one stays" if self.cache.get(r) else ""
                 failed[(why or "a part of it is missing") + older] += 1
+                self.failed.add(r["id"])
         self.forget(batch)
         for why, n in failed.items():
-            self.errors += n
             self.log(f"ERROR: {n} caption(s) not made: {why}")
         self.log(f"{batch}: {stored} captions stored, ${self.backend.spent_usd:.4f} spent so far")
         try:
