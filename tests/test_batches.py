@@ -472,8 +472,9 @@ def test_failed_captions_of_another_folder_are_not_said_to_have_an_older_one(
     assert result.exit_code == 1 and "captions that an earlier run sent failed" in result.output
 
 
-def test_batches_need_a_claude_model(tmp_path, monkeypatch):
-    result = _mm(monkeypatch, tmp_path, "caption", tmp_path, "--batch", "--model", "mock")
+@pytest.mark.parametrize("model", ["mock", "gpt-6-luna"])
+def test_batches_need_a_claude_model(tmp_path, monkeypatch, model):
+    result = _mm(monkeypatch, tmp_path, "caption", tmp_path, "--batch", "--model", model)
     assert result.exit_code == 2 and "--batch needs a Claude model" in result.output
 
 

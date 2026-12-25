@@ -4,7 +4,7 @@
 
 `mm search` ranks the segments twice, by picture and by words, and merges the two rankings. Hits that overlap become one hit. Where two of them grow into each other, the better one gets the seconds they share. `--pad`, one second by default, is then added before and after each, so what is printed and written to the projects can share that margin.
 
-With `--rerank`, Claude Haiku 5.5 then reads the speech and captions stored for the first 20 segments and moves up those that fit the search. It helps most where people say what they do; on footage without speech it changed little. It takes about 3 seconds and $0.0005 a search, and needs a key as `mm caption` does: `make search Q="put flour in a bowl" ARGS="--rerank --allow-paid --paid-budget-usd 0.01"`.
+With `--rerank`, a hosted model, Claude Haiku 5.5 unless `--rerank-model` names another, then reads the speech and captions stored for the first 20 segments and moves up those that fit the search. It helps most where people say what they do; on footage without speech it changed little. With the default model it takes about 3 seconds and $0.0005 a search, and needs a key as `mm caption` does: `make search Q="put flour in a bowl" ARGS="--rerank --allow-paid --paid-budget-usd 0.01"`.
 
 ```
 folder ─► manifest.db (which videos, which settings, which failed)
@@ -73,7 +73,7 @@ Every file the tool writes passes one check, `moment_miner/guard.py`. It refuses
 
 ## What it sends
 
-Indexing and search work on your machine. Only the paid commands send anything about your videos: `mm caption` and `mm mark` send stills to Anthropic, `mm search --rerank` sends your search and the stored speech and captions of 20 segments there, `mm probe --ranker jev` sends your prompts and the captions to TypeSafe. `make serve` answers anyone on your network, without a password. The models are downloaded from Hugging Face, which later runs ask whether they have changed; each request names the versions of the libraries in use. The usage reports that the speech library, onnxruntime, sends to Microsoft by default are switched off.
+Indexing and search work on your machine. Only the paid commands send anything about your videos: `mm caption` and `mm mark` send stills to Anthropic, or to OpenAI with a GPT model, `mm search --rerank` sends your search and the stored speech and captions of 20 segments to the company whose model it uses, `mm probe --ranker jev` sends your prompts and the captions to TypeSafe. `make serve` answers anyone on your network, without a password. The models are downloaded from Hugging Face, which later runs ask whether they have changed; each request names the versions of the libraries in use. The usage reports that the speech library, onnxruntime, sends to Microsoft by default are switched off.
 
 ## Models
 

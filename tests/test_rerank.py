@@ -178,9 +178,13 @@ def test_a_search_that_cannot_rerank_says_why_and_keeps_its_order(world, monkeyp
     world.speak()
     refused("--allow-paid", "--rerank", "--paid-budget-usd", "0.01")
     refused("--paid-budget-usd", "--rerank", "--allow-paid")
+    refused("--allow-paid", "--rerank", "--paid-budget-usd", "0.001")
+    opus = ["--rerank", "--allow-paid", "--rerank-model", "claude-opus-5-6", "--paid-budget-usd"]
+    refused("claude-opus-5-6 can cost $0.1639, over --paid-budget-usd 0.1638", *opus, "0.1638")
     assert not world.api.model.prompts
 
     world.api.model.answer = "none"
     assert "(cost up to $0.00" in refused("it answered 'none'", *PAID)
+    refused("it answered 'none'", *opus, "0.1639")
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     refused("no ANTHROPIC_API_KEY", *PAID)

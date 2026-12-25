@@ -39,7 +39,8 @@ def test_a_missing_key_or_module_is_named(monkeypatch):
     monkeypatch.setattr(models, "find_spec", lambda name: None)
     monkeypatch.setenv("ANTHROPIC_API_KEY", " ")
     steps = _models(monkeypatch, 16.0)
-    assert ("runs here: no, ANTHROPIC_API_KEY is not set; the Python module anthropic is not installed"
+    assert ("runs here: no, ANTHROPIC_API_KEY is not set (OPENAI_API_KEY does with "
+            "--model gpt-6-luna); the Python module anthropic is not installed"
             in steps["captions"])
     assert "runs here: no, the Python module faster_whisper is not installed" in steps["speech"]
 

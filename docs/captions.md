@@ -73,7 +73,7 @@ An axis a prompt does not ask has no value. A reply that misses an asked axis is
 
 ## The API key
 
-`mm caption`, `mm mark` and `mm search --rerank` use `ANTHROPIC_API_KEY`, from the environment or, through `make`, from `.env`. It spends money, so it is used only with `--allow-paid` and `--paid-budget-usd` above zero: a key alone may be there for another tool and is not consent. Without a key, or without both options, the command stops with one error before any frame is sent; a search goes on without the reranking. A key the API refuses stops the run at the first request, and the captions bought so far are kept. So does running out of API credits or reaching a spend limit: the error line gives the API's reason, and the same command run again later buys only what is missing. With `--force` it buys everything again.
+`mm caption`, `mm mark` and `mm search --rerank` use `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` with a [GPT model](#gpt-models), from the environment or, through `make`, from `.env`. A key spends money, so it is used only with `--allow-paid` and `--paid-budget-usd` above zero: a key alone may be there for another tool and is not consent. Without a key, or without both options, the command stops with one error before any frame is sent; a search goes on without the reranking. A key the API refuses stops the run at the first request, and the captions bought so far are kept. So does running out of API credits or reaching a spend limit: the error line gives the API's reason, and the same command run again later buys only what is missing. With `--force` it buys everything again.
 
 **A paid run asks first.** `mm caption`, `mm mark` and `mm probe --ranker jev` say what they are about to buy, about what it costs and how long it takes, and wait for a yes. The estimate comes only from earlier runs with this data folder on this machine and the same model, for captions also where most had as many stills: how many tokens a still and a reply took, at the prices below, and how long a still took. Before the first such run it says that the cost is not known. The totals are in `calibration.json`. A script passes `--yes`; the budget holds either way.
 
@@ -89,11 +89,30 @@ An axis a prompt does not ask has no value. A reply that misses an asked axis is
 
 **One failed caption costs only its own segment.** When a request fails, or the stills of a segment cannot be read, the run goes on with the next segment. After three failures in a row it leaves out the rest of the video, and after ten failed requests in a row it ends, because the API is then probably down. A caption or a mark that cannot be stored, as on a full disk, ends the run at once, so that nothing more is paid for and lost. At the end the run says how many segments got no caption, and its exit code is 1. The same command without `--force` tries only those again. A segment that `--force` was to caption anew and could not keeps its older caption, unless that was one of another `--window`, and only `--force` buys it again, with every other caption of the video or folder you name.
 
-**Without `--batch`, a run can pass the budget by the cost of one request**, because a request's cost is known only after its reply. For a default caption (an 8 s segment, eight 16:9 stills) that is at most $0.005 on Haiku 5.5 and $0.45 on Fable 5; nearly all of it is the 8,392-token reply limit, which an ordinary caption stays far under. For `mm mark` it grows with the video: the longest one request can hold, 81 minutes, costs at most about $0.21 on Haiku 5.5 and $4.30 on Fable 5. `mm mark` can pass the budget by two requests: a video whose first answer leaves out all of it gets its second question even when the first one spent the budget, because one answer alone is not kept. A request that times out reports no tokens, so each of its three tries is counted as a reply of full length, without its prompt. That covers a caption, whose prompt costs far less than such a reply, but not `mm mark` on a long video, whose prompt is most of the cost. A try that is followed by an answer, and a request whose connection drops, are not counted; the Console shows the exact bill.
+**`mm search --rerank` sends nothing when one full-length answer alone would cost more than `--paid-budget-usd`:** $0.0041 with Haiku 5.5 and `gpt-6-luna`, $0.33 with `gpt-6.3-astra`. The text it sends is billed on top and not part of that check. An ordinary search costs about $0.0005 in all on Haiku 5.5.
+
+**Without `--batch`, a run of `mm caption` or `mm mark` can pass the budget by the cost of one request**, because a request's cost is known only after its reply. For a default caption (an 8 s segment, eight 16:9 stills) that is at most $0.005 on Haiku 5.5 and $0.45 on Fable 5; nearly all of it is the 8,392-token reply limit, which an ordinary caption stays far under. For `mm mark` it grows with the video: the longest one request can hold, 81 minutes, costs at most about $0.21 on Haiku 5.5 and $4.30 on Fable 5. `mm mark` can pass the budget by two requests: a video whose first answer leaves out all of it gets its second question even when the first one spent the budget, because one answer alone is not kept. A request that times out reports no tokens, so each of its three tries is counted as a reply of full length, without its prompt. That covers a caption, whose prompt costs far less than such a reply, but not `mm mark` on a long video, whose prompt is most of the cost. A try that is followed by an answer, and a request whose connection drops, are not counted; the Console shows the exact bill.
 
 The prices are a table in `moment_miner/captions.py` (`PRICES`). A model that is not in it is refused before the first request, with an error that names the models that are.
 
 `mm index` needs no key, and never spends.
+
+## GPT models
+
+With an OpenAI key, name a GPT model: `--model gpt-6-luna` for `mm caption` and `mm mark`, `--rerank-model gpt-6-luna` for `mm search --rerank`. For `make`, write the key into `.env` on a line of its own, `OPENAI_API_KEY=sk-...`, and export `VIDEOS` as in the [README](../README.md):
+
+```bash
+make caption ARGS="--model gpt-6-luna --allow-paid --paid-budget-usd 1"
+make mark ARGS="--model gpt-6-luna --allow-paid --paid-budget-usd 1"
+make search Q="kong vault" ARGS="--rerank --rerank-model gpt-6-luna --allow-paid --paid-budget-usd 0.01"
+```
+
+- **The key is one for OpenAI's API**, from [platform.openai.com](https://platform.openai.com/api-keys). A ChatGPT or Codex login does not work here.
+- **The budget and the question before a run are the same.** `gpt-6-luna` costs per token what Haiku 5.5 does in a request of up to 100,000 tokens, and less in a longer one, as `mm mark` sends for a long video; `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6.3-astra` cost more ([prices](https://developers.openai.com/api/docs/pricing), read 2026-12-25).
+- **How good the captions and marks are, and how many tokens a picture takes, is not measured.** The prompts were written and tested with Claude. Start with a small budget; a run that ends normally says what it spent.
+- **To compare with Claude captions you already have,** keep the new ones apart with `--caption-set gpt` and look at both with `mm caption-compare default gpt`. Without Claude captions leave `--caption-set` out, because search reads only the default set.
+- **`--batch` works only with Claude models.**
+- OpenAI [keeps what the API is sent for up to 30 days](https://developers.openai.com/api/docs/guides/your-data) to look for abuse, and does not train on it unless you agree. `mm` asks it not to store the pictures and answers beyond that.
 
 ## What it costs
 
