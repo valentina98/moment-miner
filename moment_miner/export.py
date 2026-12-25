@@ -757,7 +757,7 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float, str
     return video, segments
 
 
-def _open_project(project: str | Path, find: Callable[[str | Path, str], str | None] | None = None
+def open_project(project: str | Path, find: Callable[[str | Path, str], str | None] | None = None
                   ) -> tuple[str, list[tuple[float, float, str]]]:
     """`read_project`, with the video checked and every segment's end known.
     `find(project, video)` says which video a project means that names one in
@@ -784,7 +784,7 @@ def _open_project(project: str | Path, find: Callable[[str | Path, str], str | N
     segments = [(start, min(end, duration), name) for start, end, name in segments
                 if end != start]
     if not segments:
-        raise click.ClickException(f"{on_host(project)}: has no segment to cut")
+        raise click.ClickException(f"{on_host(project)}: has no segment that LosslessCut would export")
     return video, segments
 
 
@@ -798,7 +798,7 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
     `note` is entered for each clip, see `_new_clip`.
     Returns (written, taken, failed): written as (clip, video, start, end).
     """
-    video, segments = _open_project(project, find)
+    video, segments = open_project(project, find)
     target = output_folder(out_dir)
     written, taken, failed = [], [], []
     for start, end, name in segments:
@@ -827,7 +827,7 @@ def join_project(project: str | Path, out_dir: str | Path, find=None,
     once. One segment that cannot be cut ends it, so a joined video never
     lacks a part. `note` is entered for the video, see `_new_clip`. Returns
     (file, video, the parts it holds)."""
-    video, segments = _open_project(project, find)
+    video, segments = open_project(project, find)
     for start, end, _ in segments:
         if end <= start:
             raise click.ClickException(

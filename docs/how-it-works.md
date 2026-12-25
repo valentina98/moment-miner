@@ -41,6 +41,24 @@ Hidden files and folders, whose names start with a dot, are left out without a w
 
 **Speech is filtered.** Whisper invents words over music and can write one word over and over, so uncertain passages and such lines are dropped (`moment_miner/asr.py`). Change those limits only with an `mm eval` run before and after, and `mm index --reindex` between the two.
 
+## More like these
+
+Some moments are easier to show than to describe. `mm search --example PROJECT.llc` takes the segments of a LosslessCut project and looks for moments like them in your other videos:
+
+1. Search with words, and open a project that the search wrote in LosslessCut.
+2. Delete the wrong segments, trim the right ones to the move itself, and export the project over the same file: *File > Export project (LLC)*.
+3. `make search ARGS="--example <full path of the project>"`. Repeat `--example` for more projects.
+
+Nothing is read again, so the answer comes within seconds: an example shorter than a segment stands for the indexed segments that hold its middle, a longer one for those inside it. What a video looks like throughout is taken off first, so that the action counts and not the wall behind it. In a test on 17 videos, two of them of the same training, vaults of one of the two were the examples. With five of them, 6 to 7 of the first 10 segments held a vault, and with 15 or more 8 to 10; the words "parkour vault" found none of these vaults there, because most of their captions call them something else, and chance would give 2.
+
+- **Give many examples, five or more.** A single one is a matter of luck.
+- **It finds the kind of action, not the exact move:** vaults, but not only the kong vaults among them.
+- **It works best on footage of the same day and place.** In other places it finds the same things, such as a bar or a ramp, more often than the same move. In a video of a few segments the place counts too, because there is little to tell it from the action.
+- **The video of an example has to be indexed, and its file has to be there,** because it is recognized by its content.
+- **The videos of the examples are not searched.** You went through them when you corrected the project, and their segments would take nearly all the first places, right or wrong.
+
+Nothing is sent or paid for. The filters below work with examples too; words and `--rerank` do not.
+
 ## Still or moving shots
 
 `mm search "…" --static` keeps only shots from a still camera, `--moving` only the others. Each segment stores the share of pixels that change between its frames, and below 0.35 it counts as still. `--static-max` moves that limit without a new index. The limit was set on the footage of one camera operator. A close-up that fills the picture reads like a moving camera.

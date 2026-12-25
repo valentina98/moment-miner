@@ -13,6 +13,7 @@ from lancedb.table import CompactionOptions
 
 from .axes import Axes
 from .guard import writable
+from .hostpaths import on_host
 
 COLUMNS = ["id", "video_id", "path", "t0", "t1", "text"]
 # Every write leaves a small file, every later write reads all of them, and
@@ -25,6 +26,11 @@ MERGED_ROWS = 10_000
 # How long a version stays once a newer one has replaced it. Longer than any one
 # read takes: a search that runs beside a pass reads the version it opened.
 KEEP_VERSIONS = timedelta(minutes=10)
+# A video's own average is mixed with that of all footage as if this many more
+# segments were in it: the average of a video of one or two segments is those
+# segments, and taking it off would leave nothing of them.
+# revisit: when many short videos are labelled; 5 to 50 ranked about alike on 17 videos.
+SHARED_LOOK = 10
 
 
 def _drop_after(table) -> timedelta:
@@ -248,6 +254,59 @@ class SegmentStore:
                      text_score=r["_score"] or own.get(r["id"], 0.0),
                      text=", ".join(v for v in (r["text"], *(r[a] for a in axes)) if v))
                 for r in rows]
+
+    def like(self, examples: list[tuple[str, float, float]], where: str | None = None) -> pa.Table:
+        """Every segment with its likeness to `examples` as `score`, the most
+        alike first. An example is a span of an indexed video, `(video_id, t0,
+        t1)`. It stands for the segments inside it, as an untouched hit of a
+        search does, or when it is shorter than those, for the ones that hold
+        its middle. The videos of the examples are left out: they would fill
+        nearly every one of the first places, right or wrong.
+
+        What a video looks like throughout is taken off its segments: a wall
+        fills more of the picture than the person who vaults over it, so
+        segments of the same place would come first, whatever happens in them.
+
+        The stored segments and not the span read again: on the vaults of two
+        videos that found more, though they hold the seconds around it too."""
+        # shortcut: every vector is read into memory, about 6 MB for an hour of
+        # footage; store the segments without their video's look beyond 500 hours.
+        rows = self.table.search().select([*COLUMNS, "vector"]).limit(max(self.count(), 1)).to_arrow()
+        name = rows["video_id"].to_numpy().astype(str)
+        t0, t1 = rows["t0"].to_numpy(), rows["t1"].to_numpy()
+        shown, keep = [], np.ones(len(rows), bool)
+        for vid, start, end in examples:
+            own, middle = name == vid, (start + end) / 2
+            inside = own & (t0 >= start) & (t1 <= end)
+            found = np.flatnonzero(inside if inside.any() else own & (t0 <= middle) & (middle < t1))
+            if not len(found):
+                path = rows["path"][int(np.argmax(own))].as_py()
+                raise ValueError(f"{on_host(path)}: the index holds no picture at {middle:.1f} s")
+            shown.append(found)
+            keep &= ~own
+        if not keep.any():
+            raise ValueError("the index holds no video besides those of the examples")
+        vectors = rows["vector"].combine_chunks().flatten().to_numpy().reshape(len(rows), -1)
+        ids, video = np.unique(name, return_inverse=True)
+        look = np.repeat(SHARED_LOOK * vectors.mean(axis=0)[None], len(ids), axis=0)
+        np.add.at(look, video, vectors)
+        look /= (np.bincount(video) + SHARED_LOOK)[:, None]
+
+        def left(some):
+            vecs = vectors[some] - look[video[some]]
+            return vecs / np.maximum(np.linalg.norm(vecs, axis=1, keepdims=True), 1e-9)
+
+        # Each example counts once, however long it is.
+        wanted = np.mean([left(found).mean(axis=0) for found in shown], axis=0)
+        wanted /= max(np.linalg.norm(wanted), 1e-9)
+        # In parts, so that no further copy of all vectors is needed.
+        score = np.concatenate([left(slice(i, i + 4096)) @ wanted for i in range(0, len(rows), 4096)])
+        if where:
+            held = self.table.search().where(where).select(["id"]).limit(len(rows)).to_arrow()["id"]
+            keep &= np.isin(rows["id"].to_numpy().astype(str), held.to_numpy().astype(str))
+        order = np.lexsort((t0, video, -score))
+        return (rows.drop_columns("vector").append_column("score", pa.array(score))
+                .take(order[keep[order]]))
 
     def count(self) -> int:
         if self.table_name not in self._names():

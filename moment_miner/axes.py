@@ -32,8 +32,8 @@ ABSENT = "none"
 # The other fields of a caption and of a segment, and the other options of
 # `mm search`, which an axis stands beside.
 TAKEN = {"id", "video_id", "path", "t0", "t1", "text", "vector", "motion", "caption", "model",
-         "written", "backend", "json", "k", "output", "pad", "static", "moving", "rerank", "profile",
-         "help"}
+         "written", "example", "backend", "json", "k", "output", "pad", "static", "moving",
+         "rerank", "profile", "help"}
 # YAML reads these four as true or false.
 QUOTES = "yes, no, on and off need quotes"
 NUMBERS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")

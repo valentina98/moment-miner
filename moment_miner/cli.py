@@ -18,7 +18,7 @@ import click
 from . import ffbin, guard
 from .locate import LOCATORS
 from .hostpaths import UserPath, on_host, shared_places
-from .manifest import Manifest, is_another_file
+from .manifest import Manifest, fingerprint, is_another_file
 from .motion import STATIC_MAX
 from .store import SegmentStore
 from .timefmt import fmt_ts, parse_ts
@@ -891,7 +891,13 @@ class _WithParts(click.Command):
 
 
 @main.command(cls=_WithParts)
-@click.argument("query")
+@click.argument("query", required=False)
+@click.option("--example", "examples", multiple=True, metavar="PROJECT.llc",
+              type=UserPath(exists=True, dir_okay=False),
+              help="Instead of QUERY: find moments in the other videos like the "
+                   "segments of this LosslessCut project, for example one that "
+                   "`mm search` wrote and you corrected. Its video has to be indexed. "
+                   "Repeatable.")
 @click.option("-k", default=10, show_default=True, help="Max results.")
 @click.option("--backend", default="siglip", show_default=True)
 @click.option("--json", "as_json", is_flag=True,
@@ -923,7 +929,7 @@ class _WithParts(click.Command):
               help="Needed by --allow-paid. A search sends one request, "
                    "which can pass a very small limit.")
 @click.pass_obj
-def search(data_dir, query, k, backend, as_json, output, pad, static, static_max,
+def search(data_dir, query, examples, k, backend, as_json, output, pad, static, static_max,
            reranks, allow_paid, paid_budget_usd, **parts):
     """Rank the moments matching QUERY, print them, and write one LosslessCut
     project per video with the hits as segments. Cuts nothing: `mm cut`
@@ -932,8 +938,34 @@ def search(data_dir, query, k, backend, as_json, output, pad, static, static_max
     from .export import slug, write_llc_projects
     from .search import search as run_search
 
-    be = get_backend(backend)
-    store = SegmentStore(data_dir, be.name)
+    if bool(query) == bool(examples):
+        raise click.UsageError("say what to search for: either words or --example PROJECT.llc")
+    if examples and reranks:
+        raise click.UsageError("--rerank compares captions with the words of a search; "
+                               "with --example use --no-rerank")
+    # Examples are vectors of the index already, so no model has to load.
+    be = None if examples else get_backend(backend)
+    store = SegmentStore(data_dir, be.name if be else backend)
+    shown = []
+    if examples:
+        from .export import open_project
+
+        query = f"like {Path(examples[0]).stem}"
+        manifest = Manifest(data_dir / "manifest.db")
+        for project in examples:
+            video, segments = open_project(project, manifest.find_video)
+            # By content, because cameras use the same file names again.
+            vid = fingerprint(video)
+            if not store.table.count_rows(f"video_id = '{vid}'"):
+                raise click.ClickException(
+                    f"{on_host(project)}: its video {on_host(video)} is not indexed with the model "
+                    f"{backend!r}; run `mm index --backend {backend}` on its folder first")
+            # LosslessCut can hold a segment past the end of the video.
+            spans = [(vid, start, end) for start, end, _ in segments if end > start]
+            if not spans:
+                raise click.ClickException(f"{on_host(project)}: all its segments lie after the end of its video")
+            click.echo(f"{len(spans)} example(s) from {on_host(video)}, which is not searched", err=True)
+            shown += spans
 
     def rerank(query, hits):
         from .captions import get_caption_backend
@@ -956,7 +988,7 @@ def search(data_dir, query, k, backend, as_json, output, pad, static, static_max
     try:
         hits = run_search(query, be, store, k=k, static=static, static_max=static_max,
                           axes=click.get_current_context().meta.get(SEARCHED_AXES, ()),
-                          parts=parts, rerank=rerank if reranks else None)
+                          parts=parts, rerank=rerank if reranks else None, examples=shown)
     except ValueError as e:
         raise click.ClickException(str(e)) from e
     for part in parts:
@@ -1699,9 +1731,10 @@ def _profile(ctx, param, value):
 
 
 def _option_names(params) -> dict[str, str]:
-    """A command's long option names, as a profile writes them -> parameter names."""
+    """A command's long option names, as a profile writes them -> parameter names.
+    The examples of a search are what one search looks for, no setting."""
     return {max(p.opts, key=len).lstrip("-"): p.name for p in params
-            if isinstance(p, click.Option) and p.name not in ("profile", "help")}
+            if isinstance(p, click.Option) and p.name not in ("profile", "help", "examples")}
 
 
 def _profile_section(ctx, command: str, keys: dict) -> dict:

@@ -32,7 +32,7 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 | Command | What it does |
 |---|---|
 | `mm index FOLDER` | index the new and changed videos under a folder |
-| `mm search QUERY` | print the ranked moments and write one LosslessCut project per video; `--light sunny` keeps only those whose caption says so; `--rerank` puts them in a better order by what is said and captioned, paid ([how](docs/how-it-works.md)) |
+| `mm search QUERY` | print the ranked moments and write one LosslessCut project per video; `--light sunny` keeps only those whose caption says so; `--rerank` puts them in a better order by what is said and captioned, paid ([how](docs/how-it-works.md)); `--example PROJECT.llc` in place of QUERY finds [moments like those of a project](docs/how-it-works.md#more-like-these) |
 | `mm cut PROJECT.llc…` | cut every segment of a project into a clip, or with `--join` all of them into one video ([cutting](docs/cutting.md)) |
 | `mm locate -q QUERY -v VIDEO` | find where inside one video the action is ([cutting](docs/cutting.md#finding-the-cut-mm-locate)) |
 | `mm caption FOLDER` | describe each indexed segment in words, so that search finds it by word; paid, half the price with `--batch` ([captions](docs/captions.md)) |
