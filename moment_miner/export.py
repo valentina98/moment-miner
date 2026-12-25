@@ -534,7 +534,7 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
     finally:
         container.close()
     if failure is not None:
-        way_out = "" if isinstance(failure, OSError) else (
+        way_out = "" if isinstance(failure, OSError) or H265_FIELDS in str(failure) else (
             "; try single clips with --re-encode"
             + ("" if source_codec in _SOURCE_CODEC else " --codec prores"))
         raise RuntimeError(f"smart cut failed: {failure}{way_out}") from failure
@@ -578,8 +578,11 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         cmd += ["-b:v", str(source["bit_rate"])]
     # -t counts from the first frame kept, which can be later than `start`.
     filters, shown = [f"trim=end={end + offset - ROUNDED_S:.6f}"], "PTS"
-    fields = interlaced(path, seek + offset, end + offset)
-    if fields and source["codec"] == "hevc":
+    # Of H.265, only frames that are halves are marked. A file can say that it is
+    # interlaced and hold whole ones.
+    hevc = source["codec"] == "hevc"
+    fields = interlaced(path, seek + offset, end + offset, frames_only=hevc)
+    if fields and hevc:
         raise RuntimeError(H265_FIELDS)
     # x265 cannot store two fields as one frame, scaling mixes them, and a frame
     # shown twice plays its first field again after the second.

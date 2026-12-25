@@ -179,9 +179,10 @@ def frames_around(path: str, t: float, seek: float, offset: float = 0.0
         ahead = 30 * ahead if no_later else ahead
 
 
-def interlaced(path: str, start: float, end: float) -> bool:
+def interlaced(path: str, start: float, end: float, frames_only: bool = False) -> bool:
     """Whether the file, or a frame between the two times, the file's own, says
     that it is interlaced. Not every file does: some have it on the frames only.
+    `frames_only` leaves out what the file says.
 
     Keyframes are quick to decode; all frames are where none decodes alone, as
     in an MP4 that stores each field as a picture."""
@@ -193,7 +194,7 @@ def interlaced(path: str, start: float, end: float) -> bool:
             capture_output=True, text=True, check=True).stdout.replace(",", " ").split())
         if says & {"0", "1"}:
             break
-    return bool(says & {"1", "tt", "bb", "tb", "bt"})
+    return "1" in says or not frames_only and bool(says & {"tt", "bb", "tb", "bt"})
 
 
 def last_packet(path: str) -> float:
