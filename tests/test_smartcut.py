@@ -62,6 +62,26 @@ def test_smart_cut_is_frame_accurate_at_both_ends(tmp_path, fast_video):
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("name, pix_fmt", [
+    ("a.mp4", "yuv420p"), ("a.mkv", "yuv444p"), ("a.mov", "yuv420p10le")])
+def test_a_clip_of_a_lossless_video_is_lossless(tmp_path, monkeypatch, name, pix_fmt):
+    source, out = tmp_path / name, tmp_path / f"clip-{name}"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=6:size=320x240:rate=25",
+         "-c:v", "libx264", "-qp", "0", "-pix_fmt", pix_fmt, "-g", "25", str(source)], check=True)
+    smart_cut(str(source), [(0.52, 2.6), (3.2, 5.4)], str(out))
+    parts = [_decoded(str(source), a, b - a) for a, b in ((0.52, 2.6), (3.2, 5.4))]
+    assert all(parts) and _decoded(str(out), 0, 9) == b"".join(parts)
+
+    killed = tmp_path / "ffmpeg"
+    killed.write_text("#!/bin/sh\nkill -9 $$\n")
+    killed.chmod(0o755)
+    monkeypatch.setattr("moment_miner.export.ffmpeg_exe", lambda: str(killed))
+    with pytest.raises(RuntimeError, match="memory runs out"):
+        smart_cut(str(source), [(0.52, 2.6)], str(tmp_path / f"b-{name}"))
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("end, frames", [(4.98, 139), (5.04, 142)])
 def test_smart_cut_keeps_the_last_frame_when_the_end_is_between_keyframes(
         tmp_path, fast_video, end, frames):
