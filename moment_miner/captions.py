@@ -192,10 +192,13 @@ class ModelRefused(RuntimeError):
 
 
 def refuses(reply: str, asked: tuple[str, ...], axes: Axes) -> bool:
-    """Whether a model says in words that it will not answer. A caption is a
-    label and never says "I"; a remark above or below it can, and is no refusal."""
-    values = _fields(reply, asked, axes).values()
-    return bool(SAYS_NO.search(reply)) and any(SAYS_I.search(str(v)) for v in values)
+    """Whether a model says in words that it will not answer: a caption is a
+    label and never says "I"."""
+    values = [str(v) for v in _fields(reply, asked, axes).values()]
+    if fills_axes(reply, asked, axes):
+        # The last part takes the rest of the line, a remark below it too.
+        values = values[:-1] or values
+    return bool(SAYS_NO.search(reply)) and any(map(SAYS_I.search, values))
 
 
 def fills_axes(reply: str, asked: tuple[str, ...], axes: Axes) -> bool:
@@ -340,7 +343,7 @@ def resolve_api_key(env=None, *, allow_paid: bool = False,
 
 class HostedCaptionBackend(CaptionBackend):
     """A model behind a paid API. One request per segment, with the stills it is
-    given, sent once more when the reply misses an asked axis.
+    given, sent once more when the reply misses an asked axis or refuses in words.
 
     A subclass says how its API is asked. The error classes and the client's
     options have the same names in both companies' Python packages."""
@@ -360,7 +363,8 @@ class HostedCaptionBackend(CaptionBackend):
 
     @abstractmethod
     def _reply(self, response) -> str | None:
-        """The text of a response; None when it was cut off at the token limit."""
+        """The text of a response; None when it was cut off at the token limit.
+        Raises ModelRefused when the API says that the model refused."""
 
     def __init__(self, model: str, max_tokens: int = 200 + THINKING_ROOM, client=None, env=None,
                  allow_paid: bool = False, paid_budget_usd: float | None = None,

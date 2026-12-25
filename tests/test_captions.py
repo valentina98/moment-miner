@@ -1375,6 +1375,7 @@ def test_an_answer_the_safety_filter_stopped_is_a_refusal():
     ("This request isn't something I can help with.", True),
     (f"I can see the move, not the face:\n\n{CAPTION}", False),
     (f"Unfortunately the stills are dark.\n\n{CAPTION}", False),
+    (f"{CAPTION}\nI don't know the name of the move.", False),
     ("kong vault, one person, plaza, sunny\n\nI don't see any things.", False),
     ("sorry gesture, two people, street, sunny, none", False),
 ])
