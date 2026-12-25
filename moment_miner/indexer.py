@@ -268,6 +268,7 @@ def index_pending(
                 counts["partly_unreadable"] += 1
                 note += f"; cannot be read from {broken_at:.1f} s on"
             log(f"    {len(rows)} segments in {time.time() - t_start:.1f}s{note}")
+            store.merge_small_files()
         except WriteRefused:
             raise
         except Exception as e:

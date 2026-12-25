@@ -311,6 +311,7 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
         def delete_path(self, p): pass
         def delete_copies(self, *a): pass
         def add(self, rows): self.rows += rows
+        def merge_small_files(self): pass
         def rebuild_fts(self): pass
 
     class E:
