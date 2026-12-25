@@ -959,6 +959,7 @@ def test_index_and_status_report_a_video_that_breaks_off(tmp_path, synthetic_vid
 @requires_ffmpeg
 def test_index_max_duration_leaves_a_longer_video_for_a_later_run(tmp_path, synthetic_video):
     """The video is 10 s."""
+    from moment_miner.calibrate import load_rate
     from moment_miner.store import SegmentStore
     data_dir = tmp_path / "mm_data"
 
@@ -973,10 +974,12 @@ def test_index_max_duration_leaves_a_longer_video_for_a_later_run(tmp_path, synt
     assert "0 segments, 1 longer than --max-duration left out" in r.output
     assert "estimate: 0 video(s)" in r.output and "'too_long': 1" in r.output
     assert SegmentStore(data_dir, "mock").count() == 0
+    measured = load_rate(data_dir, "mock")["segments"]
     r = index("--max-duration", "10")
     assert r.exit_code == 0, r.output
     indexed = SegmentStore(data_dir, "mock").count()
     assert indexed > 0
+    assert load_rate(data_dir, "mock")["segments"] == measured + indexed
     r = index("--max-duration", "5", "--no-estimate")
     assert r.exit_code == 0, r.output
     assert SegmentStore(data_dir, "mock").count() == indexed

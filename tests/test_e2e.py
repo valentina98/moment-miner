@@ -1,6 +1,7 @@
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -242,6 +243,33 @@ def test_a_video_whose_speech_cannot_be_read_is_indexed_by_its_picture(tmp_path,
     manifest.reset(tmp_path / "archive", "mock")
     index_pending(manifest, store, MockBackend(), log=lambda *_: None)
     assert len(manifest.not_transcribed()) == 1
+
+
+@requires_ffmpeg
+def test_the_time_of_a_video_is_counted_without_its_speech(tmp_path, monkeypatch):
+    import moment_miner.asr
+
+    clock = [0.0]
+
+    def transcribe(*args, **kwargs):
+        clock[0] += 100
+        return []
+
+    def embed(frames):
+        clock[0] += 5
+        return MockBackend().embed_segment(frames)
+
+    monkeypatch.setattr(moment_miner.asr, "transcribe", transcribe)
+    monkeypatch.setattr(indexer, "time", SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    backend = MockBackend()
+    monkeypatch.setattr(backend, "embed_segment", embed)
+    _video(tmp_path / "archive" / "a.mp4", 10, sound=10)
+    manifest, store = Manifest(tmp_path / "mm.db"), SegmentStore(tmp_path / "data", "mock")
+    manifest.scan(tmp_path / "archive")
+    timed = []
+    index_pending(manifest, store, backend, timed=lambda *video: timed.append(video),
+                  log=lambda *_: None)
+    assert timed == [(2, 10.0)]
 
 
 def test_a_drive_gone_during_the_estimate_leaves_every_video_to_do(tmp_path):

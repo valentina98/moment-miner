@@ -122,7 +122,7 @@ def help_cmd(ctx, command):
               help="Re-process videos even if already indexed.")
 @click.option("--estimate/--no-estimate", default=True, show_default=True,
               help="Print an ETA first. The first run on a machine measures its "
-                   "speed once on 24 s of the first video (`mm calibrate`).")
+                   "speed on 24 s of the first video (`mm calibrate`).")
 @click.option("--skip", multiple=True, metavar="PATTERN",
               help="Leave out videos matching PATTERN, written as in .gitignore and "
                    "matched against the path under FOLDER: `edited/`, `2M4A7515.MP4`, "
@@ -151,6 +151,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
     """
     from tqdm import tqdm
 
+    from .calibrate import add_indexed
     from .captions import CAPTIONS_DB, CaptionCache
     from .embeddings import get_backend
     from .indexer import add_speech, index_pending, index_settings, refresh_segments
@@ -243,6 +244,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
             failed=failed,
             max_duration=max_duration,
             kept=kept,
+            timed=lambda segments, seconds: add_indexed(data_dir, be.name, segments, seconds),
             gone=gone,
         )
     minutes = (time.time() - started) / 60
@@ -360,9 +362,9 @@ class _PaidRun:
 
 def _rate(data_dir, be, video):
     """This machine's index speed with `be`, measured on `video` the first time."""
-    from .calibrate import calibrate, load_rate
+    from .calibrate import calibrate, load_speed
 
-    rate = load_rate(data_dir, be.name)
+    rate = load_speed(data_dir, be.name)
     if rate is None:
         click.echo("calibrating: first index on this machine, measuring its "
                    "speed once (about a minute)...")
@@ -426,11 +428,16 @@ def _estimate(data_dir, be, pending, window, stride, asr, max_duration=None):
     """The ETA line, the segment count the progress bar fills, and the files
     whose probe failed here, which the index pass marks failed without waiting
     on the same hung probe a second time."""
+    from tqdm import tqdm
+
     from .calibrate import estimate
 
     try:
         rate = _rate(data_dir, be, pending[0]["path"])
-        segments, seconds, eta, failed, too_long = estimate(pending, rate, window, stride,
+        # Seconds for a folder, an hour for an archive on an external drive.
+        lengths = tqdm(pending, desc="reading how long each video is", unit="video", delay=3,
+                       leave=False, dynamic_ncols=True)
+        segments, seconds, eta, failed, too_long = estimate(lengths, rate, window, stride,
                                                             max_duration)
     except Exception as e:
         click.echo(f"estimate: unavailable ({e})")
@@ -453,7 +460,9 @@ def calibrate(data_dir, video, backend):
     """Measure this machine's index speed on the first seconds of VIDEO.
 
     Pick a video from the camera you index most. `mm index` runs this by
-    itself on the first video it indexes; run it again after a hardware change.
+    itself on the first video it indexes, and every video indexed later corrects
+    the speed. Run it again when the old speed no longer counts, as after an
+    update that makes indexing faster.
     """
     from .calibrate import calibrate as run
     from .embeddings import get_backend
