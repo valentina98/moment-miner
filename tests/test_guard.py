@@ -4,6 +4,8 @@ import os
 import re
 import resource
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 from click.testing import CliRunner
@@ -276,3 +278,82 @@ def test_a_text_file_is_written_through_a_link(tmp_path):
     guard.write_text(tmp_path / "labels.csv", "query,video\n")
     assert (tmp_path / "labels.csv").is_symlink()
     assert (tmp_path / "real.csv").read_text() == "query,video\n"
+
+
+BUSY = "Error: another mm command is working on "
+
+
+@pytest.mark.parametrize("work, command", [
+    ("index", ["index", "{videos}", "--backend", "mock", "--no-asr"]),
+    ("index", ["calibrate", "{videos}/a.mp4", "--backend", "mock"]),
+    ("index", ["prune", "--yes"]),
+    ("index", ["caption", "{videos}", "--backend", "mock", "--model", "mock"]),
+    ("paid", ["caption", "{videos}", "--backend", "mock", "--model", "mock"]),
+    ("paid", ["mark", "{videos}", "--backend", "mock", "--model", "mock"]),
+])
+def test_a_second_command_on_a_data_folder_ends_at_once(tmp_path, work, command):
+    videos = tmp_path / "videos"
+    videos.mkdir()
+    (videos / "a.mp4").write_bytes(b"not a video")
+    command = [a.format(videos=videos) for a in command]
+    first = guard.Lock(tmp_path / "data", work)
+    assert first.take()
+    result = _mm(tmp_path, *command)
+    assert result.exit_code == 1 and result.output.count("\n") == 1
+    assert result.output.startswith(BUSY + str(tmp_path / "data"))
+    assert not (tmp_path / "data" / "manifest.db").exists()
+    first.release()
+    for _ in range(2):  # Each one gives the lock back when it ends.
+        assert BUSY not in _mm(tmp_path, *command).output
+
+
+@requires_ffmpeg
+def test_reading_and_cutting_go_on_beside_an_index_and_a_paid_run(tmp_path, synthetic_video):
+    index = ["index", str(synthetic_video.parent), "--backend", "mock", "--no-asr", "--no-estimate"]
+    for args in (index, ["caption", str(synthetic_video.parent), "--backend", "mock",
+                         "--model", "mock"]):
+        assert _mm(tmp_path, *args).exit_code == 0
+    (tmp_path / "data" / "labels.csv").write_text(
+        f"query,video,start,end\ntest,{synthetic_video.name},1,2\n")
+    (tmp_path / "prompts").write_text("vault\n")
+    held = [guard.Lock(tmp_path / "data", work) for work in ("index", "paid")]
+    assert all(lock.take() for lock in held)
+    projects = tmp_path / "projects"
+    for args in (["status"], ["search", "test", "--backend", "mock", "-o", str(projects)],
+                 ["eval", "--backend", "mock"], ["caption-export"],
+                 ["probe", str(tmp_path / "prompts"), "--backend", "mock"],
+                 ["shorten", str(synthetic_video.parent)]):
+        result = _mm(tmp_path, *args)
+        assert result.exit_code == 0, (args, result.output)
+    result = _mm(tmp_path, "cut", *map(str, projects.glob("*.llc")))
+    assert result.exit_code == 0, result.output
+    for lock in held:
+        lock.release()
+
+
+def test_a_killed_command_leaves_no_lock_behind(tmp_path):
+    first = subprocess.Popen(
+        [sys.executable, "-c", "import sys, time; from moment_miner.guard import Lock; "
+         "lock = Lock(sys.argv[1], 'index'); print(lock.take(), flush=True); time.sleep(60)",
+         str(tmp_path)], stdout=subprocess.PIPE, text=True)
+    assert first.stdout.readline() == "True\n"
+    lock = guard.Lock(tmp_path, "index")
+    assert not lock.take()
+    first.kill()
+    first.communicate()
+    assert lock.take()
+    lock.release()
+    assert [p.name for p in tmp_path.iterdir()] == ["index.lock"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+def test_a_read_only_data_folder_needs_no_lock(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    Manifest(data / "manifest.db").conn.close()
+    data.chmod(0o555)
+    try:
+        result = _mm(tmp_path, "prune")
+    finally:
+        data.chmod(0o755)
+    assert result.exit_code == 0 and result.output.startswith("nothing to prune")

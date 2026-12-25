@@ -366,7 +366,7 @@ def _read_only(monkeypatch):
 
     connect = sqlite3.connect
     monkeypatch.setattr("moment_miner.captions.sqlite3.connect",
-                        lambda path: connect(f"file:{path}?mode=ro", uri=True))
+                        lambda path, **kwargs: connect(f"file:{path}?mode=ro", uri=True, **kwargs))
 
 
 @requires_ffmpeg

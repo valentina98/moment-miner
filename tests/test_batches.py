@@ -3,12 +3,16 @@ import http.server
 import json
 import sqlite3
 import threading
+import time
 import types
 
 import pytest
+from click.testing import CliRunner
 
-from moment_miner import batches
+from moment_miner import batches, indexer
 from moment_miner.captions import CaptionCache
+from moment_miner.cli import main
+from moment_miner.guard import Lock
 
 from .conftest import requires_ffmpeg
 from .test_captions import CAPTION, _add_first_video, _bought, _five_segments, _fts, _indexed, _mm
@@ -482,3 +486,58 @@ def test_what_is_on_the_way_is_kept_by_caption_set(tmp_path, monkeypatch):
                 "INSERT OR REPLACE INTO batched VALUES ('m', '0', 'a', 'v:0.0', 0, 8, 8, 'x', 'y', 0.1)")
             b.buy(types.SimpleNamespace(batch_ended=lambda batch: b.forget(batch) or ended), [], 1.0)
             assert b.on_the_way() == {} and not b.bought
+
+
+@requires_ffmpeg
+def test_an_index_can_run_while_a_batch_is_on_the_way_and_a_second_caption_cannot(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _, store = _indexed(tmp_path, synthetic_video)
+    api.ended = False
+    data, seen = tmp_path / "data", {}
+
+    def meanwhile(_):
+        # Another window gives the first segment, whose caption is on the way, another end.
+        seen["index"] = CliRunner().invoke(main, [
+            "--data-dir", str(data), "index", str(synthetic_video.parent), "--backend", "mock",
+            "--window", "4", "--stride", "4", "--no-asr", "--no-estimate", "--yes"])
+        for args in ([], ["--batch"]):
+            seen["caption", *args] = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, *args)
+        api.ended = True
+        seen["lock"] = Lock(data, "index")
+        assert seen["lock"].take()
+
+    monkeypatch.setattr(batches, "time", types.SimpleNamespace(sleep=meanwhile))
+    # The index is taken when the captions are here: the run waits for it.
+    monkeypatch.setattr(indexer, "time", types.SimpleNamespace(
+        time=time.time, monotonic=time.monotonic, sleep=lambda _: seen["lock"].release()))
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert seen["index"].exit_code == 0, seen["index"].output
+    for name in (("caption",), ("caption", "--batch")):
+        assert seen[name].output.startswith("Error: another mm command is working on ")
+    assert len(api.sent) == 2
+    assert "they go into search once the other mm command" in result.output
+    # The captions are of other time spans than the segments there are now.
+    assert result.exit_code == 1 and "'captioned': 0" in result.output
+    assert store.count() == 3 and not _fts(store, "vault")
+    with contextlib.closing(sqlite3.connect(data / "captions.db")) as db:
+        assert db.execute("SELECT count(DISTINCT id) FROM captions").fetchone()[0] == 2
+
+
+def test_a_batch_that_brings_nothing_does_not_wait_for_a_running_index(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    other = Lock(tmp_path / "data", "index")
+
+    def fails(*_, **__):
+        assert other.take()
+        raise RuntimeError("the batch is gone")
+
+    def waits(_):
+        raise AssertionError("waited")
+
+    monkeypatch.setattr(batches.Batches, "buy", fails)
+    monkeypatch.setattr(indexer, "time", types.SimpleNamespace(
+        time=time.time, monotonic=time.monotonic, sleep=waits))
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    other.release()
+    assert result.exit_code == 1 and "Error: the batch is gone" in result.output

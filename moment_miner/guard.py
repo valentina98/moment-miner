@@ -117,3 +117,33 @@ def check_database(conn: sqlite3.Connection) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     with conn:
         conn.execute(f"PRAGMA user_version = {version}")
+
+
+class Lock:
+    """Held by the one command that may do one kind of work in a data folder.
+
+    SQLite's lock on an empty file: it goes with the process, however that
+    ends, and works wherever the databases beside it do. Where the file cannot
+    be made, as in a read-only folder, the command runs without the lock."""
+
+    def __init__(self, data_dir, name: str):
+        self.path = writable(Path(data_dir) / f"{name}.lock")
+        self.conn = None
+
+    def take(self) -> bool:
+        """False while another command holds it."""
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.conn = sqlite3.connect(self.path, timeout=0, isolation_level=None)
+            # A kill would leave a journal beside the file.
+            self.conn.execute("PRAGMA journal_mode = OFF")
+            self.conn.execute("BEGIN EXCLUSIVE")
+        except (OSError, sqlite3.Error) as e:
+            self.release()
+            return getattr(e, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY
+        return True
+
+    def release(self) -> None:
+        if self.conn:
+            self.conn.close()
+            self.conn = None

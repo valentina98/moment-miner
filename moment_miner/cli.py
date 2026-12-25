@@ -42,6 +42,18 @@ def main(ctx, data_dir):
     ctx.call_on_close(guard.disarm)
 
 
+def _alone(data_dir, work: str) -> guard.Lock:
+    """End this command if another one does the same `work` in the data folder:
+    "index", which writes the index, or "paid", which buys for captions.db."""
+    lock = guard.Lock(data_dir, work)
+    if not lock.take():
+        raise click.ClickException(
+            f"another mm command is working on {on_host(data_dir)}; run this one again when it "
+            "has ended, or stop that one first: what it has done is kept")
+    click.get_current_context().call_on_close(lock.release)
+    return lock
+
+
 def _ranker_names() -> list[str]:
     from .rankers import ranker_names
 
@@ -156,6 +168,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
     from .embeddings import get_backend
     from .indexer import add_speech, index_pending, index_settings, refresh_segments
 
+    _alone(data_dir, "index")
     try:
         captions = CaptionCache(data_dir) if (data_dir / CAPTIONS_DB).exists() else None
     except RuntimeError as e:
@@ -467,6 +480,7 @@ def calibrate(data_dir, video, backend):
     from .calibrate import calibrate as run
     from .embeddings import get_backend
 
+    _alone(data_dir, "index")
     run(data_dir, get_backend(backend), video, log=click.echo)
 
 
@@ -621,6 +635,8 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
     except (ValueError, OSError) as e:
         # An unknown model or prompt, or a prompt file that cannot be read.
         raise click.BadParameter(str(e), param_hint="--model / --caption-prompt") from e
+    _alone(data_dir, "paid")
+    index_lock = _alone(data_dir, "index")
     store = SegmentStore(data_dir, backend)
     paid = None if model == "mock" else _PaidRun(
         data_dir, caption_backend, lambda stills: f"{model} captions of {mode(stills)} stills",
@@ -633,7 +649,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             data_dir=data_dir, caption_set=caption_set,
             stills_per_second=stills_per_second,
             force=force, only_marked=only_marked, batch=batch, drop_batch=drop_batch,
-            log=click.echo,
+            index_lock=index_lock, log=click.echo,
             confirm=paid and (lambda stills: paid.confirm(
                 f"{len(stills)} captions by {model} from {sum(stills)} stills", stills)),
             answered=paid and paid.answered,
@@ -708,6 +724,7 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, f
             model, allow_paid=allow_paid, paid_budget_usd=paid_budget_usd)
     except (ValueError, OSError) as e:
         raise click.BadParameter(str(e), param_hint="--model") from e
+    _alone(data_dir, "paid")
     paid = None if model == "mock" else _PaidRun(
         data_dir, mark_backend, lambda _: f"{model} marks", paid_budget_usd, yes,
         lambda n: model_price(model, n))
@@ -1343,6 +1360,7 @@ def prune(data_dir, folder, yes):
     captions stay in the cache. FOLDER limits it to the videos under it.
     Indexes nothing and deletes no file.
     """
+    _alone(data_dir, "index")
     manifest = Manifest(data_dir / "manifest.db")
     known = manifest.paths(folder)
     missing = [p for p in known if _is_gone(p)]
