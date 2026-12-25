@@ -1,6 +1,6 @@
 # Captioning segments
 
-`mm caption FOLDER --model <model>` writes one sentence per indexed segment into the searchable text, without re-embedding. This is what makes a silent clip findable by word. `mm index` never captions.
+`mm caption FOLDER --model <model>` writes one sentence per indexed segment into the searchable text, without re-embedding. This is what makes a silent clip findable by word. `mm index` never captions; [`mm index-and-caption`](#index-and-caption-in-one-run) does both.
 
 ## Why
 
@@ -19,6 +19,21 @@ They are separate files on purpose. **Captions are machine-written indexed conte
 Columns: `caption_set,id,video_id,t0,t1,axis,item,value,model,written`, every value plain text. A list such as `things` has one row per item, numbered in `item`; an axis the prompt did not ask has no row. An axis no longer in use keeps its rows, because they were paid for: no search reads them, and `mm caption-drop AXIS` deletes them after asking. `mm caption-export SET` writes one set as `SET.csv`, one line per caption with a column per axis, for use outside the tool; nothing in the tool reads CSV captions.
 
 Captions are read back on every pass. `mm caption` buys only segments that don't have one, unless `--force`. `mm index`, `--reindex` included, spends nothing and puts each segment's stored caption into its searchable text, also after a video was renamed or moved. A caption belongs to its time span: with another `--window` the segments start without captions, and `mm caption` stops before it would replace the old ones. `--force` replaces them; `--caption-set NAME` keeps the new ones apart. This is why the cache sits beside the index rather than in it: a caption costs money, so re-indexing, a model change, `mm prune` or a deleted index never touches `captions.db`.
+
+## Index and caption in one run
+
+`mm index-and-caption FOLDER` does what `mm index` and then `mm caption` do for a folder and all its subfolders, and reads each video once instead of twice:
+
+```bash
+make index-and-caption ARGS="--no-asr --batch --allow-paid --paid-budget-usd 2"
+```
+
+- **One question, at the start**, with the time and the cost of everything there is to do. `--yes` skips it. Videos indexed earlier that lack captions are part of it and get theirs at the end.
+- **Captions that fail do not stop the indexing.** Without a key, with the budget spent or without a connection, the videos are indexed all the same, and the run ends with what is missing and exit code 1. The same command or `mm caption` buys that later, and nothing twice.
+- **With `--batch`** the requests are sent during the run and fetched at its end. A run stopped before that leaves them to the next one with `--batch`.
+- **The options are those of the two commands**, and a profile's `index:` and `caption:` sections both count; only a `yes: true` has to stand in a section `index-and-caption:` of its own. What is about segments indexed earlier, such as `--force` and `--only-marked`, stays with `mm caption`.
+
+The vectors are the same to the byte as those of `mm index`, and the stills are the frames `mm caption` would send. They stay in memory until their caption has been asked for, and none is written to disk.
 
 ## The method
 

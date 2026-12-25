@@ -1,0 +1,372 @@
+"""`mm index-and-caption`: both commands' work from one reading of each video."""
+import subprocess
+import time
+import types
+
+import numpy as np
+import pytest
+from click.testing import CliRunner
+
+from moment_miner import alongside, batches, calibrate, frames, indexer
+from moment_miner.captions import CaptionCache, MockCaptionBackend, still_times
+from moment_miner.cli import main
+from moment_miner.manifest import Manifest
+from moment_miner.store import SegmentStore
+
+from .conftest import requires_ffmpeg
+from .test_batches import _succeeded, api  # noqa: F401
+from .test_captions import (CAPTION, SPEND_LIMIT, FailsAt, Recording, Refuses, _api, _bought,
+                            _error, _fts, _mm)
+
+pytestmark = requires_ffmpeg
+BOTH = "index-and-caption"
+
+
+@pytest.fixture
+def archive(tmp_path):
+    """Two videos in subfolders: five segments and two, the last of each off
+    the grid that one pass over the video takes the others from."""
+    for name, seconds in (("a/b/long.mp4", 23.4), ("c/short.mp4", 10.4)):
+        path = tmp_path / "archive" / name
+        path.parent.mkdir(parents=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        f"testsrc2=duration={seconds}:size=800x450:rate=15",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", str(path)],
+                       check=True, capture_output=True)
+    return tmp_path / "archive"
+
+
+def _both(monkeypatch, tmp_path, folder, *args, **kwargs):
+    # Measured already, so that no run indexes a sample first.
+    if not (tmp_path / "data" / "calibration.json").exists():
+        calibrate._store(tmp_path / "data", "mock", calibrate._speed(100, 100.0))
+    return _mm(monkeypatch, tmp_path, BOTH, folder, "--no-asr", *args, **kwargs)
+
+
+def _rows(data_dir):
+    return {r["id"]: r for r in SegmentStore(data_dir, "mock").table.to_arrow().to_pylist()}
+
+
+def _captions(tmp_path):
+    return CaptionCache(tmp_path / "data").rows()
+
+
+def _with(monkeypatch, backend):
+    monkeypatch.setattr("moment_miner.captions.get_caption_backend", lambda *a, **k: backend)
+    return backend
+
+
+# --- the command ----------------------------------------------------------
+
+def test_the_index_and_the_captions_are_those_of_the_two_commands(archive, tmp_path, monkeypatch):
+    calibrate._store(tmp_path / "two" / "data", "mock", calibrate._speed(100, 100.0))
+    for command, *args in (("index", "--no-asr"), ("caption", "--model", "mock")):
+        result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "two" / "data"), command,
+                                           str(archive), "--backend", "mock", *args])
+        assert result.exit_code == 0, result.output
+    # Each caption comes from the pass itself, and none by a seek afterwards.
+    monkeypatch.setattr(indexer, "extract_stills", lambda *a: pytest.fail("read a second time"))
+    result = _both(monkeypatch, tmp_path, archive, "--model", "mock")
+    assert result.exit_code == 0, result.output
+    two, one = _rows(tmp_path / "two" / "data"), _rows(tmp_path / "data")
+    assert len(two) == 7 and one == two
+    assert _captions(tmp_path) == CaptionCache(tmp_path / "two" / "data").rows()
+    assert len(_fts(SegmentStore(tmp_path / "data", "mock"), "mock")) == 7
+    assert "captions: 7 bought while the videos were indexed" in result.output
+    # No picture is left behind.
+    assert (sorted(p.name for p in (tmp_path / "data").iterdir())
+            == sorted(p.name for p in (tmp_path / "two" / "data").iterdir()))
+
+
+def test_the_pictures_a_caption_is_asked_with_are_those_of_a_seek(archive, tmp_path, monkeypatch):
+    asked = []
+
+    class Sees(MockCaptionBackend):
+        def caption(self, stills, span):
+            asked.append((stills, span))
+            return super().caption(stills, span)
+
+    _with(monkeypatch, Sees())
+    turned = archive / "c" / "short.mp4"
+    Manifest(tmp_path / "data" / "manifest.db").scan(archive)
+    Manifest(tmp_path / "data" / "manifest.db").set_rotation(str(turned), 90)
+    assert _both(monkeypatch, tmp_path, archive).exit_code == 0
+    want = [frames.extract_stills(str(path), still_times(*span), 640, by)
+            for path, by, seconds in ((archive / "a/b/long.mp4", None, 23.4), (turned, 90, 10.4))
+            for span in indexer.windows(seconds)]
+    assert [s.shape for s, _ in asked] == [(8, 360, 640, 3)] * 5 + [(8, 640, 360, 3)] * 2
+    assert all(np.array_equal(got, w) for (got, _), w in zip(asked, want, strict=True))
+
+
+def test_one_question_names_the_time_and_the_cost_of_all_there_is_to_do(
+        archive, tmp_path, monkeypatch):
+    index = ["--data-dir", str(tmp_path / "data"), "index", str(archive / "c"), "--backend", "mock"]
+    calibrate._store(tmp_path / "data", "mock", calibrate._speed(100, 100.0))
+    assert CliRunner().invoke(main, [*index, "--no-asr"]).exit_code == 0
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        no = _both(monkeypatch, tmp_path, archive, answer="n\n")
+        assert no.exit_code == 1 and seen == [] and len(_rows(tmp_path / "data")) == 2
+        yes = _both(monkeypatch, tmp_path, archive, answer="y\n")
+    assert yes.exit_code == 0, yes.output
+    for out in (no.output, yes.output):
+        assert out.count("[y/N]") == 1 and "Go on, and spend up to $1? [y/N]" in out
+        assert "estimate: 1 video(s), 0.4 min of video, 5 segments, ~0.1 min" in out
+        assert "estimate: 7 captions by claude-haiku-5-5 from 56 stills" in out
+    # The two of the video indexed earlier come at the end of the same run.
+    assert len(seen) == 7 and len(_captions(tmp_path)) == 7
+    assert "captions: 5 bought while the videos were indexed" in yes.output
+    assert "'captioned': 2" in yes.output
+
+    priced = _both(monkeypatch, tmp_path, archive, "--caption-set", "other", "--reindex",
+                   answer="n\n")
+    assert "7 captions by claude-haiku-5-5 from 56 stills for set 'other'" in priced.output
+    assert "under $0.01, bought while the videos are read, by what earlier runs" in priced.output
+
+
+def test_what_else_there_is_to_do_is_part_of_the_one_question(archive, tmp_path, monkeypatch):
+    calibrate._store(tmp_path / "data", "mock", calibrate._speed(100, 100.0))
+    base = ["--data-dir", str(tmp_path / "data"), BOTH, str(archive), "--backend", "mock",
+            "--model", "mock"]
+    assert CliRunner().invoke(main, [*base, "--no-asr"]).exit_code == 0
+    before = _rows(tmp_path / "data")
+    again = [*base, "--no-asr", "--stride", "2", "--caption-set", "other"]
+    result = CliRunner().invoke(main, again, input="n\n")
+    assert result.exit_code == 1 and result.output.count("[y/N]") == 1
+    assert "2 video(s) need indexing again" in result.output and "Go on? [y/N]" in result.output
+    assert _rows(tmp_path / "data") == before
+    unattended = CliRunner().invoke(main, again)
+    assert "no answer, so nothing was indexed; --yes" in unattended.output
+    assert CliRunner().invoke(main, again, input="y\n").exit_code == 0
+    assert len(_rows(tmp_path / "data")) > len(before)
+
+
+def test_captions_of_another_window_are_not_replaced(archive, tmp_path, monkeypatch):
+    assert _both(monkeypatch, tmp_path, archive, "--model", "mock").exit_code == 0
+    before = _rows(tmp_path / "data")
+    result = _both(monkeypatch, tmp_path, archive, "--model", "mock", "--window", "16")
+    assert result.exit_code == 1 and "holds captions of another --window" in result.output
+    assert _rows(tmp_path / "data") == before
+
+
+# --- captions fail on their own -------------------------------------------
+
+def test_without_a_key_the_videos_are_indexed_and_the_captions_bought_later(
+        archive, tmp_path, monkeypatch):
+    calibrate._store(tmp_path / "data", "mock", calibrate._speed(100, 100.0))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    args = ["--data-dir", str(tmp_path / "data"), BOTH, str(archive), "--backend", "mock",
+            "--no-asr", "--allow-paid", "--paid-budget-usd", "1"]
+    result = CliRunner().invoke(main, args, input="n\n")
+    assert "Index the videos without captions? [y/N]" in result.output
+    assert result.exit_code == 1 and not SegmentStore(tmp_path / "data", "mock").count()
+    result = CliRunner().invoke(main, [*args, "--yes"])
+    assert result.exit_code == 1 and "no ANTHROPIC_API_KEY" in result.output
+    assert "7 segment(s) have no caption" in result.output and len(_rows(tmp_path / "data")) == 7
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        assert _mm(monkeypatch, tmp_path, "caption", archive).exit_code == 0
+    assert len(seen) == 7
+
+
+@pytest.mark.parametrize("trouble, says", [
+    (_error(401, "authentication_error", "invalid x-api-key"), "refused ANTHROPIC_API_KEY"),
+    (SPEND_LIMIT, "a spend limit ran out")])
+def test_a_refusal_in_the_middle_costs_only_the_captions_after_it(
+        archive, tmp_path, monkeypatch, trouble, says):
+    with _api(monkeypatch, _bought(CAPTION), _bought(CAPTION), trouble) as seen:
+        result = _both(monkeypatch, tmp_path, archive)
+    # The one refused, and one more at the end of the run.
+    assert len(seen) == 4, result.output
+    assert result.exit_code == 1 and says in result.output
+    assert "'indexed': 2, 'errors': 0" in result.output
+    assert "5 segment(s) have no caption" in result.output
+    # What was bought is in the index already.
+    assert len(_fts(SegmentStore(tmp_path / "data", "mock"), "vault")) == 2
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        assert _both(monkeypatch, tmp_path, archive).exit_code == 0
+    assert len(seen) == 5 and len(_captions(tmp_path)) == 7
+
+
+def test_the_budget_ends_the_captions_and_not_the_indexing(archive, tmp_path, monkeypatch):
+    # $0.50 each, and the budget is $1.
+    with _api(monkeypatch, _bought(CAPTION, 1_000_000)) as seen:
+        result = _both(monkeypatch, tmp_path, archive)
+    assert len(seen) == 2 and "spent: $1.0000" in result.output
+    assert result.exit_code == 1 and "--paid-budget-usd 1 is reached" in result.output
+    assert len(_rows(tmp_path / "data")) == 7 and len(_captions(tmp_path)) == 2
+
+
+def test_without_a_connection_the_indexing_goes_on(archive, tmp_path, monkeypatch):
+    monkeypatch.setattr(alongside, "STOP_AFTER", 3)
+    down = _with(monkeypatch, FailsAt(*range(1, 100)))
+    result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == 1 and "3 requests failed in a row" in result.output
+    assert len(_rows(tmp_path / "data")) == 7 and _captions(tmp_path) == []
+    assert "7 segment(s) have no caption" in result.output
+    assert down.spent_usd == 0
+
+
+def test_a_connection_that_comes_back_leaves_nothing_to_do(archive, tmp_path, monkeypatch):
+    monkeypatch.setattr(alongside, "STOP_AFTER", 3)
+    _with(monkeypatch, FailsAt(2, 3, 4))
+    result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == 0, result.output
+    assert "captions: 1 bought while" in result.output and "'captioned': 6" in result.output
+    assert len(_captions(tmp_path)) == 7
+
+
+def test_captions_that_cannot_be_stored_are_not_bought_again(archive, tmp_path, monkeypatch):
+    import sqlite3
+
+    seen = _with(monkeypatch, Recording())
+
+    def full(*a):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(CaptionCache, "put", full)
+    result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == 1 and "disk is full" in result.output
+    assert len(seen.shapes) == 1 and len(_rows(tmp_path / "data")) == 7
+
+
+def test_a_run_that_is_stopped_keeps_what_it_asked_for_and_goes_on_there(
+        archive, tmp_path, monkeypatch):
+    slow = _with(monkeypatch, Recording())
+    ask = slow.caption
+
+    def answers_late(stills, span):
+        time.sleep(0.5)
+        return ask(stills, span)
+
+    slow.caption = answers_late
+    from moment_miner.embeddings.mock import MockBackend
+
+    embed, calls = MockBackend.embed_segment, []
+
+    def interrupted(self, pictures):
+        calls.append(1)
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+        return embed(self, pictures)
+
+    monkeypatch.setattr(MockBackend, "embed_segment", interrupted)
+    result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == 1 and "done:" not in result.output
+    # The third was on its way when the run was stopped.
+    assert len(slow.shapes) == 3 and len(_captions(tmp_path)) == 3
+    result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == 0, result.output
+    assert len(slow.shapes) == 7 and len(_captions(tmp_path)) == 7
+    # And a run with nothing left to do buys nothing.
+    _with(monkeypatch, Refuses())
+    result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == 0 and "estimate" not in result.output
+
+
+def test_identical_videos_are_captioned_once(archive, tmp_path, monkeypatch):
+    (archive / "copy.mp4").write_bytes((archive / "c" / "short.mp4").read_bytes())
+    seen = _with(monkeypatch, Recording())
+    assert _both(monkeypatch, tmp_path, archive).exit_code == 0
+    assert len(seen.shapes) == 7
+
+
+def test_waiting_for_captions_does_not_make_the_index_look_slow(archive, tmp_path, monkeypatch):
+    slow = _with(monkeypatch, Recording())
+    ask = slow.caption
+    slow.caption = lambda stills, span: (time.sleep(1.5), ask(stills, span))[1]
+    calibrate._store(tmp_path / "data", "mock", calibrate._speed(1, 0.1))
+    started = time.monotonic()
+    assert _both(monkeypatch, tmp_path, archive).exit_code == 0
+    took = time.monotonic() - started
+    measured = calibrate.load_speed(tmp_path / "data", "mock")
+    assert measured["segments"] == 8 and measured["seconds"] < took - 6
+
+
+# --- in batches -----------------------------------------------------------
+
+def test_batches_are_sent_during_the_run_and_fetched_at_its_end(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    monkeypatch.setattr(batches, "MAX_BATCH_BYTES", 0)  # each caption in a batch of its own
+    indexed = []
+    forget = Manifest.mark_done
+    monkeypatch.setattr(Manifest, "mark_done", lambda self, path, *a, **k: (
+        indexed.append((path, len(api.sent))), forget(self, path, *a, **k))[1])
+    result = _both(monkeypatch, tmp_path, archive, "--batch")
+    assert result.exit_code == 0, result.output
+    # When a video is done, all but its last caption have been sent.
+    assert [n for _, n in indexed] == [4, 6] and len(api.sent) == 7
+    assert "'captioned': 7" in result.output and len(_captions(tmp_path)) == 7
+    assert "sent by an earlier run" not in result.output
+    assert len(_fts(SegmentStore(tmp_path / "data", "mock"), "vault")) == 7
+    assert result.output.count("[y/N]") == 0
+
+
+def test_the_next_run_fetches_the_batches_of_one_that_was_stopped(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    monkeypatch.setattr(batches, "time", types.SimpleNamespace(
+        sleep=lambda _: (_ for _ in ()).throw(KeyboardInterrupt)))
+    api.ended = False
+    assert _both(monkeypatch, tmp_path, archive, "--batch").exit_code == 1
+    assert len(api.sent) == 7 and _captions(tmp_path) == []
+    assert len(_rows(tmp_path / "data")) == 7
+    api.ended = True
+    result = _both(monkeypatch, tmp_path, archive, "--batch")
+    assert result.exit_code == 0, result.output
+    assert "7 captions sent by an earlier run are on the way" in result.output
+    assert len(api.sent) == 7 and len(_captions(tmp_path)) == 7
+
+
+def test_what_a_batch_lacks_is_asked_for_once_more(archive, tmp_path, monkeypatch, api):  # noqa: F811
+    api.answer = lambda n: _succeeded("only one part" if n == 2 else CAPTION)
+    result = _both(monkeypatch, tmp_path, archive, "--batch")
+    assert result.exit_code == 0, result.output
+    assert len(api.sent) == 8 and len(_captions(tmp_path)) == 7
+
+
+def test_a_budget_that_is_all_on_its_way_does_not_hold_up_the_indexing(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    from moment_miner.captions import ClaudeCaptionBackend
+
+    monkeypatch.setattr(ClaudeCaptionBackend, "batch_request", (
+        lambda self, stills, span, real=ClaudeCaptionBackend.batch_request: (
+            real(self, stills, span)[0], 0.4)))
+    monkeypatch.setattr(ClaudeCaptionBackend, "batch_ended", lambda self, batch: (
+        SegmentStore(tmp_path / "data", "mock").count() == 7))
+    result = _both(monkeypatch, tmp_path, archive, "--batch")
+    assert result.exit_code == 0, result.output
+    # Two at a time may cost $0.80 of $1.
+    assert [len(b) for b in api.batches.values()] == [2, 2, 2, 1]
+    assert len(_captions(tmp_path)) == 7
+
+
+def test_after_a_batch_that_may_have_been_sent_no_more_are_bought(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    monkeypatch.setattr(batches, "MAX_BATCH_BYTES", 0)
+    api.create_status = [200, None]
+    result = _both(monkeypatch, tmp_path, archive, "--batch")
+    assert result.exit_code == 1 and "It may have been made all the same" in result.output
+    assert len(api.sent) == 1 and len(_rows(tmp_path / "data")) == 7
+
+
+# --- profiles -------------------------------------------------------------
+
+def test_a_profile_for_the_two_commands_holds_for_both_at_once(archive, tmp_path, monkeypatch):
+    from .test_profiles import _own
+
+    _own(tmp_path / "data", "mine", "index:\n  asr: false\n  skip: [c/]\n  yes: true\n"
+                                    "caption:\n  model: mock\n  stills-per-second: 0.5\n")
+    seen = _with(monkeypatch, Recording())
+    calibrate._store(tmp_path / "data", "mock", calibrate._speed(100, 100.0))
+    result = CliRunner().invoke(main, [
+        "--data-dir", str(tmp_path / "data"), BOTH, str(archive), "--backend", "mock",
+        "--profile", "mine"])
+    assert result.exit_code == 0, result.output
+    assert [s[0] for s in seen.shapes] == [4] * 5
+    # A yes to indexing again is none to the spending.
+    monkeypatch.undo()
+    with _api(monkeypatch, _bought(CAPTION)) as asked:
+        result = CliRunner().invoke(main, [
+            "--data-dir", str(tmp_path / "data"), BOTH, str(archive), "--backend", "mock",
+            "--profile", "mine", "--model", "claude-haiku-5-5", "--allow-paid",
+            "--paid-budget-usd", "1", "--caption-set", "other"],
+            env={"ANTHROPIC_API_KEY": "sk-test"})
+    assert "Spend up to $1? [y/N]" in result.output and asked == []

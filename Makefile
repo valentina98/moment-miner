@@ -86,7 +86,7 @@ RUN = $(RUN_NO_KEYS) \
 	-e OPENAI_API_KEY \
 	-e TYPESAFE_API_KEY
 
-.PHONY: image dev-image test calibrate index caption mark shorten best rotate-suggest rotate search cut annotate eval status models prune probe serve shell
+.PHONY: image dev-image test calibrate index caption mark shorten best rotate-suggest rotate search cut annotate eval status models prune probe serve shell index-and-caption
 
 # The NVIDIA libraries are three quarters of the image, so they come only with GPUS.
 BASE_OPT = $(if $(GPUS),--build-arg BASE=cuda,)
@@ -120,6 +120,10 @@ ASK = $(if $(filter --yes,$(ARGS)),,-i)
 # ARGS=--yes spends without asking.
 caption: image
 	$(RUN) $(ASK) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
+
+# `index` and `caption` with each video read once; asks once, at the start.
+index-and-caption: image
+	$(RUN) $(ASK) $(IMAGE) index-and-caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
 
 # Finds the parts in which nothing is going on, for `shorten` and `mm caption --only-marked`.
 mark: image
