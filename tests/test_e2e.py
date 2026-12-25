@@ -632,3 +632,19 @@ def test_a_reindex_without_captioning_keeps_the_stored_captions(indexable, tmp_p
     index_pending(manifest, store, be, use_asr=False, captions=captions,
                   log=lambda *_: None)
     assert {s["text"] for s in store.segments()} == {"kong vault, one person, park, sunny, rail"}
+
+
+@requires_ffmpeg
+def test_a_stop_during_a_merge_leaves_the_video_done(tmp_path, synthetic_video, monkeypatch):
+    def stopped(table):
+        raise KeyboardInterrupt
+
+    be = MockBackend()
+    manifest = Manifest(tmp_path / "mm.db")
+    manifest.scan(synthetic_video.parent)
+    store = SegmentStore(tmp_path / "data", be.name)
+    monkeypatch.setattr("moment_miner.store._compact", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
+    assert store.count() == 2
+    assert not manifest.pending(index_settings(be.name))

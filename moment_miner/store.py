@@ -1,4 +1,5 @@
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import click
@@ -8,23 +9,49 @@ import pyarrow as pa
 from lancedb.index import FTS
 from lancedb.query import MatchQuery, MultiMatchQuery
 from lancedb.rerankers import RRFReranker
+from lancedb.table import CompactionOptions
 
 from .axes import Axes
 from .guard import writable
 
 COLUMNS = ["id", "video_id", "path", "t0", "t1", "text"]
+# Every write leaves a small file, every later write reads all of them, and
+# every version of the table lists them: without merging in between, the time
+# and the space of a long pass grow with the square of its videos.
+MERGE_EVERY = 50
+# A file of this many rows is not merged again, so a merge copies the last
+# videos and not the whole table.
+MERGED_ROWS = 10_000
+# How long a version stays once a newer one has replaced it. Longer than any one
+# read takes: a search that runs beside a pass reads the version it opened.
+KEEP_VERSIONS = timedelta(minutes=10)
 
 
+def _drop_after(table) -> timedelta:
+    """The age past which every version was replaced over KEEP_VERSIONS ago.
 
-def _compact(table):
+    LanceDB counts a version's age from its writing, and the last one of an
+    index left alone for a day is in use until this pass writes: so the newest
+    version older than KEEP_VERSIONS stays. KEEP_VERSIONS on top of its age,
+    because the merge comes first and the age is counted after it."""
+    ages = [datetime.now() - v["timestamp"] for v in table.list_versions()]
+    return KEEP_VERSIONS + min((a for a in ages if a > KEEP_VERSIONS), default=KEEP_VERSIONS)
+
+
+def _compact(store):
     """Compaction is upkeep, not part of what a pass writes: when LanceDB
-    refuses it, as it does while another `mm` writes the same table, the pass
-    still finishes and the next pass that writes compacts."""
+    refuses it, as it does while another `mm` writes the same table, or cannot
+    open the table, the pass still finishes and the next pass that writes
+    compacts."""
     try:
-        table.optimize()
+        table = store.table
+        table.optimize(
+            cleanup_older_than=_drop_after(table),
+            compaction_options=CompactionOptions(target_rows_per_fragment=MERGED_ROWS))
     except Exception as e:
         print(f"warning: index not compacted ({e}); the next pass that writes "
               "compacts it", file=sys.stderr)
+
 
 class _InSegmentOrder(RRFReranker):
     """Reciprocal-rank fusion of the `k` best of each ranking, in which rows
@@ -63,6 +90,7 @@ class SegmentStore:
         self.db = lancedb.connect(str(writable(Path(data_dir) / "lance")))
         self.table_name = f"segments_{backend_name}"
         self.axes = Axes(data_dir)
+        self._videos = 0
 
     def _names(self) -> list[str]:
         return list(self.db.list_tables().tables)
@@ -105,6 +133,13 @@ class SegmentStore:
         else:
             self.db.create_table(self.table_name, rows)
 
+    def merge_small_files(self):
+        """Counts the videos written; called once a stop here loses nothing of
+        this one. The first call merges: a pass that was stopped left its files."""
+        if self._videos % MERGE_EVERY == 0:
+            _compact(self)
+        self._videos += 1
+
     def _axis_columns(self) -> list[str]:
         """The profile axes this table has a column for: one defined after the
         last write has none yet."""
@@ -144,16 +179,12 @@ class SegmentStore:
             self.table.merge_insert("id").when_matched_update_all().execute(
                 [{"id": r["id"], "text": r["text"],
                   **{a: r.get(a) or "" for a in self.axes.profile_axes()}} for r in rows])
+            self.merge_small_files()
 
     def rebuild_fts(self):
-        """Ends a pass that wrote rows: merges what it wrote into few files,
-        then rebuilds the full-text indexes over them.
-
-        Every `add`, `set_texts` and `delete_path` leaves its own small file
-        and table version. LanceDB asks for `optimize` after more than 20
-        writes; it also removes versions older than its default of 7 days,
-        which keeps a search that is running while this pass ends readable."""
-        _compact(self.table)
+        """Ends a pass that wrote rows: merges what is left of its small files,
+        then rebuilds the full-text indexes over them."""
+        _compact(self)
         for column in ("text", *self._axis_columns()):
             self.table.create_index(column, config=FTS(), replace=True)
 
