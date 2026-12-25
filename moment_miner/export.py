@@ -236,7 +236,7 @@ def _stream_copy(path: str, start: float, end: float, out: str,
 
 
 def _complete_cutter(cutter) -> None:
-    """Five things smartcut 1.7 leaves out.
+    """Seven things smartcut 1.7 leaves out.
 
     It muxes the frames it re-encodes without a packet duration.
     The MP4's last sample then lasts 0, its edit list ends where that sample
@@ -260,13 +260,22 @@ def _complete_cutter(cutter) -> None:
     both fields at once.
 
     It encodes the ends of a lossless video with loss. ffmpeg's H.264 decoder,
-    which many players use, shows garbage when lossless frames follow others."""
+    which many players use, shows garbage when lossless frames follow others.
+
+    With B-frames, the first frames it copies are decoded at the times of frames
+    before the clip. Behind a frame that was held for a minute that is a minute
+    before the start, and the file counts it into its length.
+
+    More than two minutes before the GOP it looks for, it seeks to 30 s before
+    it. Where no keyframe lies in between, that is the same place again, and it
+    never ends. Seeks once for each GOP."""
     if getattr(cutter, "_completed", False):
         return
     from av.codec.context import Flags
 
     segment, finish, fetch_frame = cutter.segment, cutter.finish, cutter.fetch_frame
-    init_encoder = cutter.init_encoder
+    init_encoder, remux_segment = cutter.init_encoder, cutter.remux_segment
+    fetch_packet = cutter.fetch_packet
 
     def as_the_source_needs(self):
         init_encoder(self)
@@ -313,6 +322,27 @@ def _complete_cutter(cutter) -> None:
             p.duration = p.duration or frame
         return packets
 
+    def decoded_close_to_the_start(self, s):
+        packets, frame = remux_segment(self, s), round(one_frame(self) / self.out_time_base)
+        early = [p for p in packets if p.dts is not None and p.dts < 0]
+        for i, p in enumerate(early):
+            p.dts = max(p.dts, (i - len(early)) * frame)
+        return packets
+
+    def seeking_once(self, *args):
+        source, sought = self.input_av_container, set()
+
+        def seek(t, **kwargs):
+            if t not in sought:
+                sought.add(t)
+                source.seek(t, **kwargs)
+
+        self.input_av_container = _Instead(source, seek=seek)
+        try:
+            yield from fetch_packet(self, *args)
+        finally:
+            self.input_av_container = source
+
     def needs_the_gop_before(self, gop):
         source = self.media_container
         if self.last_remuxed_segment_gop_index == gop - 1:
@@ -339,6 +369,8 @@ def _complete_cutter(cutter) -> None:
     cutter.finish = lambda self: filled(self, finish(self))
     cutter.fetch_frame = with_held_frames
     cutter.init_encoder = as_the_source_needs
+    cutter.remux_segment = decoded_close_to_the_start
+    cutter.fetch_packet = seeking_once
     cutter._completed = True
 
 

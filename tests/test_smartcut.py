@@ -62,6 +62,20 @@ def test_smart_cut_is_frame_accurate_at_both_ends(tmp_path, fast_video):
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("held_s, options", [(3, []), (130, []), (130, ["-bf", "0"])])
+def test_a_clip_from_behind_a_long_held_frame_has_its_own_length(tmp_path, held_s, options):
+    source, out, start = tmp_path / "a.mp4", tmp_path / "clip.mp4", 2 + held_s
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi",
+         "-i", f"testsrc2=duration={start + 3}:size=160x120:rate=25",
+         "-vf", f"select='lt(t,2)+gte(t,{start})'", "-fps_mode", "vfr",
+         "-c:v", "libx264", "-g", "25", "-pix_fmt", "yuv420p", *options, str(source)], check=True)
+    smart_cut(str(source), [(start, start + 1)], str(out))
+    assert probe(str(out))["duration"] == pytest.approx(1, abs=0.001)
+    assert _decoded(str(out), 0, 9) == _decoded(str(source), start, 1)
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("name, pix_fmt", [
     ("a.mp4", "yuv420p"), ("a.mkv", "yuv444p"), ("a.mov", "yuv420p10le")])
 def test_a_clip_of_a_lossless_video_is_lossless(tmp_path, monkeypatch, name, pix_fmt):
