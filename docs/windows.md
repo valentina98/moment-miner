@@ -207,6 +207,8 @@ notepad .env
 .\mm.cmd caption --allow-paid --paid-budget-usd 1
 ```
 
+With a key from [OpenAI](https://platform.openai.com/api-keys) instead, write `OPENAI_API_KEY=` and the key on a line of its own in `.env`, and add `--model gpt-6-luna` to the command. The pictures then go to OpenAI.
+
 Never send the file `.env` to anyone: whoever has the key can spend your credit.
 
 ## Optional: shorter versions of long videos, for a small price

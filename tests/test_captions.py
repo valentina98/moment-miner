@@ -143,7 +143,7 @@ def test_backend_selection():
     assert isinstance(get_caption_backend("mock"), MockCaptionBackend)
     assert get_caption_backend("claude-haiku-4-5").name == "claude-haiku-4-5"
     with pytest.raises(ValueError, match="unknown caption backend"):
-        get_caption_backend("gpt-4")
+        get_caption_backend("gemini-2.5-flash")
 
 
 # --- the caption cache in the data folder ----------------------------------
@@ -616,6 +616,7 @@ def _api(monkeypatch, *replies):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Reply)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}")
+    monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}")
     try:
         yield seen
     finally:

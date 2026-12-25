@@ -22,6 +22,7 @@ import time
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from datetime import date
+from importlib import import_module
 from pathlib import Path
 
 import click
@@ -85,10 +86,16 @@ OUT_OF_FUNDS = ("You have reached your specified API usage limits",
                 "You have reached your specified workspace API usage limits",
                 "Your credit balance is too low",
                 "enforced_spend_limit_reached", "contract_spend_limit_reached")
+# The same for OpenAI, all of them 429s.
+# https://developers.openai.com/api/docs/guides/error-codes
+OPENAI_OUT_OF_FUNDS = ("credit_balance_exhausted", "insufficient_quota",
+                       "organization_spend_limit_exceeded", "project_spend_limit_exceeded",
+                       "api_key_spend_limit_exceeded", "organization_usage_limit_exceeded")
 # Dollars per million input and output tokens, read 2026-12-22 from
-# https://platform.claude.com/docs/en/about-claude/pricing
+# https://platform.claude.com/docs/en/about-claude/pricing and 2026-12-25 from
+# https://developers.openai.com/api/docs/pricing
 # A model missing here is refused: its spending could not be held to a budget.
-# revisit: Anthropic changes a price or releases a model
+# revisit: Anthropic or OpenAI changes a price or releases a model
 PRICES = {
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-haiku-4-5": (1, 5),
@@ -106,19 +113,29 @@ PRICES = {
     "claude-fable-5-2": (8, 40),
     "claude-fable-5-1": (10, 50),
     "claude-fable-5": (10, 50),
+    "gpt-6-luna": (0.10, 0.50),
+    "gpt-6.1-terra": (1, 5),
+    "gpt-6.2-sol": (2, 10),
+    "gpt-6.3-astra": (8, 40),
 }
-# What a request costs, reply included, when its prompt is over this length.
-LONG_PROMPT_TOKENS = 100_000
-LONG_PROMPT_PRICES = {"claude-haiku-5-5": (0.50, 2.50)}
+# What a request costs, reply included, when its prompt is over a length:
+# that length in tokens, then the two prices.
+LONG_PROMPT_PRICES = {
+    "claude-haiku-5-5": (100_000, 0.50, 2.50),
+    "gpt-6-luna": (272_000, 0.20, 0.75),
+    "gpt-6.1-terra": (272_000, 2, 7.50),
+    "gpt-6.2-sol": (272_000, 4, 15),
+    "gpt-6.3-astra": (272_000, 16, 60),
+}
 
 
 def model_price(model: str, input_tokens: int = 0) -> tuple[float, float] | None:
     """Dollars per million input and output tokens for a request of this
     length, or None for a model whose price is not known."""
-    name = re.sub(r"-\d{8}$", "", model)  # a dated id is the same model
-    if input_tokens > LONG_PROMPT_TOKENS and name in LONG_PROMPT_PRICES:
-        return LONG_PROMPT_PRICES[name]
-    return PRICES.get(name)
+    # A dated id is the same model: -20251001 at Anthropic, -2026-09-22 at OpenAI.
+    name = re.sub(r"-(\d{8}|\d{4}-\d\d-\d\d)$", "", model)
+    length, *prices = LONG_PROMPT_PRICES.get(name, (math.inf,))
+    return tuple(prices) if input_tokens > length else PRICES.get(name)
 
 
 def _fields(reply: str, asked: tuple[str, ...], axes: Axes) -> dict:
@@ -254,13 +271,6 @@ def _encode(frame: np.ndarray) -> str:
     return base64.standard_b64encode(buf.getvalue()).decode()
 
 
-def _message(images, text: str) -> list[dict]:
-    return [*({"type": "image",
-               "source": {"type": "base64", "media_type": "image/jpeg", "data": _encode(im)}}
-              for im in images),
-            {"type": "text", "text": text}]
-
-
 def reply_text(response) -> str:
     return " ".join(b.text.strip() for b in response.content if b.type == "text").strip()
 
@@ -277,31 +287,54 @@ def spending_allowed(allow_paid: bool, paid_budget_usd: float | None) -> bool:
 
 
 def resolve_api_key(env=None, *, allow_paid: bool = False,
-                    paid_budget_usd: float | None = None) -> str:
-    """ANTHROPIC_API_KEY, once the caller has allowed spending and capped it.
+                    paid_budget_usd: float | None = None,
+                    name: str = "ANTHROPIC_API_KEY") -> str:
+    """The key in the variable `name`, once the caller has allowed spending and capped it.
 
     A key alone is not consent: it may be exported for another tool, and the
     Makefile passes it into the container.
 
-    This only checks that a budget was given; ClaudeCaptionBackend counts what
+    This only checks that a budget was given; HostedCaptionBackend counts what
     the replies cost and stops at it.
     """
-    key = (os.environ if env is None else env).get("ANTHROPIC_API_KEY", "").strip()
+    key = (os.environ if env is None else env).get(name, "").strip()
     if not key:
         raise MissingCaptionCredentials(
-            "no ANTHROPIC_API_KEY: export it, or put it in .env for `make`. Only the paid "
-            "commands need it; indexing and a plain search do not.")
+            f"no {name}: export it, or put it in .env for `make`. Only the paid "
+            "commands need it; indexing and a plain search do not. A Claude model needs "
+            "ANTHROPIC_API_KEY, a GPT model OPENAI_API_KEY; --model (--rerank-model for a "
+            "search) picks the model, such as gpt-6-luna.")
     if not spending_allowed(allow_paid, paid_budget_usd):
         raise MissingCaptionCredentials(
-            "a Claude model spends money on ANTHROPIC_API_KEY, so it needs --allow-paid "
+            f"this model spends money on {name}, so it needs --allow-paid "
             "AND a --paid-budget-usd above 0 (got "
             f"allow_paid={allow_paid!r}, paid_budget_usd={paid_budget_usd!r}).")
     return key
 
 
-class ClaudeCaptionBackend(CaptionBackend):
-    """Hosted Claude. One request per segment, with the stills it is given,
-    sent once more when the reply misses an asked axis."""
+class HostedCaptionBackend(CaptionBackend):
+    """A model behind a paid API. One request per segment, with the stills it is
+    given, sent once more when the reply misses an asked axis.
+
+    A subclass says how its API is asked. The error classes and the client's
+    options have the same names in both companies' Python packages."""
+
+    key_name: str
+    package: str
+    client_class: str
+    out_of_funds: tuple[str, ...]
+
+    @abstractmethod
+    def _message(self, images, text: str) -> list[dict]:
+        """The images and the text as the content of one message."""
+
+    @abstractmethod
+    def _send(self, content: list[dict], max_tokens: int):
+        """One request -> the API's response."""
+
+    @abstractmethod
+    def _reply(self, response) -> str | None:
+        """The text of a response; None when it was cut off at the token limit."""
 
     def __init__(self, model: str, max_tokens: int = 200 + THINKING_ROOM, client=None, env=None,
                  allow_paid: bool = False, paid_budget_usd: float | None = None,
@@ -323,12 +356,10 @@ class ClaudeCaptionBackend(CaptionBackend):
     @property
     def client(self):
         if self._client is None:
-            import anthropic
-
             key = resolve_api_key(self._env, allow_paid=self._allow_paid,
-                                  paid_budget_usd=self._paid_budget_usd)
-            self._client = anthropic.Anthropic(api_key=key, timeout=self._timeout,
-                                               max_retries=self._retries)
+                                  paid_budget_usd=self._paid_budget_usd, name=self.key_name)
+            self._client = getattr(import_module(self.package), self.client_class)(
+                api_key=key, timeout=self._timeout, max_retries=self._retries)
         return self._client
 
     def preflight(self) -> None:
@@ -347,33 +378,29 @@ class ClaudeCaptionBackend(CaptionBackend):
     def _refusals(self):
         """Turns an API error that every later request would meet too into
         MissingCaptionCredentials."""
-        import anthropic
-
+        api = import_module(self.package)
         try:
             yield
-        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
+        except (api.AuthenticationError, api.PermissionDeniedError) as e:
             raise MissingCaptionCredentials(
-                f"the API refused ANTHROPIC_API_KEY ({e}). Fix the key and run the "
+                f"the API refused {self.key_name} ({e}). Fix the key and run the "
                 "command again; captions and marks bought so far are kept, and --force "
                 "would buy them again.") from e
-        except anthropic.APIStatusError as e:
+        except api.APIStatusError as e:
             # The body holds both the message and, on a monthly cap, the code.
-            if e.status_code != 402 and not any(s in str(e.body) for s in OUT_OF_FUNDS):
+            if e.status_code != 402 and not any(s in str(e.body) for s in self.out_of_funds):
                 raise
             raise MissingCaptionCredentials(
                 f"the API credits or a spend limit ran out ({e}). Run the command again "
                 "once the account can spend; captions and marks bought so far are kept, and "
                 "--force would buy them again.") from e
 
-    def _create(self, messages: list, max_tokens: int):
-        import anthropic
-
+    def _create(self, content: list[dict], max_tokens: int):
         try:
             with self._refusals():
-                response = self.client.messages.create(
-                    model=self.model, max_tokens=max_tokens, messages=messages)
-        except anthropic.APITimeoutError:
-            # No reply, so no token count, and Anthropic's docs do not say that
+                response = self._send(content, max_tokens)
+        except import_module(self.package).APITimeoutError:
+            # No reply, so no token count, and neither company's docs say that
             # an abandoned request is free. Each try of the SDK counts as a
             # reply of full length, so a run of timeouts still ends at the budget.
             self._spend(0, max_tokens * (1 + self.client.max_retries), self.model)
@@ -396,7 +423,7 @@ class ClaudeCaptionBackend(CaptionBackend):
         self.spent_usd = round(self.spent_usd + cost, 10)
 
     def _content(self, frames: np.ndarray, span: float) -> list[dict]:
-        return _message(frames, self.prompt.format(n=len(frames), span=span))
+        return self._message(frames, self.prompt.format(n=len(frames), span=span))
 
     def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
         content = self._content(frames, span)
@@ -412,6 +439,76 @@ class ClaudeCaptionBackend(CaptionBackend):
             if not fills_axes(text, self.axes, self._defined):
                 self.unfilled += 1
         return caption_values(text, self.axes, self._defined)
+
+    def ask(self, images: list[np.ndarray], text: str, max_tokens: int) -> str:
+        return self._ask(self._message(images, text), max_tokens)
+
+    def _ask(self, content: list[dict], max_tokens: int | None = None) -> str:
+        limit = max_tokens or self.max_tokens
+        text = self._reply(self._create(content, limit))
+        if text is None:
+            raise RuntimeError(f"the reply was cut off at {limit} tokens")
+        return text
+
+
+class GptCaptionBackend(HostedCaptionBackend):
+    """Hosted GPT, through OpenAI's Responses API."""
+
+    key_name = "OPENAI_API_KEY"
+    package = "openai"
+    client_class = "OpenAI"
+    out_of_funds = OPENAI_OUT_OF_FUNDS
+
+    def _message(self, images, text: str) -> list[dict]:
+        # Not "high", which shrinks a full grid of `mm mark`.
+        return [*({"type": "input_image", "detail": "auto",
+                   "image_url": f"data:image/jpeg;base64,{_encode(im)}"} for im in images),
+                {"type": "input_text", "text": text}]
+
+    def _send(self, content: list[dict], max_tokens: int):
+        # store: otherwise OpenAI keeps the request, stills included, for its dashboard.
+        return self.client.responses.create(
+            model=self.model, max_output_tokens=max_tokens, store=False,
+            input=[{"role": "user", "content": content}])
+
+    def _reply(self, response) -> str | None:
+        if response.status == "completed":
+            return response.output_text.strip()
+        why = response.incomplete_details.reason if response.incomplete_details else response.status
+        if why == "max_output_tokens":
+            return None
+        raise RuntimeError(f"the model gave no answer ({why})")
+
+    def _count(self, usage, model: str, share: float = 1.0) -> None:
+        if usage is None:  # an answer that failed
+            return
+        super()._count(usage, model, share)
+        # Writing a prompt to the cache costs a quarter more, and is not asked for.
+        written = getattr(usage.input_tokens_details, "cache_write_tokens", 0) or 0
+        self._spend(written / 4, 0, model, share)
+
+
+class ClaudeCaptionBackend(HostedCaptionBackend):
+    """Hosted Claude, one request at a time or many in a Message Batch."""
+
+    key_name = "ANTHROPIC_API_KEY"
+    package = "anthropic"
+    client_class = "Anthropic"
+    out_of_funds = OUT_OF_FUNDS
+
+    def _message(self, images, text: str) -> list[dict]:
+        return [*({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                               "data": _encode(im)}} for im in images),
+                {"type": "text", "text": text}]
+
+    def _send(self, content: list[dict], max_tokens: int):
+        return self.client.messages.create(
+            model=self.model, max_tokens=max_tokens,
+            messages=[{"role": "user", "content": content}])
+
+    def _reply(self, response) -> str | None:
+        cut_off = getattr(response, "stop_reason", None) == "max_tokens"
+        return None if cut_off else reply_text(response)
 
     def left_usd(self) -> float:
         return self._paid_budget_usd - self.spent_usd
@@ -491,16 +588,6 @@ class ClaudeCaptionBackend(CaptionBackend):
         """Anthropic keeps a batch, its stills included, for 29 days otherwise."""
         self.client.messages.batches.delete(batch_id)
 
-    def ask(self, images: list[np.ndarray], text: str, max_tokens: int) -> str:
-        return self._ask(_message(images, text), max_tokens)
-
-    def _ask(self, content: list[dict], max_tokens: int | None = None) -> str:
-        limit = max_tokens or self.max_tokens
-        response = self._create([{"role": "user", "content": content}], limit)
-        if getattr(response, "stop_reason", None) == "max_tokens":
-            raise RuntimeError(f"the reply was cut off at {limit} tokens")
-        return reply_text(response)
-
 
 def get_caption_backend(name: str, **kwargs) -> CaptionBackend:
     if name == "mock":
@@ -509,9 +596,11 @@ def get_caption_backend(name: str, **kwargs) -> CaptionBackend:
         return mock
     if name.startswith("claude-"):
         return ClaudeCaptionBackend(name, **kwargs)
+    if name.startswith("gpt-"):
+        return GptCaptionBackend(name, **kwargs)
     raise ValueError(
         f"unknown caption backend: {name!r} (use a Claude model id such as "
-        "claude-haiku-5-5, or 'mock')"
+        "claude-haiku-5-5, a GPT model id such as gpt-6-luna, or 'mock')"
     )
 
 

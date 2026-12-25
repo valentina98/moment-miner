@@ -605,11 +605,11 @@ def _frame_size(ctx, param, value):
     epilog="Caption prompts: " + ", ".join(_prompt_names()))
 @click.argument("folder", type=UserPath(exists=True))
 @click.option("--model", default="claude-haiku-5-5", show_default=True,
-              help="Claude model id, or 'mock'. A Claude model spends money on "
-                   "ANTHROPIC_API_KEY, so it needs --allow-paid with "
-                   "--paid-budget-usd.")
+              help="Claude or GPT model id, such as gpt-6-luna, or 'mock'. A Claude model "
+                   "spends money on ANTHROPIC_API_KEY, a GPT model on OPENAI_API_KEY, so "
+                   "both need --allow-paid with --paid-budget-usd.")
 @click.option("--allow-paid", is_flag=True, default=False,
-              help="Permit spending money on ANTHROPIC_API_KEY. "
+              help="Permit spending money on the model's API key. "
                    "Refused without --paid-budget-usd.")
 @click.option("--paid-budget-usd", type=float, default=None,
               help="Stop sending requests once this run has spent this much, in "
@@ -661,7 +661,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
     from .captions import BATCH_SHARE, get_caption_backend, model_price
     from .indexer import caption_indexed
 
-    if batch and model == "mock":
+    if batch and not model.startswith("claude-"):
         raise click.UsageError("--batch needs a Claude model")
     if drop_batch and not batch:
         raise click.UsageError("--drop-batch needs --batch")
@@ -721,9 +721,9 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
 @main.command()
 @click.argument("folder", type=UserPath(exists=True))
 @click.option("--model", default="claude-haiku-5-5", show_default=True,
-              help="Claude model id, or 'mock'. Spends as `mm caption` does.")
+              help="Claude or GPT model id, or 'mock'. Spends as `mm caption` does.")
 @click.option("--allow-paid", is_flag=True, default=False,
-              help="Permit spending money on ANTHROPIC_API_KEY. "
+              help="Permit spending money on the model's API key. "
                    "Refused without --paid-budget-usd.")
 @click.option("--paid-budget-usd", type=float, default=None,
               help="Stop sending requests once this run has spent this much, in "
@@ -924,18 +924,20 @@ class _WithParts(click.Command):
                    "change between frames. Applied here, not at index time, "
                    "so retuning it costs nothing.")
 @click.option("--rerank/--no-rerank", "reranks", default=False,
-              help="Let Claude Haiku 5.5 read the speech and captions stored for the "
+              help="Let a hosted model read the speech and captions stored for the "
                    "first 20 segments and move up those that fit; about $0.0005 a "
                    "search. When it cannot, the search's own order stands.")
+@click.option("--rerank-model", default="claude-haiku-5-5", show_default=True,
+              help="Claude or GPT model id for --rerank, such as gpt-6-luna.")
 @click.option("--allow-paid", is_flag=True, default=False,
-              help="Permit --rerank to spend money on ANTHROPIC_API_KEY. "
+              help="Permit --rerank to spend money on the model's API key. "
                    "Refused without --paid-budget-usd.")
 @click.option("--paid-budget-usd", type=float, default=None,
               help="Needed by --allow-paid. A search sends one request, "
                    "which can pass a very small limit.")
 @click.pass_obj
 def search(data_dir, query, examples, k, backend, as_json, output, pad, static, static_max,
-           reranks, allow_paid, paid_budget_usd, **parts):
+           reranks, rerank_model, allow_paid, paid_budget_usd, **parts):
     """Rank the moments matching QUERY, print them, and write one LosslessCut
     project per video with the hits as segments. Cuts nothing: `mm cut`
     does, once the projects look right."""
@@ -974,11 +976,14 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
 
     def rerank(query, hits):
         from .captions import get_caption_backend
-        from .rerank import CLIENT, MODEL
+        from .rerank import CLIENT
         from .rerank import rerank as run_rerank
 
-        model = get_caption_backend(MODEL, allow_paid=allow_paid,
-                                    paid_budget_usd=paid_budget_usd, **CLIENT)
+        try:
+            model = get_caption_backend(rerank_model, allow_paid=allow_paid,
+                                        paid_budget_usd=paid_budget_usd, **CLIENT)
+        except ValueError as e:
+            raise click.BadParameter(str(e), param_hint="--rerank-model") from e
         try:
             reranked = run_rerank(query, hits, model)
         except Exception as e:
@@ -986,7 +991,7 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
             cost = f" (cost up to ${model.spent_usd:.4f})" if model.spent_usd else ""
             click.echo(f"not reranked: {e}{cost}", err=True)
             return hits
-        click.echo(f"reranked by {MODEL} for ${model.spent_usd:.4f}", err=True)
+        click.echo(f"reranked by {rerank_model} for ${model.spent_usd:.4f}", err=True)
         return reranked
 
     parts = {p.removeprefix(PART): w for p, w in parts.items() if w is not None}

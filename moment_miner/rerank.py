@@ -5,7 +5,6 @@ import re
 
 from .captions import THINKING_ROOM, CaptionBackend
 
-MODEL = "claude-haiku-5-5"
 # The search's own hits wait for the answer, which takes about 3 s, and are
 # good enough without it: one try, not the three that a caption gets.
 CLIENT = {"timeout": 15.0, "retries": 0}
