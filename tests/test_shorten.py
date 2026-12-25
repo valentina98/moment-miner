@@ -596,6 +596,7 @@ def test_a_cut_is_known_by_its_videos_name():
     for cut in ("20260101_120000-00.00.01.000-00.00.02.000.mp4", "02_20260101_120000-x.mp4",
                 "20260101_120000-proj.llc"):
         assert module._named_after(phone, cut), cut
+    assert module._named_after(Path("my clip.mp4"), "my_clip-kong-vault.llc")
     assert not module._named_after(phone, "120000-00.00.01.000.mp4")
     assert not module._named_after(phone, "20260101_120000.mp4")
 

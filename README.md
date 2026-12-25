@@ -96,7 +96,7 @@ Everything goes to the data folder, `~/.mm_data` unless `mm --data-dir` (`DATA=`
 - `mm index` leaves out the clips the tool cut, also those of an `mm cut` that was stopped. Leave out others with `--skip PATTERN`, written as in `.gitignore`, on every run or in a profile. The patterns for LosslessCut's own exports are `*-??.??.??.*-??.??.??.*` and `*-merged-[0-9]*`.
 - A deleted index costs a new index run. A deleted `captions.db` costs the captions again.
 - The models are kept in `~/.cache/moment-miner`, outside the data folder.
-- To remove everything: `docker image rm moment-miner`, then delete the data folder, which also holds your projects, clips and paid captions, the models, and the folder of this repository.
+- To remove everything: `docker image rm moment-miner`, then delete the data folder, the models and the folder of this repository. Move what you want to keep out first: projects, clips and paid captions are in the data folder, or where `OUT` put them, such as `clips/` in this repository.
 
 How indexing and search work, and what happens with changed, long or damaged videos: [docs/how-it-works.md](docs/how-it-works.md).
 

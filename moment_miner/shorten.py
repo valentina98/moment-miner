@@ -95,8 +95,9 @@ def fault_of(file: str, expected: float, n_parts: int, held: float = 0.0) -> str
 
 def _named_after(video: Path, name: str) -> bool:
     """Whether a file has a cut's or a project's name for this video, with or
-    without the rank `mm cut` can put in front."""
-    return any(n.startswith(video.stem + "-") for n in (name, re.sub(r"^\d+_", "", name)))
+    without the rank `mm cut` can put in front. A project has no spaces in it."""
+    stems = (video.stem + "-", video.stem.replace(" ", "_") + "-")
+    return any(n.startswith(stems) for n in (name, re.sub(r"^\d+_", "", name)))
 
 
 @functools.lru_cache(maxsize=None)
