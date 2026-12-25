@@ -107,6 +107,10 @@ def windows(duration: float, win: float = 8.0, stride: float = 4.0):
     yield from sorted(set(spans))
 
 
+def segment_id(video_id: str, t0: float) -> str:
+    return f"{video_id}:{t0:.1f}"
+
+
 def _unreadable_from(path: str, info: dict, full: list[tuple[float, float]],
                      short: list[tuple[float, float]]) -> float | None:
     """The second from which the picture cannot be read, or None when it can be
@@ -153,11 +157,16 @@ def index_pending(
     log=print,
     progress=None,
     timed=None,
+    read=None,
 ) -> dict:
     """Embed the pending videos. Buys no caption: a segment whose caption is
     in `captions` takes it from there. `progress(1)` is called once per window
     read, readable or not, and `timed(segments, seconds)` once per video read
     to its end, with the time it took without its speech.
+
+    `read` takes the place of `extract_windows` for a caller that wants more
+    from the same decoding. What it has put into `captions` by the end of a
+    video goes into the segments of that video.
 
     `failed` maps the paths whose probe already failed in this run (the
     ETA estimate's) to the error; they are marked failed without a second
@@ -213,7 +222,7 @@ def index_pending(
             rows, full, short = [], [], []
             unreadable = 0
             spans = windows(duration, win, stride)
-            for t0, t1, frames in extract_windows(
+            for t0, t1, frames in (read or extract_windows)(
                 path, spans, n=frames_per_window, win=win, rotation=manifest.rotation(path)
             ):
                 if progress:
@@ -225,10 +234,9 @@ def index_pending(
                     # on; everything before it is still worth indexing.
                     unreadable += 1
                     continue
-                seg_id = f"{vid}:{t0:.1f}"
                 text = manifest.transcript_between(vid, t0, t1)
                 rows.append({
-                    "id": seg_id,
+                    "id": segment_id(vid, t0),
                     "video_id": vid,
                     "path": path,
                     "t0": t0,
@@ -446,8 +454,54 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log,
     return by_path
 
 
+def segments_to_come(manifest: Manifest, store: SegmentStore, folder, pending=(),
+                     win: float = DEFAULT_WIN, stride: float = DEFAULT_STRIDE) -> list[dict]:
+    """The segments that the videos under `folder` will have once the `pending`
+    ones, (video id, path, seconds), are indexed. Identical files share theirs."""
+    again = {vid for vid, *_ in pending}
+    there = (_indexed_videos(manifest, store, folder, lambda *_: None, may_be_empty=True)
+             if store.count() else {})
+    segments = {r["id"]: r for rows in there.values() for r in rows if r["video_id"] not in again}
+    for vid, path, duration in pending:
+        for t0, t1 in windows(duration, win, stride):
+            segments[segment_id(vid, t0)] = {"id": segment_id(vid, t0), "video_id": vid,
+                                             "path": path, "t0": t0, "t1": t1}
+    return list(segments.values())
+
+
 def _spent(backend: CaptionBackend) -> str:
     return f", ${backend.spent_usd:.4f} spent so far" if backend.spent_usd else ""
+
+
+def captions_to_buy(cache: CaptionCache, batches: Batches, wanted: list[dict],
+                    ends: dict[str, float], batch: bool = False, force: bool = False,
+                    drop_batch: tuple[str, ...] = ()) -> tuple[list[dict], dict, list[dict]]:
+    """Those of the segments `wanted` whose caption is to be bought; {id: end}
+    of the segments whose caption is on its way; and those of `wanted` whose
+    place in the set holds the caption of another --window. `ends` holds the end
+    of each path's last segment. Raises RuntimeError where buying would replace
+    captions unasked, or pay for one twice."""
+    sent = batches.on_the_way(without=drop_batch)
+    if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in wanted):
+        raise RuntimeError(
+            f"captions of set {cache.caption_set!r} for segments of another length are on the way "
+            "and would replace the new ones. Index the folder with that --window and --stride "
+            "again and fetch them with --batch first.")
+    replaced = [r for r in wanted if cache.holds_other_window(r, ends[r["path"]])]
+    if replaced and not force:
+        raise RuntimeError(
+            f"set {cache.caption_set!r} holds captions of another --window for {len(replaced)} of "
+            "these segments, and the new ones would replace them. `mm caption --force` replaces "
+            "them; --caption-set NAME keeps the new ones apart, in a set that search does not read.")
+    to_buy = [r for r in wanted if force or cache.get(r) is None]
+    if sent and to_buy and (force or not batch):
+        raise RuntimeError(_on_the_way(cache, sent))
+    return [r for r in to_buy if r["id"] not in sent], sent, replaced
+
+
+def _on_the_way(cache: CaptionCache, sent: dict) -> str:
+    return (f"{len(sent)} captions of set {cache.caption_set!r} are on the way and will be "
+            "paid for: --batch without --force fetches them.")
 
 
 def caption_indexed(
@@ -462,6 +516,7 @@ def caption_indexed(
     only_marked: bool = False,
     batch: bool = False,
     drop_batch: tuple[str, ...] = (),
+    batches: Batches | None = None,
     index_lock=None,
     log=print,
     confirm=None,
@@ -488,7 +543,8 @@ def caption_indexed(
 
     With `batch` the captions are bought in message batches (batches.py), which
     needs a Claude backend, and are written into the index once all have come.
-    `drop_batch` holds the ids of those to give up first. `index_lock`, the
+    `drop_batch` holds the ids of those to give up first. `batches` are those
+    this run has already sent some with. `index_lock`, the
     caller's `guard.Lock` on the index, is free while the batches are on the
     way, which can take a day.
 
@@ -497,7 +553,7 @@ def caption_indexed(
     `answered(n)` is called after each request, with its number of stills.
     """
     by_path = _indexed_videos(manifest, store, folder, log)
-    cache = CaptionCache(data_dir, caption_set)
+    cache = batches.cache if batches else CaptionCache(data_dir, caption_set)
     # Only a pass that will buy needs credentials and a cache it can write: one
     # that finds every caption in the cache fills the index from it.
     marks = MarkStore(data_dir) if only_marked else None
@@ -508,32 +564,14 @@ def caption_indexed(
         log(f"{unmarked} video(s) have no mark, so all of their segments are captioned: "
             "`mm mark` looks at them first")
     ends = {path: max(r["t1"] for r in rows) for path, rows in by_path.items()}
-    batches = Batches(cache)
+    batches = batches or Batches(cache)
     rotation = functools.cache(manifest.rotation)
     for b in drop_batch:
         if not batches.rows(b):
             raise RuntimeError(f"no batch {b} is on the way for set {caption_set!r}")
-    sent = batches.on_the_way(without=drop_batch)
-    if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in wanted):
-        raise RuntimeError(
-            f"captions of set {caption_set!r} for segments of another length are on the way "
-            "and would replace the new ones. Index the folder with that --window and --stride "
-            "again and fetch them with --batch first.")
-    replaced = [r for r in wanted if cache.holds_other_window(r, ends[r["path"]])]
-    if replaced and not force:
-        raise RuntimeError(
-            f"set {caption_set!r} holds captions of another --window for {len(replaced)} of these "
-            "segments, and the new ones would replace them. --force replaces them; "
-            "--caption-set NAME keeps the new ones apart, in a set that search does not read.")
-    to_buy = [r for r in wanted if force or cache.get(r) is None]
-    if sent:
-        on_the_way = (f"{len(sent)} captions of set {caption_set!r} are on the way and will be "
-                      "paid for: --batch without --force fetches them.")
-        if to_buy and (force or not batch):
-            raise RuntimeError(on_the_way)
-        if not batch:
-            log(on_the_way)
-        to_buy = [r for r in to_buy if r["id"] not in sent]
+    to_buy, sent, replaced = captions_to_buy(cache, batches, wanted, ends, batch, force, drop_batch)
+    if sent and not batch:
+        log(_on_the_way(cache, sent))
     # The captions this run is to make, whether each has an older one, and which
     # are done: made, or without a frame to show.
     ids = {r["id"] for r in to_buy} | (set(sent) if batch else set())
