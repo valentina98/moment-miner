@@ -11,6 +11,9 @@ from pathlib import Path
 # a probe, a seek, one window -- so a call this slow is a dead drive or a file
 # the decoder loops on, not a slow machine.
 TIMEOUT_S = 300.0
+# Seconds that a second of video may take to decode: three times what 4K at 50
+# frames a second took on two cores of a busy laptop, each frame a keyframe.
+DECODE_RATE = 30.0
 # ffmpeg reads its input for commands, and that input holds the answers to our
 # own questions, or the list a shell loop goes through.
 NO_INPUT = subprocess.DEVNULL
@@ -50,13 +53,14 @@ def check_not_killed(cmd: str, returncode: int) -> None:
                            "as happens when memory runs out")
 
 
-def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
-    """subprocess.run with TIMEOUT_S; the hung process is killed, not left behind."""
+def run(cmd: list[str], decodes_s: float = 0.0, **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run with TIMEOUT_S, and DECODE_RATE more for each second of video
+    that it decodes; the hung process is killed, not left behind."""
+    limit = TIMEOUT_S + DECODE_RATE * decodes_s
     try:
-        return subprocess.run(cmd, timeout=TIMEOUT_S, stdin=NO_INPUT, **kwargs)
+        return subprocess.run(cmd, timeout=limit, stdin=NO_INPUT, **kwargs)
     except subprocess.TimeoutExpired:
-        raise FFmpegTimeout(
-            f"{Path(cmd[0]).name} gave no result in {TIMEOUT_S:.0f} s") from None
+        raise FFmpegTimeout(f"{Path(cmd[0]).name} gave no result in {limit:.0f} s") from None
     except subprocess.CalledProcessError as e:
         check_not_killed(cmd[0], e.returncode)
         raise

@@ -1,5 +1,6 @@
 import shutil
 import time
+import types
 
 import pytest
 
@@ -25,6 +26,16 @@ def test_run_kills_a_call_that_never_returns(monkeypatch):
     with pytest.raises(ffbin.FFmpegTimeout, match="sleep gave no result"):
         ffbin.run(["sleep", "60"])
     assert time.monotonic() - t < 5
+
+
+def test_a_call_that_decodes_a_long_part_gets_longer(monkeypatch):
+    monkeypatch.setattr(ffbin, "TIMEOUT_S", 0.5)
+    limits = []
+    monkeypatch.setattr(ffbin.subprocess, "run", lambda cmd, timeout, **_: limits.append(timeout) or
+                        types.SimpleNamespace(stdout="0\n"))
+    monkeypatch.setattr(probe, "ffprobe_exe", lambda: "ffprobe")
+    assert not probe.interlaced("long.mov", 10, 100)
+    assert limits == [0.5 + 90 * ffbin.DECODE_RATE]
 
 
 def test_a_stalled_stream_raises_instead_of_ending_quietly(tmp_path, monkeypatch):
