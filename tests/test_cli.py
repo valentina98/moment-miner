@@ -789,6 +789,37 @@ def test_speech_reaches_the_segments_that_a_copy_in_another_folder_holds(tmp_pat
 
 
 @requires_ffmpeg
+def test_captions_and_marks_reach_a_video_whose_segments_a_copy_elsewhere_holds(tmp_path,
+                                                                                synthetic_video):
+    from moment_miner.store import SegmentStore
+
+    copy = tmp_path / "other" / "copy.mp4"
+    copy.parent.mkdir()
+    shutil.copy(synthetic_video, copy)
+    data_dir = _indexed(tmp_path, synthetic_video)
+    assert _mm(data_dir, "index", str(copy.parent), "--backend", "mock", "--no-asr",
+               "--no-estimate").exit_code == 0
+    # As on a computer that shows the tool one folder at a time.
+    copy.rename(tmp_path / "not_mounted.mp4")
+    folder, model = str(synthetic_video.parent), ("--model", "mock", "--backend", "mock")
+    captioned = _mm(data_dir, "caption", folder, *model).output
+    assert str(synthetic_video) in captioned and "'captioned': 2" in captioned
+    assert "'videos': 1" in _mm(data_dir, "mark", str(synthetic_video), *model).output
+    assert {s["path"] for s in SegmentStore(data_dir, "mock").segments()} == {str(copy)}
+
+
+@requires_ffmpeg
+def test_captions_and_marks_for_a_folder_without_an_indexed_video_are_refused(tmp_path,
+                                                                              synthetic_video):
+    data_dir = _indexed(tmp_path, synthetic_video)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    for command in ("caption", "mark"):
+        r = _mm(data_dir, command, str(empty), "--model", "mock", "--backend", "mock")
+        assert r.exit_code == 1 and f"Error: no indexed video at {empty}: `mm index`" in r.output
+
+
+@requires_ffmpeg
 def test_an_answer_from_a_pipe_reaches_the_question_past_ffmpeg(tmp_path, synthetic_video):
     import subprocess
     import sys

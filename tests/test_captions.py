@@ -960,6 +960,49 @@ def test_mm_caption_takes_one_video(tmp_path, synthetic_video, portrait_video):
     assert "'videos': 1, 'captioned': 2, 'reused': 0" in caption(portrait_video, "--force").output
 
 
+@pytest.mark.parametrize("case, found", [
+    ("the copy here waits", {"here/a.mp4"}),
+    ("the copy here is gone", set()),
+    ("the holder waits", set()),
+    ("the file here changed into the copy", {"here/a.mp4"}),
+])
+def test_the_segments_of_a_copy_elsewhere_are_read_from_a_file_that_fits_them(tmp_path, case, found):
+    from moment_miner.indexer import _indexed_videos, index_settings
+    from moment_miner.manifest import Manifest
+
+    manifest, settings = Manifest(tmp_path / "data" / "manifest.db"), index_settings("mock", 8, 4)
+    here, holder = tmp_path / "here" / "a.mp4", tmp_path / "other" / "x.mp4"
+
+    def write(path, content):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(content)
+        manifest.scan(path.parent)
+
+    def rows(path):
+        return {"path": str(path), "video_id": manifest.video(str(path))["id"], "t0": 0.0, "t1": 8.0}
+
+    stored = []
+    if case == "the file here changed into the copy":
+        write(here, "old")
+        manifest.mark_done(str(here), 8.0, settings)
+        stored.append(rows(here))
+    for path in (here, holder):
+        write(path, "same")
+        manifest.mark_done(str(path), 8.0, settings)
+    stored.append(rows(holder))
+    if case == "the copy here waits":
+        write(here.with_name("b.mp4"), "same")
+    if case == "the copy here is gone":
+        here.unlink()
+    if case == "the holder waits":
+        manifest.forget_settings(str(holder), "mock")
+
+    store = types.SimpleNamespace(segments=lambda: [dict(r) for r in stored])
+    videos = _indexed_videos(manifest, store, here.parent, lambda *_: None, may_be_empty=True)
+    assert {str(Path(p).relative_to(tmp_path)) for p in videos} == found
+    assert all(r["video_id"] == manifest.video(str(holder))["id"] for v in videos.values() for r in v)
+
+
 @requires_ffmpeg
 def test_mm_caption_refuses_a_file_the_index_does_not_hold(tmp_path, synthetic_video):
     from click.testing import CliRunner
@@ -971,7 +1014,7 @@ def test_mm_caption_refuses_a_file_the_index_does_not_hold(tmp_path, synthetic_v
     other.write_text("x")
     result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "caption",
                                        str(other), "--model", "mock", "--backend", "mock"])
-    assert result.exit_code == 1 and "notes.txt is not in the index" in result.output
+    assert result.exit_code == 1 and f"no indexed video at {other}" in result.output
     # Refused before anything is written or any credential is looked at.
     assert not (tmp_path / "data" / "captions.db").exists()
 
