@@ -14,7 +14,6 @@ from pathlib import Path
 import click
 
 from . import ffbin, guard
-from .captions import AXES
 from .locate import LOCATORS
 from .hostpaths import UserPath, on_host
 from .manifest import Manifest
@@ -61,9 +60,9 @@ def _set_names(ctx, param, values):
 
 
 def _prompt_names() -> list[str]:
-    from .captions import prompt_names
+    from .axes import Axes
 
-    return prompt_names()
+    return sorted(Axes().prompts)
 
 
 def _finite(ctx, param, value):
@@ -539,7 +538,8 @@ def _frame_size(ctx, param, value):
                    "compare two prompts with `mm caption-compare default NAME`. "
                    "Search reads only the default set.")
 @click.option("--caption-prompt", default="general", show_default=True,
-              help="Caption prompt: a shipped name (listed below) or a file path.")
+              help="Caption prompt: a name (listed below, or from the axes.yaml in "
+                   "the data folder) or a file path.")
 @click.option("--stills-per-second", default=1.0, show_default=True,
               type=click.FloatRange(min=0, min_open=True), callback=_finite,
               help="Stills sent per second of segment, at least one a segment, "
@@ -585,7 +585,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
     try:
         caption_backend = get_caption_backend(
             model, allow_paid=allow_paid, prompt=caption_prompt,
-            paid_budget_usd=paid_budget_usd)
+            paid_budget_usd=paid_budget_usd, data_dir=data_dir)
     except (ValueError, OSError) as e:
         # An unknown model or prompt, or a prompt file that cannot be read.
         raise click.BadParameter(str(e), param_hint="--model / --caption-prompt") from e
@@ -771,7 +771,8 @@ def caption_drop(data_dir, axis, yes):
     if not yes:
         click.confirm(f"Delete {axis!r} from {unused[axis]} caption(s)?", abort=True)
     cache.drop_axis(axis)
-    click.echo(f"deleted: {axis!r} from {unused[axis]} caption(s)")
+    click.echo(f"deleted: {axis!r} from {unused[axis]} caption(s); a search can still find it "
+               "until the next `mm index`")
 
 
 @main.command()
@@ -1281,8 +1282,8 @@ def prune(data_dir, folder, yes):
               help="A caption set from the cache (`mm status` lists them). "
                    "Defaults to the captions of the segments in the index.")
 @click.option("--axis", default="caption", show_default=True,
-              type=click.Choice(["caption", *AXES]),
-              help="Which axis each prompt is scored against.")
+              help="Which axis each prompt is scored against, such as action; "
+                   "caption is all of them.")
 @click.option("--ranker", default="mock", show_default=True,
               help="How to score. See the list below.")
 @click.option("--allow-paid", is_flag=True, default=False,
@@ -1306,9 +1307,13 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
 
     Spends only with `--ranker jev`: one request per prompt and segment.
     """
-    from .captions import CaptionCache, joined
+    from .captions import DEFAULT_SET, CaptionCache
     from .rankers import get_ranker
 
+    cache = CaptionCache(data_dir, caption_set or DEFAULT_SET)
+    if axis not in ("caption", *cache.axes.defined):
+        raise click.BadParameter(f"{axis!r} is none of caption, {', '.join(cache.axes.defined)}",
+                                 param_hint="--axis")
     try:
         segments = SegmentStore(data_dir, backend).segments()
     except Exception:
@@ -1316,10 +1321,10 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
             raise
         segments = []
     if caption_set:
-        rows = CaptionCache(data_dir, caption_set).rows()
+        rows = cache.rows()
     else:
-        cache = CaptionCache(data_dir)
-        rows = [{"id": s["id"], "t0": s["t0"], "t1": s["t1"], **axes, "caption": joined(axes)}
+        rows = [{"id": s["id"], "t0": s["t0"], "t1": s["t1"], **axes,
+                 "caption": cache.axes.joined(axes)}
                 for s in segments if (axes := cache.get(s))]
     if not rows:
         raise click.ClickException(
@@ -1475,14 +1480,13 @@ def _profile(ctx, param, value):
     """
     if value is None:
         return None
-    from .captions import DEFAULT_PROMPT, profile_axes
+    from .axes import DEFAULT_PROMPT, Axes
     from .profiles import all_profile_names, load_profile
 
-    if ctx.info_name not in SEARCHES:
-        # Only a search needs the axes, and they are read from the profile's
-        # caption prompt: a prompt file out of reach must not stop `mm status`.
-        profile_axes = lambda prompt: ()  # noqa: E731
-
+    # Only a search needs the axes, and they are read from the profile's
+    # caption prompt: a prompt file out of reach must not stop `mm status`.
+    profile_axes = (Axes(ctx.obj).profile_axes if ctx.info_name in SEARCHES
+                    else lambda prompt: ())
     names = (all_profile_names(ctx.obj) if value == "all"
              else [n for n in value.split(",") if n])
     defaults, axes = {}, []

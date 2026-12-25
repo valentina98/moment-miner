@@ -135,20 +135,21 @@ def test_an_unknown_profile_names_the_shipped_ones(tmp_path):
 
 
 def test_a_profile_adds_the_axes_its_caption_prompt_asks_beyond_the_default():
-    from moment_miner.captions import profile_axes
+    from moment_miner.axes import Axes
 
+    profile_axes = Axes().profile_axes
     assert profile_axes("general") == ()
     assert profile_axes("parkour") == ("move",)
     assert "move" in profile_axes()
 
 
 def test_an_unreadable_prompt_in_a_profile_ends_in_one_error_line(tmp_path, monkeypatch):
-    from moment_miner import captions
+    from moment_miner.axes import Axes
 
-    def unreadable(name):
+    def unreadable(self, name):
         raise PermissionError(13, "Permission denied", name)
 
-    monkeypatch.setattr(captions, "load_prompt", unreadable)
+    monkeypatch.setattr(Axes, "prompt", unreadable)
     _own(tmp_path / "data", "locked", "caption:\n  caption-prompt: /data/locked.txt\n")
     result = _mm(tmp_path / "data", "search", "kong", "--profile", "locked")
     assert result.exit_code == 2 and "Permission denied" in result.output
@@ -180,8 +181,9 @@ def test_several_profiles_set_no_option(tmp_path):
 
 
 def test_an_axis_the_model_answered_none_is_stored_empty_for_search():
-    from moment_miner.captions import search_fields
+    from moment_miner.axes import Axes
 
+    search_fields = Axes().search_fields
     axes = {"action": "walks", "who": "a man", "scene": "a park", "light": "sunny",
             "things": "", "move": "None"}
     assert search_fields(axes) == ("walks, a man, a park, sunny", {"move": ""})
@@ -194,16 +196,3 @@ def test_a_prompt_file_out_of_reach_stops_a_search_and_no_other_command(tmp_path
     assert _mm(data, "status", "--profile", "lost").exit_code == 0
     search = _mm(data, "search", "kong", "--profile", "lost")
     assert search.exit_code == 2 and "/nowhere/lost.txt" in search.output
-
-
-def test_an_index_without_a_profile_column_is_not_emptied(tmp_path):
-    import lancedb
-
-    be = MockBackend()
-    lancedb.connect(str(tmp_path / "lance")).create_table("segments_mock", [{
-        "id": "v:0", "video_id": "v", "path": "/x/v.mp4", "t0": 0.0, "t1": 8.0, "text": "",
-        "vector": be.embed_text(["x"])[0]}])
-    store = SegmentStore(tmp_path, "mock")
-    with pytest.raises(RuntimeError, match="no column for move"):
-        store.delete_path("/x/v.mp4")
-    assert store.count() == 1

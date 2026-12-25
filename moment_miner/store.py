@@ -4,11 +4,12 @@ from pathlib import Path
 import click
 import lancedb
 import numpy as np
+import pyarrow as pa
 from lancedb.index import FTS
 from lancedb.query import MatchQuery, MultiMatchQuery
 from lancedb.rerankers import RRFReranker
 
-from .captions import profile_axes
+from .axes import Axes
 from .guard import writable
 
 COLUMNS = ["id", "video_id", "path", "t0", "t1", "text"]
@@ -61,6 +62,7 @@ class SegmentStore:
     def __init__(self, data_dir: str | Path, backend_name: str):
         self.db = lancedb.connect(str(writable(Path(data_dir) / "lance")))
         self.table_name = f"segments_{backend_name}"
+        self.axes = Axes(data_dir)
 
     def _names(self) -> list[str]:
         return list(self.db.list_tables().tables)
@@ -86,11 +88,11 @@ class SegmentStore:
             return
         for r in rows:
             r["vector"] = np.asarray(r["vector"], dtype=np.float32)
-            # Every row has every profile axis, empty until a caption fills
-            # it, so a search can name an axis on any index.
-            for axis in profile_axes():
+            # Every row has every profile axis, empty until a caption fills it.
+            for axis in self.axes.profile_axes():
                 r.setdefault(axis, "")
         if self.table_name in self._names():
+            self._add_axis_columns()
             # The same file reached under two mount roots fingerprints alike, so
             # its rows share an id and search would return the moment twice.
             (
@@ -103,19 +105,23 @@ class SegmentStore:
         else:
             self.db.create_table(self.table_name, rows)
 
+    def _axis_columns(self) -> list[str]:
+        """The profile axes this table has a column for: one defined after the
+        last write has none yet."""
+        held = self.table.schema.names
+        return [a for a in self.axes.profile_axes() if a in held]
+
+    def _add_axis_columns(self):
+        """Before a write, because LanceDB refuses a row with a field that the
+        table has no column for."""
+        held = self._axis_columns()
+        missing = [a for a in self.axes.profile_axes() if a not in held]
+        if missing:
+            self.table.add_columns([pa.field(a, pa.string()) for a in missing])
+
     def delete_path(self, path: str):
         if self.table_name in self._names():
-            table = self.table
-            # The rows written back after a delete carry every profile axis.
-            # A table without those columns refuses them, so the delete would
-            # be all that happened: stop before it.
-            missing = [a for a in profile_axes() if a not in table.schema.names]
-            if missing:
-                raise RuntimeError(
-                    f"the index has no column for {', '.join(missing)}: it was made before a "
-                    "profile's caption parts had columns of their own and has to be "
-                    "converted once before it can change")
-            table.delete("path = '{}'".format(path.replace("'", "''")))
+            self.table.delete("path = '{}'".format(path.replace("'", "''")))
 
     def delete_copies(self, video_id: str, path: str):
         """Drop the rows of this content under any other path. Rows with the id
@@ -126,7 +132,7 @@ class SegmentStore:
     def segments(self) -> list[dict]:
         """Every row without its vector, for passes that only need the spans."""
         return (
-            self.table.search().select([*COLUMNS, *profile_axes()])
+            self.table.search().select([*COLUMNS, *self._axis_columns()])
             .limit(max(self.count(), 1)).to_list()
         )
 
@@ -134,8 +140,10 @@ class SegmentStore:
         """The searched text and the profile axes of `rows`, in one write: a
         write takes about as long for a whole video as for one segment."""
         if rows:
+            self._add_axis_columns()
             self.table.merge_insert("id").when_matched_update_all().execute(
-                [{c: r[c] for c in ("id", "text", *profile_axes())} for r in rows])
+                [{"id": r["id"], "text": r["text"],
+                  **{a: r.get(a) or "" for a in self.axes.profile_axes()}} for r in rows])
 
     def rebuild_fts(self):
         """Ends a pass that wrote rows: merges what it wrote into few files,
@@ -146,7 +154,7 @@ class SegmentStore:
         writes; it also removes versions older than its default of 7 days,
         which keeps a search that is running while this pass ends readable."""
         _compact(self.table)
-        for column in ("text", *profile_axes()):
+        for column in ("text", *self._axis_columns()):
             self.table.create_index(column, config=FTS(), replace=True)
 
     def search(self, vec: np.ndarray, query: str, k: int = 50,
@@ -159,6 +167,7 @@ class SegmentStore:
         The words are matched in `text`, and in each of the profile `axes`
         named; a hit's `text` then carries those axes' values too, so what
         matched is what is shown."""
+        axes = [a for a in self._axis_columns() if a in axes]
         words = (MultiMatchQuery(query, ["text", *axes]) if axes
                  else MatchQuery(query, "text"))
         q = (

@@ -6,7 +6,6 @@ from pathlib import Path
 from .batches import Batches
 from .captions import (
     CaptionBackend,
-    search_fields,
     DEFAULT_SET,
     CaptionCache,
     DEFAULT_STILLS_PER_SECOND,
@@ -313,11 +312,10 @@ def add_speech(manifest: Manifest, videos: list, folder=None, asr_model: str = "
     return counts
 
 
-def _take_caption(manifest: Manifest, row: dict, axes: dict) -> bool:
+def _take_caption(manifest: Manifest, row: dict, caption: str, own: dict) -> bool:
     """Put a caption into its segment's row; False if the row holds it already."""
-    caption, own = search_fields(axes)
     text = f"{manifest.transcript_between(row['video_id'], row['t0'], row['t1'])} {caption}".strip()
-    if text == row["text"] and all(row.get(a) == v for a, v in own.items()):
+    if text == row["text"] and all((row.get(a) or "") == v for a, v in own.items()):
         return False
     row.update(own, text=text)
     return True
@@ -327,7 +325,7 @@ def _fill_captions(manifest: Manifest, cache: CaptionCache, rows: list[dict]) ->
     """Put the stored captions into their segments' rows; returns the rows this
     changed, which are not written here."""
     return [r for r in rows if (axes := cache.get(r)) is not None
-            and _take_caption(manifest, r, axes)]
+            and _take_caption(manifest, r, *cache.axes.search_fields(axes))]
 
 
 def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCache | None,

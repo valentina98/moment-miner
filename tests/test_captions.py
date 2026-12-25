@@ -4,14 +4,13 @@ import json
 import os
 import sqlite3
 import types
-from importlib.resources import files as pkg_files
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from moment_miner.axes import Axes
 from moment_miner.captions import (
-    AXES,
     PRICES,
     CaptionCache,
     ClaudeCaptionBackend,
@@ -20,20 +19,17 @@ from moment_miner.captions import (
     get_caption_backend,
     resolve_api_key,
     still_times,
-    LIGHTS,
+    caption_values,
     fills_axes,
-    joined,
-    load_prompt,
     model_price,
     parse_axes,
-    prompt_axes,
-    prompt_names,
 )
 
 
 from .conftest import requires_ffmpeg
 
-GENERAL = prompt_axes(load_prompt("general"))
+SHIPPED = Axes()
+GENERAL = SHIPPED.asked(SHIPPED.prompt("general"))
 
 
 def frames(n=8, h=48, w=64):
@@ -108,7 +104,7 @@ def test_caption_sends_every_still_it_is_given_and_returns_text():
     client = fake_client()
     be = ClaudeCaptionBackend("claude-haiku-4-5", client=client)
     out = be.caption(frames(2), span=8.0)
-    assert joined(out) == "a person vaults a rail in a concrete plaza, unclear, unclear, unclear, unclear"
+    assert SHIPPED.joined(out) == "a person vaults a rail in a concrete plaza, unclear, unclear, unclear, unclear"
     assert out["action"] == "a person vaults a rail in a concrete plaza"
     content = client.messages.calls[0]["messages"][0]["content"]
     assert sum(1 for b in content if b["type"] == "image") == 2
@@ -221,7 +217,7 @@ def test_a_caption_is_a_row_per_axis_and_per_thing_and_a_new_one_replaces_them_a
         ("light", 0, "sunny"), ("things", 0, "tower"), ("things", 1, "rope"), ("things", 2, "tower")]
     assert cache.get({"id": "a:0.0", "t1": 8.0})["things"] == "tower, rope, tower"
     cache.put("a:0.0", 0.0, 8.0, parse_axes("vault, a man, park, night, a kong, clean",
-                                            prompt_axes(load_prompt("parkour"))), "m")
+                                            SHIPPED.asked(SHIPPED.prompt("parkour"))), "m")
     assert [tuple(r) for r in rows()] == [
         ("action", 0, "vault"), ("who", 0, "a man"), ("scene", 0, "park"),
         ("light", 0, "night"), ("move", 0, "a kong, clean")]
@@ -243,7 +239,6 @@ def test_captions_of_another_layout_are_refused_in_one_line(tmp_path):
 def test_an_axis_no_longer_in_use_stays_out_of_search_until_it_is_deleted(tmp_path):
     from click.testing import CliRunner
 
-    from moment_miner.captions import search_fields
     from moment_miner.cli import main
 
     cache, segment = CaptionCache(tmp_path), {"id": "a:0.0", "t1": 8.0}
@@ -251,7 +246,7 @@ def test_an_axis_no_longer_in_use_stays_out_of_search_until_it_is_deleted(tmp_pa
     for name in ("default", "trial"):
         CaptionCache(tmp_path, name).put("a:0.0", 0.0, 8.0, axes, "m")
     assert cache.get(segment) == axes
-    assert search_fields(axes) == ("toast, a man, hall, indoors, table", {"move": ""})
+    assert SHIPPED.search_fields(axes) == ("toast, a man, hall, indoors, table", {"move": ""})
     cache.export(tmp_path / "all.csv")
     [row] = csv.DictReader((tmp_path / "all.csv").open())
     assert row["mood"] == "cheerful" and "cheerful" not in row["caption"]
@@ -1046,39 +1041,37 @@ def test_mm_caption_cli(tmp_path, synthetic_video):
 
 
 def test_shipped_prompts_load_and_differ():
-    general = load_prompt("general")
-    parkour = load_prompt("parkour")
+    general = SHIPPED.prompt("general")
+    parkour = SHIPPED.prompt("parkour")
     assert "{n}" in general and "{span:.0f}" in general
     assert "parkour" in parkour.lower() and "parkour" not in general.lower()
-    assert {"general", "parkour"} <= set(prompt_names())
 
 
 def test_prompt_can_come_from_a_file(tmp_path):
     p = tmp_path / "mine.txt"
     p.write_text("{n} frames, {span:.0f}s")
-    assert load_prompt(str(p)) == "{n} frames, {span:.0f}s"
+    assert SHIPPED.prompt(str(p)) == "{n} frames, {span:.0f}s"
 
 
 def test_prompt_file_needs_no_extension(tmp_path):
     p = tmp_path / "mine"
     p.write_text("{n} frames, {span:.0f}s")
-    assert load_prompt(str(p)) == "{n} frames, {span:.0f}s"
+    assert SHIPPED.prompt(str(p)) == "{n} frames, {span:.0f}s"
 
 
 def test_a_folder_or_empty_name_is_not_read_as_a_prompt_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "parkour").mkdir()
-    assert load_prompt("parkour") == load_prompt(str(pkg_files("moment_miner") / "templates" / "caption_parkour.txt"))
+    assert SHIPPED.asked(SHIPPED.prompt("parkour"))[-1] == "move"
     with pytest.raises(ValueError, match="unknown caption prompt: ''"):
-        load_prompt("")
+        SHIPPED.prompt("")
 
 
 def test_a_shipped_name_is_not_replaced_by_a_file_of_that_name(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "general").write_text("{n} frames")
-    shipped = pkg_files("moment_miner") / "templates" / "caption_general.txt"
-    assert load_prompt("general") == load_prompt(str(shipped))
-    assert load_prompt("./general") == "{n} frames"
+    assert SHIPPED.asked(SHIPPED.prompt("general")) == GENERAL
+    assert SHIPPED.prompt("./general") == "{n} frames"
 
 
 def test_a_prompt_file_is_found_by_its_host_path(tmp_path, monkeypatch):
@@ -1086,7 +1079,7 @@ def test_a_prompt_file_is_found_by_its_host_path(tmp_path, monkeypatch):
     inside.mkdir()
     (inside / "mine").write_text("{n} frames")
     monkeypatch.setenv("MM_HOST_PATHS", f"{inside}=/home/me/.mm_data")
-    assert load_prompt("/home/me/.mm_data/mine") == "{n} frames"
+    assert SHIPPED.prompt("/home/me/.mm_data/mine") == "{n} frames"
 
 
 def test_every_backend_refuses_an_unknown_prompt():
@@ -1105,14 +1098,15 @@ def test_every_backend_refuses_a_prompt_that_asks_no_axis(tmp_path):
 
 def test_unknown_prompt_names_the_shipped_ones():
     with pytest.raises(ValueError, match="general"):
-        load_prompt("nope")
+        SHIPPED.prompt("nope")
 
 
 def test_light_is_held_to_its_enum():
-    assert parse_axes('{"light": "dusk"}', GENERAL)["light"] == "dusk/dawn"
-    assert parse_axes('{"light": "Sunny"}', GENERAL)["light"] == "sunny"
-    assert parse_axes('{"light": "daylight"}', GENERAL)["light"] == "unclear"
-    assert all(parse_axes('{"light": "%s"}' % L, GENERAL)["light"] == L for L in LIGHTS)
+    def light(reply):
+        return caption_values('{"light": "%s"}' % reply, GENERAL, SHIPPED)["light"]
+
+    assert light("dusk") == "dusk/dawn" and light("Sunny") == "sunny" and light("daylight") == "unclear"
+    assert all(light(v) == v for v in SHIPPED.defined["light"]["values"])
 
 
 def test_things_takes_the_rest_of_the_line_and_a_short_reply_leaves_it_unclear():
@@ -1126,11 +1120,9 @@ def test_things_takes_the_rest_of_the_line_and_a_short_reply_leaves_it_unclear()
 
 
 def test_a_clip_axis_the_prompt_never_asked_stays_empty_after_the_vote():
-    from moment_miner.captions import vote_clip_axes
-
     asked = ("action", "things")
     rows = [parse_axes("climbing, stone tower", asked), parse_axes("climbing, ladder", asked)]
-    assert vote_clip_axes(rows) == {"scene": "", "light": ""}
+    assert SHIPPED.vote(rows) == {"scene": "", "light": ""}
 
 
 def replies(*texts):
@@ -1250,29 +1242,34 @@ def test_an_unclear_the_model_wrote_fills_its_axis():
 
 def test_things_is_searchable_and_kept_in_the_cache(tmp_path):
     axes = parse_axes("climbing, a man, old fort, overcast, stone tower, ladder", GENERAL)
-    assert joined(axes).endswith("overcast, stone tower, ladder")
+    assert SHIPPED.joined(axes).endswith("overcast, stone tower, ladder")
     sc = CaptionCache(tmp_path)
     sc.put("v:0.0", 0.0, 8.0, axes, "m")
     assert sc.get({"id": "v:0.0", "t1": 8.0})["things"] == "stone tower, ladder"
 
 
-def test_shipped_prompts_ask_the_general_core_word_for_word_then_their_own_axes():
-    core = ("action", "who", "scene", "light")
-    general = load_prompt("general").splitlines()
-    core_lines = [l for l in general if l.startswith(tuple(f"- {a}:" for a in core))]
-    for name in prompt_names():
-        text = load_prompt(name)
-        asked = prompt_axes(text)
-        assert asked[:4] == core, name
-        assert [l for l in text.splitlines() if l in core_lines] == core_lines, name
-        assert f"the {['four', 'five', 'six'][len(asked) - 4]} parts" in text, name
+@pytest.mark.parametrize("name", ["general", "parkour"])
+def test_a_shipped_prompt_is_sent_as_the_text_its_captions_were_measured_with(name):
+    """Any other wording moves the answers, so every recorded score and every
+    caption bought so far belongs to these two texts."""
+    client = fake_client("a, b, c, sunny, e")
+    ClaudeCaptionBackend("claude-haiku-5-5", client=client, prompt=name).caption(frames(8), 8.0)
+    sent = client.messages.calls[0]["messages"][0]["content"][-1]["text"]
+    measured = (Path(__file__).parent / "prompts" / f"{name}.txt").read_text(encoding="utf-8")
+    assert SHIPPED.prompt(name) == measured
+    assert sent == measured.replace("{n}", "8").replace("{span:.0f}", "8")
+
+
+def test_every_shipped_prompt_asks_the_same_four_axes_first():
+    for asked in SHIPPED.prompts.values():
+        assert asked[:4] == ["action", "who", "scene", "light"]
 
 
 def test_an_axis_the_prompt_does_not_ask_has_no_value():
-    parkour = prompt_axes(load_prompt("parkour"))
+    parkour = SHIPPED.asked(SHIPPED.prompt("parkour"))
     axes = parse_axes("jump over a wall, a man, skate park, sunny, kong vault", parkour)
     assert axes["move"] == "kong vault" and "things" not in axes
-    assert joined(axes) == "jump over a wall, a man, skate park, sunny, kong vault"
+    assert SHIPPED.joined(axes) == "jump over a wall, a man, skate park, sunny, kong vault"
     assert fills_axes("jump over a wall, a man, skate park, sunny, none", parkour)
     assert not fills_axes("jump over a wall, a man, skate park, sunny", parkour)
 
@@ -1284,11 +1281,11 @@ def test_an_axis_the_prompt_does_not_ask_has_no_value():
 ])
 def test_a_prompt_asking_an_unknown_or_repeated_axis_is_refused(line, named):
     with pytest.raises(ValueError, match=named):
-        prompt_axes(f"- action: what happens\n{line}\n")
+        SHIPPED.asked(f"- action: what happens\n{line}\n")
 
 
 def test_prompt_comments_are_not_sent_to_the_model():
-    text = load_prompt("parkour")
+    text = SHIPPED.prompt("parkour")
     assert "#" not in text.splitlines()[0]
     assert text.startswith("These {n} images")
 
@@ -1306,14 +1303,14 @@ def test_a_prompt_with_a_placeholder_it_cannot_fill_is_refused_when_loaded(tmp_p
     prompt = tmp_path / "brace.txt"
     prompt.write_text(f"These {{n}} stills span {{span:.0f}} s.\n{line}\n- action: what happens\n")
     with pytest.raises(ValueError) as e:
-        load_prompt(str(prompt))
+        SHIPPED.prompt(str(prompt))
     assert named in str(e.value) and "{{ or }}" in str(e.value) and "\n" not in str(e.value)
 
 
 def test_a_prompt_with_doubled_braces_loads(tmp_path):
     prompt = tmp_path / "ok.txt"
     prompt.write_text("These {n} stills span {span:.0f} s. Answer as {{json}}.\n- action: what happens\n")
-    assert "{{json}}" in load_prompt(str(prompt))
+    assert "{{json}}" in SHIPPED.prompt(str(prompt))
 
 
 def test_clip_level_axes_are_voted_over_the_clip(tmp_path):

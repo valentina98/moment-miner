@@ -1,10 +1,3 @@
-# Comma-separated, not JSON, and measured: with identical rules and examples,
-# asking for a JSON value made the model write a descriptive phrase — 9 of 131
-# actions began with "person"/"a"/"the" — while asking for a label gave 0 of 131.
-# The fields are parsed back out in captions.py; nothing downstream sees this line.
-# The action, who, scene and light lines are the general prompt's, word for word,
-# so they mean the same on all footage; move names go in `move` instead.
-# Lines starting with # are stripped before the prompt is sent.
 These {n} images are one {span:.0f}-second video segment, sampled across it in time order.
 
 Label it for a search index: what someone would type to find this clip again, not a description of the picture.
@@ -15,6 +8,6 @@ Reply with one line and nothing else: the five parts below, comma-separated, in 
 - who: nobody, a woman, a man, a girl, a boy, two people, a man and a woman, a group.
 - scene: where it is, 2-8 words, concrete enough to search: "beach with a stone pier", not "outdoors".
 - light: one of: sunny, overcast, golden hour, dusk/dawn, night, floodlit, indoors.
-- move: the parkour or freerunning move's own name, only when the move is unmistakable: a kong vault, a swing gainer, a wall run. 1-4 words. Otherwise "none"; never guess a name.
+- things: up to four things in view that someone might search for, most noticeable first, separated by commas: landmarks, buildings, vehicles, animals, water, a colour that stands out. "pink lake, stone tower, rowing boat".
 
 Plain words a person would type: "bike", not "two-wheeled pedal vehicle". No sentences, no framing ("a video showing", "the image shows"), no comment on the shot itself. Name only what you see, and write "unclear" for a key the stills cannot answer.

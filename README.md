@@ -87,6 +87,7 @@ Everything goes to the data folder, `~/.mm_data` unless `mm --data-dir` (`DATA=`
 |---|---|
 | index | `manifest.db`, `lance/` |
 | captions and marks | `captions.db` |
+| your own caption parts, if you add any | `axes.yaml` ([how](docs/captions.md#what-the-label-carries-and-how-to-change-it)) |
 | labels | `labels.csv` |
 | projects, clips, pages and the list of `mm shorten` | `cuts/<name>_<timestamp>/`, or the folder of `-o` |
 
