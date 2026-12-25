@@ -480,26 +480,36 @@ class Manifest:
             for table in ("model_settings", "partly_read", "videos"):
                 self.conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
 
-    def identical(self, folder: str | Path) -> list[tuple[str, str]]:
-        """Each video under folder that was never indexed, with every path under
-        which the index holds the same content, the one indexed last at the end.
+    def identical(self, folder: str | Path) -> dict[str, list[str]]:
+        """Each video under folder that no model has indexed yet, with the paths
+        under which the index holds the same content. The one indexed last is at
+        the end: its segments are those of all.
 
-        Not of a video read in part, unless the time is the same too: the damage
-        can lie between the two ends that tell files apart, and this file may be
-        the whole one."""
-        prefix = _prefix(folder)
-        return [(r["new"], r["old"]) for r in self.conn.execute(
-                    "SELECT new.path AS new, old.path AS old FROM videos new JOIN videos old"
-                    " ON old.id = new.id AND old.path != new.path"
-                    " WHERE new.status = 'pending' AND new.indexed_at IS NULL AND old.status = 'done'"
-                    " AND (old.mtime = new.mtime OR old.unreadable_from IS NULL"
-                    "      AND old.path NOT IN (SELECT path FROM partly_read))"
-                    " ORDER BY new.path, old.indexed_at")
-                if r["new"].startswith(prefix)]
+        Not when one of these was read in part, unless its time is the same: the
+        damage can lie between the two ends that tell files apart, and this file
+        may be the whole one."""
+        prefix, found = _prefix(folder), {}
+        for r in self.conn.execute(
+                "SELECT new.path AS new, old.path AS old FROM videos new JOIN videos old"
+                " ON old.id = new.id AND old.path != new.path AND old.status = 'done'"
+                " WHERE new.status = 'pending' AND new.backend IS NULL AND NOT EXISTS"
+                "  (SELECT 1 FROM videos part WHERE part.id = new.id AND part.path != new.path"
+                "   AND part.mtime != new.mtime AND (part.unreadable_from IS NOT NULL"
+                "    OR part.path IN (SELECT path FROM partly_read)))"
+                " ORDER BY new.path, old.indexed_at"):
+            if r["new"].startswith(prefix):
+                found.setdefault(r["new"], []).append(r["old"])
+        return found
+
+    def start_move(self, path: str):
+        """`path` is about to get the segments of an identical file. If it leaves
+        before `take_over`, `_drop_content` sees by this time that it held them."""
+        with self.conn:
+            self.conn.execute("UPDATE videos SET indexed_at = ? WHERE path = ?", (time.time(), path))
 
     def take_over(self, path: str, old: str):
         """`path` counts as indexed like the identical `old`, by every model, and
-        as the one indexed last, which is the one that holds their segments."""
+        as the one indexed last."""
         now, columns = time.time(), ", ".join(SETTINGS_COLUMNS)
         with self.conn:
             self.conn.execute(
@@ -509,6 +519,8 @@ class Manifest:
             self.conn.execute(
                 f"INSERT INTO model_settings (path, {columns}, indexed_at)"
                 f" SELECT ?, {columns}, ? FROM model_settings WHERE path = ?", (path, now, old))
+            # Another video can have had the name.
+            self.conn.execute("DELETE FROM partly_read WHERE path = ?", (path,))
             self.conn.execute("INSERT INTO partly_read SELECT ? FROM partly_read WHERE path = ?",
                               (path, old))
 

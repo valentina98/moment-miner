@@ -332,10 +332,10 @@ def test_a_video_read_in_part_counts_as_moved_only_with_its_time(tmp_path, damag
     m.mark_done(a, 10.0, SETTINGS, **damage)
     b = Path(a).rename(Path(a).with_name("b.mp4"))
     m.scan(b.parent)
-    assert m.identical(b.parent) == [(str(b), a)]
+    assert m.identical(b.parent) == {str(b): [a]}
     os.utime(b, (1, 1))
     m.scan(b.parent)
-    assert m.identical(b.parent) == []
+    assert m.identical(b.parent) == {}
     m.conn.execute("UPDATE videos SET mtime = 1")
     m.take_over(str(b), a)
     m.forget(a)
@@ -344,6 +344,28 @@ def test_a_video_read_in_part_counts_as_moved_only_with_its_time(tmp_path, damag
     os.utime(b, (2, 2))
     m.scan(b.parent)
     assert [r["path"] for r in m.pending(SETTINGS)] == [str(b)]
+
+
+def test_a_video_read_in_part_moves_over_the_name_of_another(tmp_path):
+    m, a = _indexed(tmp_path)
+    b = _fake_video(Path(a).with_name("b.mp4"), b"y" * 4096)
+    m.scan(b.parent)
+    for path, whole in ((a, False), (str(b), False)):
+        m.mark_done(path, 10.0, SETTINGS, whole=whole)
+    Path(a).replace(b)
+    m.scan(b.parent)
+    m.take_over(str(b), a)
+    assert m.conn.execute("SELECT count(*) FROM partly_read WHERE path = ?", (str(b),)).fetchone()[0] == 1
+
+
+def test_a_whole_file_never_takes_the_segments_of_a_damaged_copy(tmp_path):
+    """Copies share the segments of the one indexed last, here the damaged b.mp4."""
+    m, a, b = _two_copies(tmp_path)
+    m.mark_done(b, 10.0, SETTINGS, whole=False)
+    c = Path(a).rename(Path(a).with_name("c.mp4"))
+    os.utime(c, (1, 1))
+    m.scan(c.parent)
+    assert [r["path"] for r in m.pending(SETTINGS)] == [str(c)] and m.identical(c.parent) == {}
 
 
 def test_a_copy_is_indexed_again_when_the_other_leaves_after_a_stopped_reindex(tmp_path):

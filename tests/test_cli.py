@@ -582,6 +582,7 @@ def test_a_moved_video_is_not_embedded_again_by_any_model(tmp_path, synthetic_vi
     index(synthetic_video.parent, "--yes")
     before, others = rows(), rows("other")
     monkeypatch.undo()
+    embed = MockBackend.embed_frames
     monkeypatch.setattr(MockBackend, "embed_frames", None)
 
     # Every video of the folder has moved, which is no other mount.
@@ -600,6 +601,17 @@ def test_a_moved_video_is_not_embedded_again_by_any_model(tmp_path, synthetic_vi
         m.setattr(Manifest, "take_over", lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
         _mm(data_dir, "index", str(sub), "--backend", "mock", "--no-asr")
     assert f"found again: {again} (was {moved})" in index(sub)
+    assert rows() == at(again, before)
+
+    # Stopped again, and then the old name is back.
+    back = again.rename(sub / "c.mp4")
+    with monkeypatch.context() as m:
+        m.setattr(Manifest, "take_over", lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+        _mm(data_dir, "index", str(sub), "--backend", "mock", "--no-asr")
+    back.rename(again)
+    with monkeypatch.context() as m:
+        m.setattr(MockBackend, "embed_frames", embed)
+        assert f"removed: {back}" in index(sub)
     assert rows() == at(again, before)
 
     # To a folder of its own: what is indexed elsewhere can be on a drive that is away.

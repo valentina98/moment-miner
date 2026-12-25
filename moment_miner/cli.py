@@ -548,19 +548,21 @@ def _follow_moved(manifest, counts, data_dir, folder):
     path that is gone, keeps its segments, those of every model. The old path is
     forgotten when it is under FOLDER too; elsewhere it can be on a drive that is
     away, and what is indexed there stays indexed."""
-    moved = {new: old for new, old in manifest.identical(folder) if _is_gone(old)}
-    if not moved:
-        return
-    stores = [SegmentStore(data_dir, b) for b in SegmentStore.backends(data_dir)]
-    for new, old in moved.items():
-        # The segments first: a run stopped in between finds the same move again.
+    stores, left = [SegmentStore(data_dir, b) for b in SegmentStore.backends(data_dir)], set()
+    for path, known in manifest.identical(folder).items():
+        gone = [p for p in known if _is_gone(p)]
+        if not gone:
+            continue
+        # In this order a run stopped in between finds the same move again.
+        manifest.start_move(path)
         for store in stores:
-            store.move(manifest.video(new)["id"], new)
-        manifest.take_over(new, old)
-        click.echo(f"found again: {on_host(new)} (was {on_host(old)})")
-    left = set(moved.values())
-    _drop_videos(manifest, data_dir, [p for p in counts["missing"] if p in left])
-    counts["missing"] = [p for p in counts["missing"] if p not in left]
+            store.move(manifest.video(path)["id"], path)
+        manifest.take_over(path, known[-1])
+        click.echo(f"found again: {on_host(path)} (was {on_host(gone[-1])})")
+        left.update(gone)
+    if left:
+        _drop_videos(manifest, data_dir, [p for p in counts["missing"] if p in left])
+        counts["missing"] = [p for p in counts["missing"] if p not in left]
 
 
 def _forget_missing(manifest, counts, data_dir, folder) -> set[str]:
