@@ -291,6 +291,14 @@ def spending_allowed(allow_paid: bool, paid_budget_usd: float | None) -> bool:
     return allow_paid and paid_budget_usd is not None and 0 < paid_budget_usd < math.inf
 
 
+def check_characters(name: str, key: str) -> None:
+    """Python's own error for such a key shows it, or says only "Connection error."."""
+    if re.search(r"[^!-~]|[\"'`]", key):
+        raise MissingCaptionCredentials(
+            f"{name} holds a space, a line break, a quotation mark or another character that no "
+            "key has. Copy the key again, without anything around it.")
+
+
 def resolve_api_key(env=None, *, allow_paid: bool = False,
                     paid_budget_usd: float | None = None,
                     name: str = "ANTHROPIC_API_KEY") -> str:
@@ -314,10 +322,7 @@ def resolve_api_key(env=None, *, allow_paid: bool = False,
             f"this model spends money on {name}, so it needs --allow-paid "
             "AND a --paid-budget-usd above 0 (got "
             f"allow_paid={allow_paid!r}, paid_budget_usd={paid_budget_usd!r}).")
-    if re.search(r"[^!-~]|[\"'`]", key):
-        raise MissingCaptionCredentials(
-            f"{name} holds a space, a line break, a quotation mark or another character that no "
-            "key has. Copy the key again, without anything around it.")
+    check_characters(name, key)
     return key
 
 
