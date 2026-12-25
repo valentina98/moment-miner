@@ -49,7 +49,19 @@ class Batches:
         self.bought: set[str] = set()
         self.failed: set[str] = set()
         self.no_frames: set[str] = set()
+        self.once_more: dict[str, dict] = {}
+        self.again: list[dict] = []
+        self.last_round = False
+        self.lost: dict[str, str] = {}
+        self.sent_now: set[str] = set()
+        self.replaced: list[dict] = []
+        self._next, self._size, self._most = [], 0, 0.0
         self._added_up_at = None
+
+    def open(self, backend: ClaudeCaptionBackend, log=print, answered=None) -> None:
+        """Before `add`; `buy` does it itself."""
+        self.backend, self.log, self.answered = backend, log, answered
+        self.conn.executescript(_SCHEMA)
 
     def on_the_way(self, without: tuple[str, ...] = ()) -> dict[str, float]:
         """The segments whose captions are bought but not here yet: `t1` by id,
@@ -71,7 +83,7 @@ class Batches:
             replaced: list[dict] = (), log=print, answered=None,
             rotation=lambda path: None) -> None:
         """Fetch what is on its way, buy captions for `segments`, and wait for
-        them all.
+        them all, those that `add` sent too.
 
         Of `segments`, a caption that failed or misses an axis is asked for once
         more, and what misses an axis then is stored. One that an earlier run
@@ -79,18 +91,15 @@ class Batches:
         captions of `replaced` go once the first batch is accepted. No more is
         sent at a time than the rest of the budget pays for if every reply were
         as long as it may be, so a run cannot pass its budget."""
-        self.backend, self.log, self.answered = backend, log, answered
         self.rate, self.replaced, self.rotation = stills_per_second, replaced, rotation
-        self.once_more = {r["id"]: r for r in segments}
-        self.again: list[dict] = []
-        self.last_round = False
-        self.lost: dict[str, str] = {}
-        self.sent_now: set[str] = set()
-        waiting = len(self.rows())
+        # What `add` sent and has to be asked for again is in `segments`.
+        self.again, self.lost, self.last_round = [], {}, False
+        self.failed -= {r["id"] for r in segments}
+        waiting = sum(r["batch"] not in self.sent_now for r in self.rows())
         if waiting:
             log(f"{waiting} captions sent by an earlier run are on the way")
         try:
-            self.conn.executescript(_SCHEMA)
+            self.open(backend, log, answered)
             self._send(segments)
             self._wait()
             self.once_more, self.last_round = {}, True
@@ -109,14 +118,6 @@ class Batches:
                                "--drop-batch ID, which buys its captions again.")
 
     def _send(self, segments: list[dict]) -> None:
-        chunk, size, most = [], 0, 0.0
-
-        def flush():
-            nonlocal chunk, size, most
-            if chunk:
-                self._send_batch(chunk)
-            chunk, size, most = [], 0, 0.0
-
         by_video = groupby(sorted(segments, key=lambda r: (r["path"], r["t0"])),
                            key=lambda r: r["path"])
         for path, rows in by_video:
@@ -138,30 +139,49 @@ class Batches:
                         break
                     continue
                 failed_in_a_row = 0
-                if len(stills) == 0:
-                    self.log(f"{on_host(path)}: {r['id']}: no frames decoded, skipped")
-                    self.no_frames.add(r["id"])
-                    continue
-                request, usd = self.backend.batch_request(stills, r["t1"] - r["t0"])
-                length = sum(len(part["source"]["data"])
-                             for part in request["params"]["messages"][0]["content"]
-                             if part["type"] == "image")
-                if size + length > MAX_BATCH_BYTES or most + usd > self._left():
-                    flush()
-                while usd > self._left():
-                    if not self._waiting():
-                        if not (self.backend.spent_usd or self.sent_now):
-                            raise MissingCaptionCredentials(
-                                f"--paid-budget-usd {self._left():g} cannot pay for one caption, "
-                                f"which may cost up to ${usd:.4f}. Nothing was bought.")
-                        raise MissingCaptionCredentials(
-                            f"--paid-budget-usd is used up: this run spent "
-                            f"${self.backend.spent_usd:.4f}, and the rest might not pay for one "
-                            "more caption. Run the command again to buy what is missing.")
-                    self._fetch_next()
-                chunk.append((r, len(stills), request, usd))
-                size, most = size + length, most + usd
-        flush()
+                self.add(r, stills)
+        self.flush()
+
+    def add(self, r: dict, stills, wait: bool = True) -> None:
+        """Put the caption of the segment `r` into the next batch, which goes
+        when it is full or holds what the rest of the budget pays for. When all
+        of the budget is on its way, this waits for a batch; without `wait` it
+        leaves the caption to a later `buy`."""
+        if len(stills) == 0:
+            self.log(f"{on_host(r['path'])}: {r['id']}: no frames decoded, skipped")
+            self.no_frames.add(r["id"])
+            return
+        request, usd = self.backend.batch_request(stills, r["t1"] - r["t0"])
+        length = sum(len(part["source"]["data"])
+                     for part in request["params"]["messages"][0]["content"]
+                     if part["type"] == "image")
+        if self._size + length > MAX_BATCH_BYTES or self._most + usd > self._left():
+            self.flush()
+        while usd > self._left():
+            if not self._waiting():
+                if not (self.backend.spent_usd or self.sent_now):
+                    raise MissingCaptionCredentials(
+                        f"--paid-budget-usd {self._left():g} cannot pay for one caption, "
+                        f"which may cost up to ${usd:.4f}. Nothing was bought.")
+                raise MissingCaptionCredentials(
+                    f"--paid-budget-usd is used up: this run spent "
+                    f"${self.backend.spent_usd:.4f}, and the rest might not pay for one "
+                    "more caption. Run the command again to buy what is missing.")
+            if wait:
+                self._fetch_next()
+            elif not self._fetch_ended():
+                return
+        if not self.last_round:
+            self.once_more[r["id"]] = r
+        self._next.append((r, len(stills), request, usd))
+        self._size, self._most = self._size + length, self._most + usd
+
+    def flush(self) -> None:
+        """Send the batch that `add` has put together."""
+        chunk = self._next
+        self._next, self._size, self._most = [], 0, 0.0
+        if chunk:
+            self._send_batch(chunk)
 
     def _left(self) -> float:
         """What the budget still holds once everything on its way is paid for,
@@ -209,21 +229,25 @@ class Batches:
     def _fetch_next(self) -> None:
         """Wait until one batch has ended, and store its captions. Another run
         may fetch them all in the meantime."""
-        while waiting := self._waiting():
-            for batch in waiting:
-                try:
-                    ended = self.backend.batch_ended(batch)
-                except BatchNotFound as e:
-                    # The others are fetched first; `buy` ends with an error.
-                    # Another run may have fetched and deleted it by now.
-                    if self.rows(batch):
-                        self.lost[batch] = str(e)
-                        self.log(f"{batch} cannot be read: {e}")
-                    return
-                if ended:
-                    self._fetch(batch)
-                    return
+        while self._waiting() and not self._fetch_ended():
             time.sleep(POLL_S)
+
+    def _fetch_ended(self) -> bool:
+        """Store the captions of one batch that has ended; False without one."""
+        for batch in self._waiting():
+            try:
+                ended = self.backend.batch_ended(batch)
+            except BatchNotFound as e:
+                # The others are fetched first; `buy` ends with an error.
+                # Another run may have fetched and deleted it by now.
+                if self.rows(batch):
+                    self.lost[batch] = str(e)
+                    self.log(f"{batch} cannot be read: {e}")
+                return True
+            if ended:
+                self._fetch(batch)
+                return True
+        return False
 
     def _fetch(self, batch: str) -> None:
         rows = {r["request"]: r for r in self.rows(batch)}
