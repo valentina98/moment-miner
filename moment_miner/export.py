@@ -517,14 +517,26 @@ class _NoPackets:
     finish = list
 
 
+# With the import path of `mm`, so that it runs the same copy of the package.
+_CUT = """
+import json, sys
+sys.path, *cut = json.load(sys.stdin)
+try:
+    from moment_miner.export import cut_here
+    cut_here(*cut)
+except Exception as e:
+    sys.exit(str(e) or repr(e))
+"""
+
+
 def smart_cut(path: str, spans: list[tuple[float, float]], out: str,
               rotation: int | None = None) -> None:
     """`cut_here` in a process of its own. The ends of a 4K clip take more than
     1 GB to encode, and when memory runs out the system ends the largest process:
     this one, so that `mm` can say so, clean up and go on with the next clip."""
     # -P: the folder `mm` is run in may hold a file named like a Python module.
-    done = subprocess.run([sys.executable, "-P", "-m", __name__], stderr=subprocess.PIPE,
-                          input=json.dumps([path, spans, out]), text=True, errors="replace")
+    done = subprocess.run([sys.executable, "-P", "-c", _CUT], stderr=subprocess.PIPE,
+                          input=json.dumps([sys.path, path, spans, out]), text=True, errors="replace")
     ffbin.check_not_killed("the cut", done.returncode)
     if done.returncode:
         raise RuntimeError(done.stderr.strip()
@@ -1012,10 +1024,3 @@ def join_project(project: str | Path, out_dir: str | Path, find=None,
         except Exception as e:
             raise click.ClickException(f"{on_host(project)}: {e}") from e
     return out, video, parts
-
-
-if __name__ == "__main__":
-    try:
-        cut_here(*json.load(sys.stdin))
-    except Exception as e:
-        sys.exit(str(e) or repr(e))
