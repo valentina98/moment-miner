@@ -294,8 +294,13 @@ def test_claude_backend_asks_with_the_images_the_text_and_the_token_limit():
 
 
 @requires_ffmpeg
-def test_requests_that_keep_failing_end_the_run(tmp_path, synthetic_video):
+def test_requests_that_keep_failing_end_the_run(tmp_path, synthetic_video, monkeypatch):
+    from moment_miner import indexer
     from moment_miner.indexer import mark_indexed
+
+    # 480 stills that no model looks at: decoding them takes two minutes.
+    monkeypatch.setattr(indexer, "extract_stills", lambda path, times, side: np.zeros(
+        (len(times), TILE_H, TILE_W, 3), np.uint8))
 
     class Down(Replies):
         def ask(self, images, text, max_tokens):

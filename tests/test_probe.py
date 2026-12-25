@@ -27,6 +27,41 @@ def test_a_still_keeps_its_shape_and_only_a_large_one_shrinks(synthetic_video, p
 
 
 @requires_ffmpeg
+def test_a_still_of_two_overlapping_segments_is_decoded_once(synthetic_video, monkeypatch):
+    from moment_miner import ffbin, frames
+
+    first, second = [0.5, 1.5, 2.5, 3.5], [2.5, 3.5, 4.5, 5.5]
+    alone = frames.extract_stills(str(synthetic_video), second, 160)
+    frames._still.cache_clear()
+    seeks, run = [], ffbin.run
+    monkeypatch.setattr(ffbin, "run", lambda cmd, **kwargs: (
+        seeks.append(cmd[cmd.index("-ss") + 1]) if "-ss" in cmd else None, run(cmd, **kwargs))[1])
+    frames.extract_stills(str(synthetic_video), first, 160)
+    assert (frames.extract_stills(str(synthetic_video), second, 160) == alone).all()
+    assert seeks == ["0.500", "1.500", "2.500", "3.500", "4.500", "5.500"]
+
+
+@requires_ffmpeg
+def test_a_still_that_a_drive_did_not_give_is_asked_for_again(synthetic_video, monkeypatch):
+    from moment_miner import ffbin
+    from moment_miner.frames import extract_stills
+
+    with monkeypatch.context() as gone:
+        gone.setattr(ffbin, "run", lambda *args, **kwargs: SimpleNamespace(stdout=b""))
+        assert len(extract_stills(str(synthetic_video), [0.5], 160)) == 0
+    assert len(extract_stills(str(synthetic_video), [0.5], 160)) == 1
+
+
+@requires_ffmpeg
+def test_a_still_of_a_replaced_file_is_read_again(synthetic_video, portrait_video):
+    from moment_miner.frames import extract_stills
+
+    assert extract_stills(str(synthetic_video), [0.5], 160).shape == (1, 120, 160, 3)
+    portrait_video.replace(synthetic_video)
+    assert extract_stills(str(synthetic_video), [0.5], 160).shape == (1, 160, 120, 3)
+
+
+@requires_ffmpeg
 def test_a_still_from_10_bit_video_matches_its_8_bit_decode(tmp_path):
     import subprocess
 

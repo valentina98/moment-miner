@@ -1,6 +1,7 @@
 import functools
 import json
 import math
+import os
 import subprocess
 import threading
 import time
@@ -81,6 +82,27 @@ def extract_frames(
     return buf[: k * w * h * 3].reshape(k, h, w, 3)
 
 
+# Neighbouring segments overlap, so that most of a segment's stills are also its
+# neighbour's: twice the default eight are kept.
+@functools.lru_cache(maxsize=16)
+def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, ...]) -> bytes:
+    """The frame at `t` as a PPM file. `changed`, the time of the file, keeps a
+    still of another file apart. Without a frame it is an EOFError, which is not
+    kept: `t` is past the last one, or a drive gave nothing for a moment."""
+    ppm = ffbin.run(
+        [ffmpeg_exe(), "-v", "error", *options, "-ss", t, "-i", path,
+         "-vf", f"scale='min(iw,{max_side})':'min(ih,{max_side})'"
+                ":force_original_aspect_ratio=decrease",
+         # rgb24 keeps the PPM at 8 bits a channel; from 10-bit video
+         # ffmpeg would otherwise write 16.
+         "-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-pix_fmt", "rgb24", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    if not ppm:
+        raise EOFError(f"no frame at {t} s")
+    return ppm
+
+
 def extract_stills(path: str, times, max_side: int) -> np.ndarray:
     """One RGB frame at each of `times` → (k, h, w, 3) uint8, upright and in
     the shape of the stored frame (non-square pixels are not stretched),
@@ -93,21 +115,16 @@ def extract_stills(path: str, times, max_side: int) -> np.ndarray:
     """
     out = []
     needed_only = _needed_only(path, min((b - a for a, b in zip(times, times[1:])), default=1.0))
+    changed = os.stat(path).st_mtime_ns
     for t in times:
-        proc = ffbin.run(
-            [ffmpeg_exe(), "-v", "error", *needed_only, "-ss", f"{t:.3f}", "-i", path,
-             "-vf", f"scale='min(iw,{max_side})':'min(ih,{max_side})'"
-                    ":force_original_aspect_ratio=decrease",
-             # rgb24 keeps the PPM at 8 bits a channel; from 10-bit video
-             # ffmpeg would otherwise write 16.
-             "-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-pix_fmt", "rgb24", "-"],
-            capture_output=True, check=True,
-        )
-        if proc.stdout:
-            # ffmpeg writes the header as "P6\n<w> <h>\n255\n".
-            _, size, _, data = proc.stdout.split(b"\n", 3)
-            w, h = map(int, size.split())
-            out.append(np.frombuffer(data, np.uint8, w * h * 3).reshape(h, w, 3))
+        try:
+            ppm = _still(path, changed, f"{t:.3f}", max_side, tuple(needed_only))
+        except EOFError:
+            continue
+        # ffmpeg writes the header as "P6\n<w> <h>\n255\n".
+        _, size, _, data = ppm.split(b"\n", 3)
+        w, h = map(int, size.split())
+        out.append(np.frombuffer(data, np.uint8, w * h * 3).reshape(h, w, 3))
     return np.stack(out) if out else np.empty((0, 0, 0, 3), np.uint8)
 
 
