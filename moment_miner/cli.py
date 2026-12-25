@@ -115,7 +115,7 @@ def help_cmd(ctx, command):
         raise click.BadParameter(
             f"unknown command {command!r}; commands: "
             + ", ".join(main.list_commands(ctx)))
-    click.echo(cmd.get_help(click.Context(cmd, info_name=f"mm {command}")))
+    click.echo(cmd.get_help(click.Context(cmd, info_name=f"mm {command}", obj=ctx.obj)))
 
 
 @main.command()
@@ -870,7 +870,25 @@ def caption_drop(data_dir, axis, yes):
                "until the next `mm index`")
 
 
-@main.command()
+PART = "part_"
+
+
+class _WithParts(click.Command):
+    """Has an option for each part of a caption, those of the data folder's own
+    `axes.yaml` too."""
+
+    def get_params(self, ctx):
+        from .axes import Axes
+
+        axes = Axes(ctx.obj)
+        return super().get_params(ctx) + [
+            click.Option([f"--{a}", PART + a], metavar="WORDS",
+                         help=f"Only moments whose caption has these words as {a!r}"
+                              + (f": {', '.join(axes.values(a))}." if axes.values(a) else "."))
+            for a in axes.defined]
+
+
+@main.command(cls=_WithParts)
 @click.argument("query")
 @click.option("-k", default=10, show_default=True, help="Max results.")
 @click.option("--backend", default="siglip", show_default=True)
@@ -904,7 +922,7 @@ def caption_drop(data_dir, axis, yes):
                    "which can pass a very small limit.")
 @click.pass_obj
 def search(data_dir, query, k, backend, as_json, output, pad, static, static_max,
-           reranks, allow_paid, paid_budget_usd):
+           reranks, allow_paid, paid_budget_usd, **parts):
     """Rank the moments matching QUERY, print them, and write one LosslessCut
     project per video with the hits as segments. Cuts nothing: `mm cut`
     does, once the projects look right."""
@@ -932,9 +950,17 @@ def search(data_dir, query, k, backend, as_json, output, pad, static, static_max
         click.echo(f"reranked by {MODEL} for ${model.spent_usd:.4f}", err=True)
         return reranked
 
-    hits = run_search(query, be, store, k=k, static=static, static_max=static_max,
-                      axes=click.get_current_context().meta.get(SEARCHED_AXES, ()),
-                      rerank=rerank if reranks else None)
+    parts = {p.removeprefix(PART): w for p, w in parts.items() if w is not None}
+    try:
+        hits = run_search(query, be, store, k=k, static=static, static_max=static_max,
+                          axes=click.get_current_context().meta.get(SEARCHED_AXES, ()),
+                          parts=parts, rerank=rerank if reranks else None)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
+    for part in parts:
+        if n := store.lacking(part):
+            click.echo(f"left out: {n} segment(s) indexed before the index held {part!r}; "
+                       "`mm index` on their footage adds it from the stored captions", err=True)
     manifest = Manifest(data_dir / "manifest.db")
     for h in hits:
         row = manifest.video(h["path"])
@@ -1658,7 +1684,7 @@ def _profile(ctx, param, value):
                              f"{', '.join(SEARCHES)} take several, or `all`")
         for name in names:
             profile = load_profile(name, ctx.obj)
-            sections = {cmd: _profile_section(cmd, keys) for cmd, keys in profile.items()}
+            sections = {cmd: _profile_section(ctx, cmd, keys) for cmd, keys in profile.items()}
             if one:
                 defaults.update(sections.get(ctx.info_name, {}))
             axes += profile_axes(
@@ -1670,18 +1696,19 @@ def _profile(ctx, param, value):
     return value
 
 
-def _option_names(cmd) -> dict[str, str]:
+def _option_names(params) -> dict[str, str]:
     """A command's long option names, as a profile writes them -> parameter names."""
-    return {max(p.opts, key=len).lstrip("-"): p.name for p in cmd.params
-            if isinstance(p, click.Option) and p.name != "profile"}
+    return {max(p.opts, key=len).lstrip("-"): p.name for p in params
+            if isinstance(p, click.Option) and p.name not in ("profile", "help")}
 
 
-def _profile_section(command: str, keys: dict) -> dict:
+def _profile_section(ctx, command: str, keys: dict) -> dict:
     cmd = main.commands.get(command)
     if cmd is None or command == "help":
         raise ValueError(f"profile section {command!r} is not a command; sections are "
                          + ", ".join(n for n in sorted(main.commands) if n != "help"))
-    names = _option_names(cmd)
+    params = cmd.get_params(ctx)
+    names = _option_names(params)
     # YAML reads a bare `yes` as true.
     keys = {"yes" if k is True else str(k): v for k, v in keys.items()}
     unknown = sorted(set(keys) - set(names))
@@ -1689,12 +1716,12 @@ def _profile_section(command: str, keys: dict) -> dict:
         raise ValueError(f"profile section {command!r} has no option {', '.join(unknown)}; "
                          f"its options are {', '.join(sorted(names))}")
     lists = sorted(k for k, v in keys.items() if isinstance(v, (list, dict)) and not
-                   next(p for p in cmd.params if p.name == names[k]).multiple)
+                   next(p for p in params if p.name == names[k]).multiple)
     if lists:
         # click would turn the list into its Python text.
         raise ValueError(f"profile section {command!r}: {', '.join(lists)} takes one value, "
                          "not a list")
-    many = {p.name for p in cmd.params if p.multiple}
+    many = {p.name for p in params if p.multiple}
     for k, v in keys.items():
         for x in v if isinstance(v, list) else [v]:
             # YAML reads 2024_05 as the number 202405, so the text is lost here.

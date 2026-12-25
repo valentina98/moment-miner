@@ -45,6 +45,10 @@ Hidden files and folders, whose names start with a dot, are left out without a w
 
 `mm search "…" --static` keeps only shots from a still camera, `--moving` only the others. Each segment stores the share of pixels that change between its frames, and below 0.35 it counts as still. `--static-max` moves that limit without a new index. The limit was set on the footage of one camera operator. A close-up that fills the picture reads like a moving camera.
 
+## Only what the caption says
+
+`mm search "…" --light sunny` keeps only the segments whose caption says so. Each part of a caption has such an option: `--who`, `--scene`, `--light` and the others that `mm search --help` lists, with the parts of your own [`axes.yaml`](captions.md#what-the-label-carries-and-how-to-change-it). Whole words are compared, so `--who man` does not find "a woman", but `--who woman` finds "a man and a woman". Several options have to fit together. A segment without a caption, or without that part, is left out.
+
 ## What it may write
 
 Every file the tool writes passes one check, `moment_miner/guard.py`. It refuses to replace a video, and it refuses any path outside the data folder and the output folders you named. A clip, a project, a CSV file or a page is written under a name that starts with `.partial-` and renamed when it is complete. A `.partial-` file left by a crash is never indexed and can be deleted.

@@ -116,8 +116,8 @@ class SegmentStore:
             return
         for r in rows:
             r["vector"] = np.asarray(r["vector"], dtype=np.float32)
-            # Every row has every profile axis, empty until a caption fills it.
-            for axis in self.axes.profile_axes():
+            # Every row has every axis, empty until a caption fills it.
+            for axis in self.axes.defined:
                 r.setdefault(axis, "")
         if self.table_name in self._names():
             self._add_axis_columns()
@@ -141,16 +141,16 @@ class SegmentStore:
         self._videos += 1
 
     def _axis_columns(self) -> list[str]:
-        """The profile axes this table has a column for: one defined after the
-        last write has none yet."""
+        """The axes this table has a column for: one defined after the last
+        write has none yet."""
         held = self.table.schema.names
-        return [a for a in self.axes.profile_axes() if a in held]
+        return [a for a in self.axes.defined if a in held]
 
     def _add_axis_columns(self):
         """Before a write, because LanceDB refuses a row with a field that the
         table has no column for."""
         held = self._axis_columns()
-        missing = [a for a in self.axes.profile_axes() if a not in held]
+        missing = [a for a in self.axes.defined if a not in held]
         if missing:
             self.table.add_columns([pa.field(a, pa.string()) for a in missing])
 
@@ -172,21 +172,37 @@ class SegmentStore:
         )
 
     def set_texts(self, rows: list[dict]):
-        """The searched text and the profile axes of `rows`, in one write: a
+        """The searched text and the axes of `rows`, in one write: a
         write takes about as long for a whole video as for one segment."""
         if rows:
             self._add_axis_columns()
             self.table.merge_insert("id").when_matched_update_all().execute(
                 [{"id": r["id"], "text": r["text"],
-                  **{a: r.get(a) or "" for a in self.axes.profile_axes()}} for r in rows])
+                  **{a: r.get(a) or "" for a in self.axes.defined}} for r in rows])
             self.merge_small_files()
 
     def rebuild_fts(self):
         """Ends a pass that wrote rows: merges what is left of its small files,
         then rebuilds the full-text indexes over them."""
         _compact(self)
-        for column in ("text", *self._axis_columns()):
+        # The other axes are in `text`, and a filter reads their columns as they are.
+        own = self.axes.profile_axes()
+        for column in ("text", *(a for a in self._axis_columns() if a in own)):
             self.table.create_index(column, config=FTS(), replace=True)
+
+    def where_parts(self, parts: dict[str, str]) -> list[str]:
+        """The conditions that a segment's caption holds each of `parts`, words
+        by axis."""
+        held = self._axis_columns()
+        for axis in parts:
+            if axis not in held:
+                raise ValueError(f"the index holds no {axis!r} yet: `mm index` on the footage adds "
+                                 "it from the stored captions; without captions, run `mm caption`")
+        return [self.axes.holds(axis, words) for axis, words in parts.items()]
+
+    def lacking(self, axis: str) -> int:
+        """How many segments were written before `axis` had a column."""
+        return self.table.count_rows(f"`{axis}` IS NULL")
 
     def search(self, vec: np.ndarray, query: str, k: int = 50,
                where: str | None = None, axes: tuple[str, ...] = ()) -> list[dict]:

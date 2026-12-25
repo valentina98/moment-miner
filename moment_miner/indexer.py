@@ -363,6 +363,11 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
                 caption = r["text"] if r["video_id"] in first_speech else ""
                 r["text"] = f"{speech} {caption}".strip()
                 changed.append(r)
+        # Written before an axis was defined. An empty value says that nothing
+        # is known, and a search counts only the segments that lack one.
+        seen = {r["id"] for r in changed}
+        changed += [r for r in rows if r["id"] not in seen
+                    and any(r.get(a) is None for a in store.axes.defined)]
         store.set_texts(changed)
         n += len(changed)
     if n:
