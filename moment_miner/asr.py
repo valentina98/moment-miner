@@ -21,8 +21,11 @@ def transcribe(
     """Without `language`, Whisper guesses one for the whole file."""
     from faster_whisper.transcribe import get_compression_ratio
 
+    # temperature: a second try at 0.2 can find words where the first only repeats
+    # itself. Whisper's own four further tries take minutes on noise and found none.
     segments, _info = _model(model_size, device).transcribe(
-        path, vad_filter=True, condition_on_previous_text=False, language=language
+        path, vad_filter=True, condition_on_previous_text=False, language=language,
+        temperature=[0.0, 0.2],
     )
     # Whisper hallucinates captions on music/ambient sound; keep them out
     # of the searchable transcript. In noise, or in the wrong language, it also
