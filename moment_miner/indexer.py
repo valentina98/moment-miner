@@ -705,6 +705,7 @@ def mark_indexed(
     if confirm and to_ask:
         confirm(to_ask)
     counts = {"videos": 0, "reused": 0, "segments": 0, "important": 0, "nothing": 0, "errors": 0}
+    failed_requests = 0  # In a row, over all videos.
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
         if marked(rows):
             log(f"[{i}/{len(by_path)}] {on_host(path)}: already marked, --force asks again")
@@ -729,11 +730,15 @@ def mark_indexed(
                 raise RuntimeError(f"{len(stills)} of {n} stills decoded")
 
             def reply_to(prompt):
+                nonlocal failed_requests
+                failed_requests += 1
                 try:
-                    return ask(backend, stills, dur, footage, keep, prompt)
+                    reply = ask(backend, stills, dur, footage, keep, prompt)
                 finally:
                     if answered:
                         answered(n)
+                failed_requests = 0
+                return reply
 
             # A refusal or a cut-off reply is no judgment that nothing is worth
             # keeping, so it raises and the video keeps the mark it had.
@@ -764,4 +769,10 @@ def mark_indexed(
         except Exception as e:
             counts["errors"] += 1
             log(f"    ERROR: {e}")
+            if failed_requests >= STOP_AFTER:
+                raise RuntimeError(
+                    f"{failed_requests} requests failed in a row, the last with: {e}. The run "
+                    "stopped there; what was marked before is kept, and the same command "
+                    + ("starts again at the first video, because of --force" if force else
+                       "goes on from there")) from e
     return counts
