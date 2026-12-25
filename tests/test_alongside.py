@@ -162,6 +162,23 @@ def test_a_no_leaves_the_index_as_it_is_also_with_reindex(archive, tmp_path):
     assert Manifest(tmp_path / "data" / "manifest.db").pending(settings) == []
 
 
+def test_after_a_yes_to_no_captions_none_are_bought(archive, tmp_path, monkeypatch):
+    writable, asked = CaptionCache.check_writable, []
+
+    def locked_at_first(self):
+        asked.append(1)
+        if len(asked) == 1:
+            raise RuntimeError("cannot write captions to captions.db: database is locked")
+        writable(self)
+
+    monkeypatch.setattr(CaptionCache, "check_writable", locked_at_first)
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == 1 and not seen, result.output
+    assert "no captions were bought: cannot write captions to captions.db" in result.output
+    assert "7 segment(s) have no caption" in result.output and len(_rows(tmp_path / "data")) == 7
+
+
 def test_a_segment_without_a_picture_costs_nothing_and_is_not_missed(tmp_path, monkeypatch):
     """One frame every ten seconds: the last segments have frames, repeated from
     before, but no picture of their own time."""
@@ -393,6 +410,24 @@ def test_a_caption_refused_while_the_videos_are_read_is_asked_for_once_more(
     assert len(api.sent) == 14 and len(_captions(tmp_path)) == 7
 
 
+def test_a_refused_batch_leaves_the_others_to_be_fetched_and_is_sent_again(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    monkeypatch.setattr(batches, "MAX_BATCH_BYTES", 0)
+    api.create_status = [200, 413]
+    result = _both(monkeypatch, tmp_path, archive, "--batch")
+    assert "no captions from here on: the API refused a batch" in result.output
+    assert result.exit_code == 0, result.output
+    assert len(api.sent) == 7 and len(_captions(tmp_path)) == 7
+
+
+def test_with_every_caption_there_a_batch_run_does_not_write_to_the_captions(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    assert _both(monkeypatch, tmp_path, archive, "--model", "mock").exit_code == 0
+    monkeypatch.setattr(batches.Batches, "open", None)
+    result = _both(monkeypatch, tmp_path, archive, "--batch", "--reindex")
+    assert result.exit_code == 0, result.output
+
+
 def test_what_a_batch_lacks_is_asked_for_once_more(archive, tmp_path, monkeypatch, api):  # noqa: F811
     api.answer = lambda n: _succeeded("only one part" if n == 2 else CAPTION)
     result = _both(monkeypatch, tmp_path, archive, "--batch")
@@ -446,6 +481,8 @@ def test_after_a_batch_that_may_have_been_sent_no_more_are_bought(
     result = _both(monkeypatch, tmp_path, archive, "--batch")
     assert result.exit_code == 1 and "It may have been made all the same" in result.output
     assert len(api.sent) == 1 and len(_rows(tmp_path / "data")) == 7
+    assert "1 caption(s) are on the way: the same command with --batch" in result.output
+    assert "6 segment(s) have no caption" in result.output
 
 
 # --- profiles -------------------------------------------------------------
