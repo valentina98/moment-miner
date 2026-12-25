@@ -917,7 +917,12 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float, str
     on the host, then mapped back into the container.
     """
     try:
-        data = json5.loads(Path(project).read_text())
+        text = Path(project).read_text()
+        # Ours are JSON, which writes an emoji as two escapes; json5 reads two characters.
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = json5.loads(text)
         if not data.get("mediaFileName"):
             raise click.ClickException(f"{on_host(project)}: names no video (mediaFileName)")
         video = in_container(os.path.normpath(

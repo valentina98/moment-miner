@@ -122,6 +122,12 @@ def test_a_losslesscut_project_reads_as_its_video_and_selected_segments(tmp_path
     assert segments == [(1.5, 2.5, "kong vault? #2"), (7.25, 9.0, ""), (8.0, 8.0, "look here again")]
 
 
+def test_a_video_with_an_emoji_in_its_name_is_found_again(tmp_path):
+    video = str(tmp_path / "salto 🎬.mp4")
+    (project,), _ = write_llc_projects([{"path": video, "t0": 1.0, "t1": 2.0}], tmp_path, "flip 🤸")
+    assert read_project(project) == (video, [(1.0, 2.0, "flip 🤸? #1")])
+
+
 def test_a_project_naming_no_video_is_refused(tmp_path):
     project = tmp_path / "x.llc"
     project.write_text("{version: 2, cutSegments: []}")
