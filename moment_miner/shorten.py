@@ -294,6 +294,10 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             faults.append(f"not listed: {host}: its shorter version from {row['project']} {why}")
         for fault in faults if not whole else ():
             log(fault)
+        if whole and lacks(parts, whole["found"]):
+            log(f"{host}: its shorter version from {whole['project']} holds more than the last "
+                "`mm mark` would keep; for a shorter one, move it and its project away and run "
+                "this again")
         waiting = next((r for r in earlier if os.path.isfile(in_container(r["project"]))
                         and not lacks(r["found"], parts) and not lacks(parts, r["found"])), None)
         if whole and listable:

@@ -521,6 +521,15 @@ def test_a_new_project_leaves_what_was_cut_from_a_lost_one_known(world):
 
 
 @requires_ffmpeg
+def test_a_shorter_version_that_holds_more_than_a_new_mark_is_listed_and_named(world):
+    world.joined()  # holds 1-4 and 6-9 s
+    assert "holds more than" not in world.shorten()
+    world.mark((2.5, 3), (7, 8))
+    output = world.shorten()
+    assert "1 listed" in output and "holds more than the last `mm mark` would keep" in output
+
+
+@requires_ffmpeg
 def test_a_project_is_cut_from_its_own_video_and_not_from_one_of_that_name_beside_it(
         world, monkeypatch):
     other = world.video.parent / "cardB" / world.video.name
