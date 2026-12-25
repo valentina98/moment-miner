@@ -322,10 +322,10 @@ def _take_caption(manifest: Manifest, row: dict, caption: str, own: dict) -> boo
 
 
 def _fill_captions(manifest: Manifest, cache: CaptionCache, rows: list[dict]) -> list[dict]:
-    """Put the stored captions into their segments' rows; returns the rows this
-    changed, which are not written here."""
-    return [r for r in rows if (axes := cache.get(r)) is not None
-            and _take_caption(manifest, r, *cache.axes.search_fields(axes))]
+    """Put the stored captions into the rows of all segments of a video; returns
+    the rows this changed, which are not written here."""
+    return [r for r, axes in cache.searched(rows)
+            if _take_caption(manifest, r, *cache.axes.search_fields(axes))]
 
 
 def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCache | None,
@@ -504,7 +504,6 @@ def caption_indexed(
             for r in rows if cached.get(r["id"]) is None and r["id"] not in skip)
         log(f"[{i}/{len(by_path)}] {on_host(path)} ({len(rows)} segments, "
             f"{to_send} stills to send{_spent(caption_backend)})")
-        cut_short = True
         missing = False
         try:
             for r in sorted(rows, key=lambda r: r["t0"]):
@@ -536,7 +535,6 @@ def caption_indexed(
                     counts["captioned"] += 1
                 else:
                     counts["reused"] += 1
-            cut_short = missing
             counts["videos"] += not missing
         except MissingCaptionCredentials as e:
             # Every later request would be refused too, so the run stops here,
@@ -547,12 +545,6 @@ def caption_indexed(
             counts["errors"] += 1
             log(f"    ERROR: {e}")
         finally:
-            # The vote replaces each segment's own value, so a vote over half a
-            # video would weigh as that many equal votes in the run that buys
-            # the rest. That run votes over all of it.
-            if not cut_short:
-                cache.vote(rows[0]["video_id"])
-            # From the cache, because the vote changes what was bought.
             if feeds_search:
                 store.set_texts(_fill_captions(manifest, cache, rows))
     counts["unfilled"] = caption_backend.unfilled

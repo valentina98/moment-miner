@@ -64,15 +64,6 @@ def test_a_closed_axis_in_the_last_place_takes_its_answer_from_a_longer_reply(tm
         "action": "toast", "moment": "the vows"}
 
 
-def test_a_list_axis_made_per_clip_keeps_only_the_voted_value(tmp_path):
-    for t0, things in ((0.0, "boat, tower"), (4.0, "boat, tower"), (8.0, "boat")):
-        CaptionCache(tmp_path).put(f"v:{t0}", t0, t0 + 8, {"things": things}, "m")
-    _define(tmp_path, "axes:\n  things:\n    text: the main thing\n    per-clip: true\n")
-    cache = CaptionCache(tmp_path)
-    cache.vote("v")
-    assert [r["things"] for r in cache.rows()] == ["boat, tower"] * 3
-
-
 @requires_ffmpeg
 def test_an_axis_added_in_the_data_folder_reaches_the_captions_and_the_search(tmp_path, synthetic_video):
     """On an index made before, whose table has no column for it."""

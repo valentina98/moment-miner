@@ -454,57 +454,31 @@ def test_a_read_only_cache_that_holds_every_caption_still_fills_the_index(tmp_pa
                         force=True, log=lambda *a: None)
 
 
-def _unsettled(tmp_path, synthetic_video):
-    """A pass killed before the clip's vote: every caption is in the cache and
-    in the index, and the windows still disagree on the scene."""
-    from moment_miner.indexer import caption_indexed
-
-    class SceneChanges(Counting):
-        def caption(self, frames, span):
-            return {**super().caption(frames, span), "scene": f"place {self.asked}"}
-
-    manifest, store = _indexed(tmp_path, synthetic_video)
-    with pytest.MonkeyPatch.context() as killed:
-        killed.setattr(CaptionCache, "vote", lambda *a: None)
-        caption_indexed(manifest, store, SceneChanges(), synthetic_video.parent,
-                        data_dir=tmp_path / "data", log=lambda *a: None)
-    assert len({r["scene"] for r in CaptionCache(tmp_path / "data").rows()}) == 2
-
-
-def _caption_is_refused(tmp_path, synthetic_video):
+@requires_ffmpeg
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+def test_a_read_only_data_folder_is_one_error_line(tmp_path, synthetic_video):
     from click.testing import CliRunner
 
     from moment_miner.cli import main
+    from moment_miner.indexer import caption_indexed
 
-    result = CliRunner().invoke(main, [
-        "--data-dir", str(tmp_path / "data"), "caption", str(synthetic_video.parent),
-        "--backend", "mock", "--model", "mock"])
-    assert isinstance(result.exception, SystemExit) and result.exit_code == 1, result.exception
-    [line] = [l for l in result.output.splitlines() if "error:" in l.lower()]
-    assert line.startswith(f"Error: cannot write captions to {tmp_path / 'data' / 'captions.db'}: ")
-
-
-@requires_ffmpeg
-def test_an_unsettled_clip_in_a_read_only_cache_is_one_error_line(tmp_path, synthetic_video,
-                                                                  monkeypatch):
-    _unsettled(tmp_path, synthetic_video)
-    _read_only(monkeypatch)
-    _caption_is_refused(tmp_path, synthetic_video)
-
-
-@requires_ffmpeg
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
-def test_an_unsettled_clip_in_a_read_only_data_folder_is_one_error_line(tmp_path, synthetic_video):
-    _unsettled(tmp_path, synthetic_video)
+    manifest, store = _indexed(tmp_path, synthetic_video)
     data = tmp_path / "data"
+    caption_indexed(manifest, store, Counting(), synthetic_video.parent, data_dir=data,
+                    log=lambda *a: None)
     folders = [data, *(p for p in data.rglob("*") if p.is_dir())]
     for folder in folders:
         folder.chmod(0o555)
     try:
-        _caption_is_refused(tmp_path, synthetic_video)
+        result = CliRunner().invoke(main, [
+            "--data-dir", str(data), "caption", str(synthetic_video.parent),
+            "--backend", "mock", "--model", "mock"])
     finally:
         for folder in folders:
             folder.chmod(0o755)
+    assert isinstance(result.exception, SystemExit) and result.exit_code == 1, result.exception
+    [line] = [l for l in result.output.splitlines() if "error:" in l.lower()]
+    assert "Permission denied" in line
 
 
 @requires_ffmpeg
@@ -1119,10 +1093,10 @@ def test_things_takes_the_rest_of_the_line_and_a_short_reply_leaves_it_unclear()
     assert parse_axes(listed, GENERAL)["things"] == "stone tower, ladder"
 
 
-def test_a_clip_axis_the_prompt_never_asked_stays_empty_after_the_vote():
+def test_a_clip_axis_the_prompt_never_asked_is_not_settled():
     asked = ("action", "things")
     rows = [parse_axes("climbing, stone tower", asked), parse_axes("climbing, ladder", asked)]
-    assert SHIPPED.vote(rows) == {"scene": "", "light": ""}
+    assert SHIPPED.settled(rows) == {}
 
 
 def replies(*texts):
@@ -1313,66 +1287,62 @@ def test_a_prompt_with_doubled_braces_loads(tmp_path):
     assert "{{json}}" in SHIPPED.prompt(str(prompt))
 
 
-def test_clip_level_axes_are_voted_over_the_clip(tmp_path):
-    sc = CaptionCache(tmp_path)
-    for i, (scene, light) in enumerate(
-            [("a park", "sunny"), ("a park", "sunny"), ("a park", "overcast")]):
-        sc.put(f"vid:{i}.0", float(i), float(i) + 8,
-               {"action": f"move {i}", "who": "one person",
-                "scene": scene, "light": light, "things": "bench"}, "mock")
-    # One whose prompt asked for no light gets the clip's too.
-    sc.put("vid:3.0", 3.0, 11.0, {"action": "move 3", "scene": "a park"}, "mock")
-    sc.vote("vid")
-    assert sc.get({"id": "vid:3.0", "t1": 11.0}) == {
-        "action": "move 3", "scene": "a park", "light": "sunny"}
-    assert [sc.get({"id": f"vid:{i}.0", "t1": i + 8.0})["light"] for i in range(3)] == ["sunny"] * 3
-    # The window-level axes are untouched.
-    assert [sc.get({"id": f"vid:{i}.0", "t1": i + 8.0})["action"] for i in range(3)] == [
-        "move 0", "move 1", "move 2"]
-
-
-def test_an_abstention_never_wins_the_vote(tmp_path):
-    sc = CaptionCache(tmp_path)
-    for i, light in enumerate(["unclear", "unclear", "night"]):
-        sc.put(f"v:{i}.0", float(i), float(i) + 8,
-               {"action": "x", "who": "nobody", "scene": "s", "light": light,
-                "things": "t"}, "mock")
-    sc.vote("v")
-    assert sc.get({"id": "v:0.0", "t1": 8.0})["light"] == "night"
+@pytest.mark.parametrize("lights, settled", [
+    (["sunny"] * 4 + ["overcast"], "sunny"),
+    (["sunny"] * 3 + ["overcast"], None),
+    (["indoors"] * 3 + ["sunny"] * 2, None),  # two places
+    (["sunny", "overcast"], None),
+    (["unclear", "unclear", "night"], "night"),
+    (["unclear", "unclear"], None),
+])
+def test_a_clip_axis_is_settled_when_four_of_five_segments_agree(lights, settled):
+    rows = [{"scene": f"place {i}", "light": light} for i, light in enumerate(lights)]
+    assert SHIPPED.settled(rows) == ({"light": settled} if settled else {})
 
 
 @requires_ffmpeg
-@pytest.mark.parametrize("fault", [MissingCaptionCredentials("the budget is reached"),
-                                   RuntimeError("the API is overloaded")])
-def test_a_video_captioned_over_two_runs_is_voted_on_as_a_whole(tmp_path, synthetic_video, fault):
+def test_search_gets_the_settled_value_and_the_cache_keeps_what_was_bought(tmp_path, synthetic_video):
     import subprocess
 
     from moment_miner.indexer import caption_indexed
 
     video = tmp_path / "long" / "long.mp4"
     video.parent.mkdir()
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "3", "-i", str(synthetic_video),
-                    "-c", "copy", "-t", "20", str(video)], check=True, capture_output=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "4", "-i", str(synthetic_video),
+                    "-c", "copy", "-t", "24", str(video)], check=True, capture_output=True)
     manifest, store = _indexed(tmp_path, video)
+    n = store.count()
+    assert n == 5
+    bought = ["sunny", "overcast", "sunny", "sunny", "sunny"]
 
     class Lights(MockCaptionBackend):
-        def __init__(self, *lights):
+        def __init__(self, lights):
             self.lights = list(lights)
 
         def caption(self, frames, span):
             if not self.lights:
-                raise fault
+                raise MissingCaptionCredentials("the budget is reached")
             return {**super().caption(frames, span), "light": self.lights.pop(0)}
 
-    def run(*lights):
-        caption_indexed(manifest, store, Lights(*lights), video.parent,
+    def run(lights):
+        caption_indexed(manifest, store, Lights(lights), video.parent,
                         data_dir=tmp_path / "data", log=lambda *a: None)
-        return [r["light"] for r in CaptionCache(tmp_path / "data").rows()]
 
-    with contextlib.suppress(MissingCaptionCredentials):
-        run("sunny", "overcast")
-    assert [r["light"] for r in CaptionCache(tmp_path / "data").rows()] == ["sunny", "overcast"]
-    assert run("overcast", "overcast") == ["overcast"] * 4
+    def searched(light):
+        return sum(light in r["text"] for r in store.segments())
+
+    with pytest.raises(MissingCaptionCredentials):
+        run(bought[:2])
+    assert (searched("sunny"), searched("overcast")) == (1, 1)
+    run(bought[2:])
+    assert (searched("sunny"), searched("overcast")) == (5, 0)
+    cache = CaptionCache(tmp_path / "data")
+    assert [r["light"] for r in cache.rows()] == bought
+    # `mm probe` reads the same, and what is left of another --stride decides nothing.
+    segment = store.segments()[0]
+    for i in range(5):
+        cache.put(f"{segment['video_id']}:{i}.5", i + 0.5, i + 8.5, {"light": "night"}, "mock")
+    assert [axes["light"] for _, axes in cache.searched(store.segments())] == ["sunny"] * 5
 
 
 @requires_ffmpeg

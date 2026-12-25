@@ -20,6 +20,7 @@ import re
 import sqlite3
 import time
 from abc import ABC, abstractmethod
+from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
@@ -618,27 +619,20 @@ class CaptionCache:
                  **(axes := _by_axis(rows)), "caption": self.axes.joined(axes)}
                 for rows in captions.values()]
 
-    def vote(self, video_id: str) -> None:
-        """Collapse the clip-level axes of one video's captions in this set."""
-        rows = self.rows([video_id])
-        won = self.axes.vote(rows)
-        try:
-            with self.conn:
-                for axis, value in won.items():
-                    # Written only when it changes something: a pass that buys
-                    # nothing votes too, and may have a cache it cannot write.
-                    if value and any(r.get(axis) != value for r in rows):
-                        self.conn.execute(
-                            "INSERT OR REPLACE INTO captions SELECT DISTINCT caption_set, id, "
-                            "video_id, t0, t1, ?, 0, ?, model, written FROM captions "
-                            "WHERE caption_set = ? AND video_id = ?",
-                            (axis, value, self.caption_set, video_id))
-                        # The other items of an axis that was a list when bought.
-                        self.conn.execute(
-                            "DELETE FROM captions WHERE caption_set = ? AND video_id = ? "
-                            "AND axis = ? AND item > 0", (self.caption_set, video_id, axis))
-        except sqlite3.Error as e:
-            raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
+    def searched(self, segments: list[dict]) -> list[tuple[dict, dict[str, str]]]:
+        """The segments that have a caption, each with it as search reads it: a
+        value that the segments of a video agree on holds for all of them
+        (`Axes.settled`). Worked out on each reading, so that the captions stay
+        as they were bought."""
+        by_video = defaultdict(list)
+        for s in segments:
+            if axes := self.get(s):
+                by_video[s["video_id"]].append((s, axes))
+        out = []
+        for captioned in by_video.values():
+            settled = self.axes.settled([axes for _, axes in captioned])
+            out += [(s, {**axes, **settled}) for s, axes in captioned]
+        return out
 
     def sets(self) -> list[tuple[str, int]]:
         """Every caption set in the cache, with its number of captions."""
