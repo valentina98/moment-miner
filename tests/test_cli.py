@@ -284,6 +284,77 @@ def test_search_writes_a_project_per_video_and_cut_cuts_them(tmp_path, synthetic
     assert f"<- {synthetic_video}" in cut.output
 
 
+def _project_of_three(video):
+    from moment_miner.export import write_project
+
+    project = video.with_name("three.llc")
+    write_project(project, str(video), [{"start": t, "end": t + 1, "name": ""} for t in (1, 3, 5)])
+    return project
+
+
+@requires_ffmpeg
+def test_the_clips_of_a_stopped_cut_are_no_footage(tmp_path, synthetic_video, monkeypatch):
+    from moment_miner import export
+    from moment_miner.manifest import Manifest, fingerprint
+
+    data_dir, folder, smart_cut = _indexed(tmp_path, synthetic_video), synthetic_video.parent, export.smart_cut
+
+    def stopped_at_the_last(path, spans, out):
+        if spans[0][0] == 5:
+            raise KeyboardInterrupt
+        smart_cut(path, spans, out)
+
+    monkeypatch.setattr(export, "smart_cut", stopped_at_the_last)
+    cut = _mm(data_dir, "cut", str(_project_of_three(synthetic_video)), "-o", str(folder))
+    assert cut.exit_code == 1 and len(list(folder.glob("test_video-*.mp4"))) == 2
+    index = _mm(data_dir, "index", str(folder), "--backend", "mock", "--no-asr", "--no-estimate")
+    assert "'new': 0" in index.output and "'indexed': 0" in index.output
+    manifest = Manifest(data_dir / "manifest.db")
+    assert all(manifest.is_own(fingerprint(str(clip))) for clip in folder.glob("test_video-*.mp4"))
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("join, written", [((), 1), (("--join",), 0)])
+def test_a_clip_that_cannot_be_noted_is_not_written(tmp_path, synthetic_video, monkeypatch,
+                                                    join, written):
+    import sqlite3
+
+    from moment_miner.manifest import Manifest
+
+    data_dir, add_export, noted = _indexed(tmp_path, synthetic_video), Manifest.add_export, []
+
+    def full(self, clip):
+        if len(noted) == written:
+            raise sqlite3.OperationalError("database or disk is full")
+        noted.append(clip)
+        return add_export(self, clip)
+
+    monkeypatch.setattr(Manifest, "add_export", full)
+    out = tmp_path / "clips"
+    cut = _mm(data_dir, "cut", str(_project_of_three(synthetic_video)), "-o", str(out), *join)
+    assert cut.exit_code == 1 and "Error: stopped: " in cut.output
+    assert "database or disk is full" in cut.output
+    assert [str(p) for p in out.iterdir()] == noted
+
+
+@requires_ffmpeg
+def test_a_file_that_takes_the_name_while_a_clip_is_noted_stays_and_is_footage(
+        tmp_path, synthetic_video, monkeypatch):
+    from moment_miner.manifest import Manifest
+
+    data_dir, out, add_export = _indexed(tmp_path, synthetic_video), tmp_path / "clips", Manifest.add_export
+
+    def taken_meanwhile(self, clip):
+        Path(clip).write_text("the user's own")
+        return add_export(self, clip)
+
+    monkeypatch.setattr(Manifest, "add_export", taken_meanwhile)
+    cut = _mm(data_dir, "cut", str(_project_of_three(synthetic_video)), "-o", str(out))
+    assert cut.exit_code == 1
+    assert [p.read_text() for p in out.iterdir()] == ["the user's own"] * 3
+    assert Manifest(data_dir / "manifest.db").exported() == []
+
+
 @requires_ffmpeg
 def test_search_widens_each_hit_by_pad_inside_the_video(tmp_path, synthetic_video):
     data_dir = _indexed(tmp_path, synthetic_video)

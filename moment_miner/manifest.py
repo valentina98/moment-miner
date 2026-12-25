@@ -155,10 +155,16 @@ class Manifest:
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(_SCHEMA)
 
-    def add_export(self, path: str | Path) -> None:
-        """A clip the tool wrote: `scan` never indexes it, wherever it sits."""
+    def add_export(self, path: str | Path) -> bool:
+        """A clip the tool wrote: `scan` never indexes it, wherever it sits.
+        False when it was noted before."""
         with self.conn:
-            self.conn.execute("INSERT OR IGNORE INTO exports (path) VALUES (?)",
+            return self.conn.execute("INSERT OR IGNORE INTO exports (path) VALUES (?)",
+                                     (on_host(Path(path).resolve()),)).rowcount > 0
+
+    def forget_export(self, path: str | Path) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM exports WHERE path = ?",
                               (on_host(Path(path).resolve()),))
 
     def add_shorter(self, project: str | Path, video_id: str,
