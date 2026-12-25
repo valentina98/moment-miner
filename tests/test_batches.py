@@ -330,8 +330,8 @@ def test_replies_cut_off_at_the_limit_are_paid_for_and_leave_the_estimate_usable
 @requires_ffmpeg
 def test_a_batch_that_cannot_be_noted_is_named(tmp_path, synthetic_video, monkeypatch, api):
     _indexed(tmp_path, synthetic_video)
-    monkeypatch.setattr(batches, "_SCHEMA", batches._SCHEMA.replace("most_usd", "other"
-                                                                   ).replace("other REAL NOT NULL,", ""))
+    monkeypatch.setattr(batches, "_SCHEMA", batches._SCHEMA.replace(
+        "most_usd REAL NOT NULL", "most_usd REAL NOT NULL CHECK (most_usd < 0)"))
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert result.exit_code == 1
     assert "Error: msgbatch_1 is sent, but captions.db cannot take it in" in result.output
@@ -467,6 +467,13 @@ def test_what_is_on_the_way_is_kept_by_caption_set(tmp_path, monkeypatch):
         b.sent_now = set()
         assert b._left() == 1.0
         b.sent_now = {"m"}
+        assert b._left() == 0.9
+        # What another run sends counts at once.
+        cache.conn.commit()
+        with contextlib.closing(sqlite3.connect(cache.path)) as other, other:
+            other.execute("INSERT INTO batched VALUES ('n', '0', 'a', 'v:8.0', 8, 16, 8, 'x', 'y', 0.2)")
+        assert b._left() == pytest.approx(0.7)
+        b.forget("n")
         assert b._left() == 0.9
         # Another run on the same data folder may fetch the batch first, before
         # this one learns that it has ended or after.
