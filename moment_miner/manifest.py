@@ -241,10 +241,13 @@ class Manifest:
         if os.path.isfile(beside) and (not known or fingerprint(beside) == known):
             return beside
         rows = [r for r in self.conn.execute("SELECT id, path FROM videos ORDER BY path")
-                if Path(r["path"]).name == Path(beside).name and Path(r["path"]).is_file()]
+                if Path(r["path"]).name == Path(beside).name]
         if known:
             rows = [r for r in rows if r["id"] == known]
-        return rows[0]["path"] if len({r["id"] for r in rows}) == 1 else None
+        # One on an unplugged drive counts too: the project can be about that one.
+        if len({r["id"] for r in rows}) != 1:
+            return None
+        return next((r["path"] for r in rows if Path(r["path"]).is_file()), None)
 
     def shorter_versions(self, video_id: str) -> list[dict]:
         """`project`, `found` as spans, and `files`, each with `file`,

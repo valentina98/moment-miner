@@ -772,7 +772,9 @@ def _open_project(project: str | Path, find: Callable[[str | Path, str], str | N
             f"{on_host(project)}: its video {on_host(named)} cannot be read ({e})") from e
     if not video or not os.path.isfile(video):
         why = ("is another one than it was written for" if os.path.isfile(named)
-               else "is not there")
+               else "is not there" + (", and the index has no single video of that name within "
+                                      "reach; plug in its drive, or export the project into the "
+                                      "folder of its video" if find and beside else ""))
         raise click.ClickException(f"{on_host(project)}: its video {on_host(named)} {why}")
     try:
         duration = probe(video)["duration"]
