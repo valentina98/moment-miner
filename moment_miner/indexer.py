@@ -1,3 +1,4 @@
+import functools
 import math
 import os
 import sqlite3
@@ -350,7 +351,7 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
         return 0
     n = 0
     for rows in _indexed_videos(manifest, store, folder, lambda *_: None,
-                                copies=True).values():
+                                may_be_empty=True).values():
         changed = [] if cache is None else _fill_captions(manifest, cache, rows)
         for r in rows:
             # What follows the speech, or all of the text of a video without
@@ -367,37 +368,41 @@ def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCach
     return n
 
 
-def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log, copies=False) -> dict:
+def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log,
+                    may_be_empty=False) -> dict:
     """{path: its segment rows} for the indexed videos under `folder`, or for
-    the one video it names; a video waiting for `mm index` is left out. With
-    `copies`, also for the identical files elsewhere that hold the segments of
-    a video under `folder`."""
+    the one video it names; a video waiting for `mm index` is left out."""
     # The index holds a video under its folder's real path and its own name,
     # link or not, so only a folder is resolved whole.
     named = Path(folder)
     one_video = not named.is_dir()
     target = str(named.parent.resolve() / named.name if one_video else named.resolve()).rstrip(os.sep)
-    ids = {manifest.video(p)["id"] for p in manifest.paths(folder)} if copies else ()
-    by_path = defaultdict(list)
+    # Identical files share the segments, held under the path indexed last. The
+    # stills come from the file here, because the other folder may not be mounted.
+    copies = {v["id"]: p for p in manifest.paths(folder)
+              if (v := manifest.video(p))["status"] == "done" and os.path.exists(p)}
+    holder = functools.lru_cache(None)(manifest.video)
+    by_path, waiting = defaultdict(list), set()
     for r in store.segments():
-        if (r["path"] == target or r["path"].startswith(target + os.sep)
-                or r["video_id"] in ids):
-            by_path[r["path"]].append(r)
-    if one_video and not by_path:
-        # The store keeps one copy of a file's content, under the path it was
-        # indexed at last, so the same video at a second path is not held there.
-        raise RuntimeError(f"{on_host(target)} is not in the index under this path; "
-                           "`mm index` its folder first, or name the path its "
-                           "content was last indexed under")
-    # A video waiting for `mm index` still has the rows of its last indexing,
-    # which a changed file no longer matches: captioning them from the file
-    # would pay for captions of the wrong frames. It can wait for this model
-    # alone, when another one has indexed the changed file.
-    for path, rows in list(by_path.items()):
-        video = manifest.video(path)
-        if video and (video["status"] != "done" or video["id"] != rows[0]["video_id"]):
-            del by_path[path]
-            log(f"{on_host(path)}: waits for `mm index`, left out")
+        path = r["path"]
+        if path != target and not path.startswith(target + os.sep):
+            path = copies.get(r["video_id"])
+            if path is None:
+                continue
+        # A video waiting for `mm index` still has the rows of its last indexing,
+        # which a changed file no longer matches: captioning them from the file
+        # would pay for captions of the wrong frames. It can wait for this model
+        # alone, when another one has indexed the changed file.
+        video = holder(r["path"])
+        if video and (video["status"] != "done" or video["id"] != r["video_id"]):
+            waiting.add(r["path"])
+        else:
+            r["path"] = path
+            by_path[path].append(r)
+    if not by_path and not waiting and not may_be_empty:
+        raise RuntimeError(f"no indexed video at {on_host(target)}: `mm index` its folder first")
+    for path in sorted(waiting):
+        log(f"{on_host(path)}: waits for `mm index`, left out")
     return by_path
 
 
