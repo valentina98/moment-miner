@@ -821,8 +821,8 @@ def test_a_request_the_api_rejects_fails_its_video_and_the_command_goes_on(
     with _api(monkeypatch, BAD_IMAGE) as seen:
         result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent)
     # Two videos, of three segments together.
-    requests, exit_code = (3, 1) if command == "caption" else (2, 0)
-    assert result.exit_code == exit_code and len(seen) == requests, result.output
+    requests = 3 if command == "caption" else 2
+    assert result.exit_code == 1 and len(seen) == requests, result.output
     assert result.output.count("ERROR: ") == requests
     assert f"'errors': {requests}" in result.output
     assert ("3 segment(s) got no caption" in result.output) == (command == "caption")

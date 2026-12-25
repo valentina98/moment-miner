@@ -779,6 +779,8 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, f
             paid.record()
     click.echo(f"done: {result}")
     click.echo(f"spent: ${mark_backend.spent_usd:.4f}")
+    if result["errors"]:
+        raise click.ClickException(f"not every video was marked: {result['errors']} failed, see above")
 
 
 @main.command("caption-compare")
