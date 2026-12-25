@@ -702,6 +702,7 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path,
 
 def project_file(out_dir: str | Path, name: str, taken: Callable[[Path], bool]) -> Path:
     """`<name>.llc` in `out_dir`, numbered past the names that are `taken`."""
+    name = name.replace(" ", "_")  # `make` takes no path that holds a space
     target_dir = output_folder(out_dir)
     out = target_dir / f"{name}.llc"
     n = 1

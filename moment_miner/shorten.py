@@ -331,9 +331,7 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
                     + ", ".join(f["file"] for f in waiting["files"]))
             result["waiting"] += 1
         else:
-            # `make` takes no path that holds a space.
-            project = _project_of(manifest, video, out_dir,
-                                  f"{Path(path).stem}-short".replace(" ", "_"))
+            project = _project_of(manifest, video, out_dir, f"{Path(path).stem}-short")
             if project.exists():
                 if on_host(project) in {r["project"] for r in earlier}:
                     log(f"{on_host(project)} is from before the last `mm mark`: move it away "
@@ -372,7 +370,7 @@ def best_of(manifest: Manifest, marks: MarkStore, file: str | Path, out_dir: str
     if why := _why_not_judged(video, marks):
         raise RuntimeError(f"{host}: {why}")
     a, b = best_part(marks.of(video["id"]), video["duration"])
-    project = _project_of(manifest, video, out_dir, f"{Path(path).stem}-best".replace(" ", "_"))
+    project = _project_of(manifest, video, out_dir, f"{Path(path).stem}-best")
     if project.exists():
         raise FileExistsError(f"not written, the name was taken: {on_host(project)}")
     manifest.add_best(project, video["id"])

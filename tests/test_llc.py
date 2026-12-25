@@ -47,6 +47,12 @@ def test_write_llc_dir_stem_collision(tmp_path):
     assert written == [str(tmp_path / "a-q.llc"), str(tmp_path / "a-q_2.llc")]
 
 
+def test_a_project_of_a_name_with_a_space_can_be_given_to_make(tmp_path):
+    written, _ = write_llc_projects([{"path": "/x/my clip.mp4", "t0": 1.0, "t1": 2.0}],
+                                    tmp_path, "q")
+    assert written == [str(tmp_path / "my_clip-q.llc")]
+
+
 def test_different_queries_never_share_a_project(tmp_path):
     hits = [{"path": "/x/a.mp4", "t0": 1.0, "t1": 2.0}]
     first, _ = write_llc_projects(hits, tmp_path, "kong vault")
