@@ -178,6 +178,8 @@ def test_a_search_that_cannot_rerank_says_why_and_keeps_its_order(world, monkeyp
     world.speak()
     refused("--allow-paid", "--rerank", "--paid-budget-usd", "0.01")
     refused("--paid-budget-usd", "--rerank", "--allow-paid")
+    refused("gpt-6.3-astra can cost $0.33, over --paid-budget-usd 0.01",
+            *PAID, "--rerank-model", "gpt-6.3-astra")
     assert not world.api.model.prompts
 
     world.api.model.answer = "none"

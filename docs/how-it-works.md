@@ -4,7 +4,7 @@
 
 `mm search` ranks the segments twice, by picture and by words, and merges the two rankings. Hits that overlap become one hit. Where two of them grow into each other, the better one gets the seconds they share. `--pad`, one second by default, is then added before and after each, so what is printed and written to the projects can share that margin.
 
-With `--rerank`, a hosted model, Claude Haiku 5.5 unless `--rerank-model` names another, then reads the speech and captions stored for the first 20 segments and moves up those that fit the search. It helps most where people say what they do; on footage without speech it changed little. It takes about 3 seconds and $0.0005 a search, and needs a key as `mm caption` does: `make search Q="put flour in a bowl" ARGS="--rerank --allow-paid --paid-budget-usd 0.01"`.
+With `--rerank`, a hosted model, Claude Haiku 5.5 unless `--rerank-model` names another, then reads the speech and captions stored for the first 20 segments and moves up those that fit the search. It helps most where people say what they do; on footage without speech it changed little. With the default model it takes about 3 seconds and $0.0005 a search, and needs a key as `mm caption` does: `make search Q="put flour in a bowl" ARGS="--rerank --allow-paid --paid-budget-usd 0.01"`.
 
 ```
 folder ─► manifest.db (which videos, which settings, which failed)
