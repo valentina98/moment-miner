@@ -15,7 +15,7 @@ import re
 import urllib.request
 from abc import ABC, abstractmethod
 
-from .captions import spending_allowed
+from .captions import check_characters, spending_allowed
 
 
 class Ranker(ABC):
@@ -142,6 +142,7 @@ class JevRanker(Ranker):
             raise RuntimeError(
                 "the jev ranker spends money on TYPESAFE_API_KEY, so it needs --allow-paid "
                 "AND a --paid-budget-usd above 0; --ranker laya runs locally and is free.")
+        check_characters("TYPESAFE_API_KEY", self._key)
         if self.spent_usd >= self._paid_budget_usd:
             raise RuntimeError(
                 f"--paid-budget-usd {self._paid_budget_usd:g} is reached: this run spent "
