@@ -1,5 +1,6 @@
 import hashlib
 import json
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -69,6 +70,27 @@ def test_smart_cut_is_frame_accurate_at_both_ends(tmp_path, fast_video):
     assert abs(a0 - 2.2) < 1e-6 and abs(a1 - 4.0) < 1e-6
     # Both boundaries are cut, so the duration lands within a frame either way.
     assert abs(probe(str(out))["duration"] - 1.8) < 2 * FRAME
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("held_s, begins, options", [
+    (3, 5, []), (3, 1, []), (130, 132, []), (130, 132, ["-bf", "0"])])
+def test_a_clip_that_ends_soon_after_a_long_held_frame_has_its_own_length(
+        tmp_path, held_s, begins, options):
+    source, out, start = tmp_path / "a.mp4", tmp_path / "clip.mp4", 2 + held_s
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi",
+         "-i", f"testsrc2=duration={start + 3}:size=160x120:rate=25",
+         "-vf", f"select='lt(t,2)+gte(t,{start})'", "-fps_mode", "vfr",
+         "-c:v", "libx264", "-g", "25", "-pix_fmt", "yuv420p", *options, str(source)], check=True)
+    smart_cut(str(source), [(begins, start + 1)], str(out))
+    lasts = pytest.approx(start + 1 - begins, abs=0.001)
+    assert probe(str(out))["duration"] == lasts
+    assert _decoded(str(out), 0, 999) == _decoded(str(source), begins, start + 1 - begins)
+    # Some players take the length from here, ffprobe does not.
+    header = out.read_bytes().partition(b"mvhd")[2]
+    scale, length = struct.unpack(">II", header[12:20])
+    assert length / scale == lasts
 
 
 @requires_ffmpeg
