@@ -9,7 +9,7 @@ from click import ClickException
 from click.testing import CliRunner
 
 from moment_miner.cli import main
-from moment_miner.export import Encode, export_clip, join_project, smart_cut
+from moment_miner.export import Encode, cut_project, export_clip, join_project, smart_cut
 from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
 from moment_miner.manifest import Manifest
 from moment_miner.probe import keyframe_after, keyframe_before, probe
@@ -694,8 +694,17 @@ def test_a_file_that_does_not_say_how_long_it_is_ends_with_its_last_packet(tmp_p
     out, _, _ = export_clip(str(video), 2, 20, str(tmp_path), encode=encode)
     assert _closest(_frames(out), _frames(video))[:50] == list(range(50, 100))
     assert len(_frames(out)) <= 51
+    [(clip, *_)], _, failed = cut_project(_project(video, (2.0, 20.0)), tmp_path / "out", encode=encode)
+    assert not failed and len(_frames(clip)) == len(_frames(out))
     with pytest.raises(RuntimeError, match="no picture between"):
         export_clip(str(video), 900, 901, str(tmp_path), encode=encode)
+
+
+@requires_ffmpeg
+def test_a_stream_without_any_times_is_refused_with_the_reason(tmp_path):
+    video = _made(tmp_path, "raw.h264", "-c:v", "libx264")
+    with pytest.raises(ClickException, match="cannot be read .it does not say when"):
+        cut_project(_project(video, (0.0, 2.0)), tmp_path / "out")
 
 
 @requires_ffmpeg

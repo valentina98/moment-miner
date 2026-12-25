@@ -191,7 +191,8 @@ def interlaced(path: str, start: float, end: float, frames_only: bool = False) -
             [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-skip_frame", skip,
              "-show_entries", "stream=field_order:frame=interlaced_frame", "-of", "csv=p=0",
              "-read_intervals", f"{start:.6f}%{end:.6f}", path],
-            capture_output=True, text=True, check=True).stdout.replace(",", " ").split())
+            decodes_s=end - start, capture_output=True, text=True,
+            check=True).stdout.replace(",", " ").split())
         if says & {"0", "1"}:
             break
     return "1" in says or not frames_only and bool(says & {"tt", "bb", "tb", "bt"})

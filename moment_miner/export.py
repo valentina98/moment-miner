@@ -788,7 +788,10 @@ def open_project(project: str | Path, find: Callable[[str | Path, str], str | No
                                       "folder of its video" if find and beside else ""))
         raise click.ClickException(f"{on_host(project)}: its video {on_host(named)} {why}")
     try:
-        duration = probe(video)["duration"]
+        info = probe(video)
+        duration = info["duration"] or last_packet(video) - info["start_time"]
+        if duration == math.inf:
+            raise RuntimeError("it does not say when its frames are shown")
     except Exception as e:
         raise click.ClickException(
             f"{on_host(project)}: its video {on_host(video)} cannot be read ({e})") from e
