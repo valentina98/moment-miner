@@ -927,9 +927,28 @@ def test_a_part_that_an_interrupted_copy_lacks_is_refused(tmp_path, name, option
     video.write_bytes(whole[:there] + bytes(len(whole) - there if filled else 0))
     for i, how in enumerate(({}, {"encode": Encode()}, {"smart": False})):
         export_clip(str(video), 1.4, 2.6, str(tmp_path / f"{i}{name}"), **how)
-        for start, end in ((4.4, 8.0), (10.4, 11.6)):
+        for start, end in ((4.4, 8.0), (6.8, 7.0), (10.4, 11.6)):
             with pytest.raises(RuntimeError, match="the end of the video's file is missing"):
                 export_clip(str(video), start, end, str(tmp_path / f"lacks{name}"), **how)
     with pytest.raises(ClickException, match="the end of the video's file is missing"):
         join_project(_project(video, (1.4, 2.6), (10.4, 11.6)), tmp_path / "out")
     assert not (tmp_path / f"lacks{name}").exists() and list((tmp_path / "out").iterdir()) == []
+
+
+@requires_ffmpeg
+def test_a_part_that_an_interrupted_copy_has_is_cut(tmp_path):
+    """One picture is held from 3 to 6 s, and as in a browser's recording the file
+    does not say how long it is."""
+    video = _made(tmp_path, "a.webm", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-g", "25",
+                  "-vf", "select='not(between(t,3.02,6))'", "-fps_mode", "vfr", "-live", "1")
+    assert not probe(str(video))["duration"] and not may_lack_its_end(str(video))
+    video.write_bytes(video.read_bytes()[:-9000] + bytes(9000))
+    for start, end in ((1.4, 2.6), (2.4, 4.6), (6.4, 7.6)):
+        export_clip(str(video), start, end, str(tmp_path / f"{start}.webm"), smart=False)
+
+
+def test_a_long_header_does_not_make_a_whole_mkv_look_incomplete(tmp_path):
+    header = b"\x1aE\xdf\xa3" + bytes([0x40, 80]) + b"h" * 80
+    for body, lacks in ((b"b" * 200, False), (b"b" * 199, True)):
+        (tmp_path / "a.mkv").write_bytes(header + b"\x18S\x80g" + bytes([0x40, 200]) + body)
+        assert may_lack_its_end(str(tmp_path / "a.mkv")) is lacks

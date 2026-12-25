@@ -122,7 +122,7 @@ def export_clip(
     `Manifest.rotation`: a re-encoded clip is turned, any other says it in the file.
     """
     source, codec = None, None
-    _check_there(path, start, end)
+    _check_there(path, end)
     if encode:
         source = probe(path)
         codec = encode.codec or _SOURCE_CODEC.get(source["codec"])
@@ -148,18 +148,23 @@ def export_clip(
     return out, start, end
 
 
-def _check_there(path: str, start: float, end: float) -> None:
-    """Refuse a part that an interrupted copy lacks. Camera files list all their
-    frames in front, so the copy opens as if it was whole, and the clip would show
-    the last picture there is until its end."""
+def _check_there(path: str, end: float) -> None:
+    """Refuse a part up to `end` that an interrupted copy lacks. Camera files list
+    all their frames in front, so the copy opens as if it was whole, and the clip
+    would show the last picture there is until its end."""
     if not may_lack_its_end(path):
         return
     source = probe(path)
-    end = min(end, source["video_duration"] or source["duration"])
-    there = last_frame_end(path, max(start, end - 1), end, source["start_time"])
-    if there is None or there < end - BREAK_S:
-        raise RuntimeError("the end of the video's file is missing, and this part with it; "
-                           "copy the video again")
+    length = source["video_duration"] or source["duration"] or math.inf
+    end = min(end, length - BREAK_S)
+    # A file breaks off at one place, so a picture from `end` on shows that all
+    # before it is there. The next one can be far off, where a picture is held.
+    for ahead in (1, 30):
+        there = last_frame_end(path, max(0.0, end - 1), end + ahead, source["start_time"])
+        if there is not None and there >= end - ROUNDED_S:
+            return
+    raise RuntimeError("the end of the video's file is missing, and this part with it; "
+                       "copy the video again")
 
 
 @contextmanager
@@ -1055,7 +1060,7 @@ def join_project(project: str | Path, out_dir: str | Path, find=None,
     out = str(output_folder(out_dir) / name)
     with _new_clip(out, note) as part:
         try:
-            _check_there(video, *parts[-1])
+            _check_there(video, parts[-1][1])
             smart_cut(video, parts, part, rotation(video))
         except Exception as e:
             raise click.ClickException(f"{on_host(project)}: {e}") from e

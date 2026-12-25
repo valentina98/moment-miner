@@ -119,12 +119,18 @@ def may_lack_its_end(path: str) -> bool:
         if not any(f.read()):
             return True
         f.seek(0)
-        head = f.read(64)
-        if head.startswith(b"\x1aE\xdf\xa3"):  # MKV, WebM: a header, then one part with the rest
-            length, at = _ebml_size(head, 4)
-            length, at = _ebml_size(head, at + length + 4)
-            return length is not None and at + length > size
-        if head[4:8] not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
+        head = f.read(8)
+        if head[:4] == b"\x1aE\xdf\xa3":  # MKV, WebM: a header, then one part with the rest
+            for _ in range(2):
+                f.seek(at + 4)
+                field = f.read(8).ljust(8, b"\0")
+                n = 9 - field[0].bit_length()
+                length = int.from_bytes(field[:n], "big") - (1 << 7 * n)
+                if n > 8 or length == (1 << 7 * n) - 1:  # the size is not known
+                    return False
+                at += 4 + n + length
+            return at > size
+        if head[4:] not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
             return False
         while at + 16 <= size:
             f.seek(at)
@@ -134,13 +140,6 @@ def may_lack_its_end(path: str) -> bool:
                 return False
             at += length
     return at > size
-
-
-def _ebml_size(data: bytes, at: int) -> tuple[int | None, int]:
-    """The size written at `at` of an MKV, None for "not known", and where it ends."""
-    n = 9 - data[at].bit_length()
-    size, unknown = int.from_bytes(data[at:at + n], "big") - (1 << 7 * n), (1 << 7 * n) - 1
-    return None if size == unknown else size, at + n
 
 
 def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> float | None:
