@@ -207,7 +207,7 @@ notepad .env
 .\mm.cmd caption --allow-paid --paid-budget-usd 1
 ```
 
-With a key from [OpenAI](https://platform.openai.com/api-keys) instead, write `OPENAI_API_KEY=` and the key on a line of its own in `.env`, and add `--model gpt-6-luna` to the command. The pictures then go to OpenAI.
+With a key from [OpenAI](https://platform.openai.com/api-keys) instead, write `OPENAI_API_KEY=` and the key on a line of its own in `.env`, and add `--model gpt-6-luna` to the command. The pictures then go to OpenAI. What an hour of video costs there was not measured; the run still stops at the limit you type.
 
 Never send the file `.env` to anyone: whoever has the key can spend your credit.
 
@@ -221,6 +221,8 @@ The AI model can also find the long parts of a video in which nothing is going o
 .\mm.cmd mark --allow-paid --paid-budget-usd 1
 .\mm.cmd shorten -o "C:/Users/Anna/Moments/short"
 ```
+
+With a key from OpenAI, add `--model gpt-6-luna` to the first line.
 
 **2.** Open the projects in LosslessCut, as in step 10, and correct the parts if you like. Then save with *File > Export project (LLC)* over the same file.
 
