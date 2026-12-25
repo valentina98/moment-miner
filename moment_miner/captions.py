@@ -287,7 +287,7 @@ def spending_allowed(allow_paid: bool, paid_budget_usd: float | None) -> bool:
 
 
 def check_characters(name: str, key: str) -> None:
-    """Python's own error for such a key shows it, or says only "Connection error."."""
+    """The errors such a key ends in do not name it, and one of them shows it."""
     if re.search(r"[^!-~]|[\"'`]", key):
         raise MissingCaptionCredentials(
             f"{name} holds a space, a line break, a quotation mark or another character that no "
