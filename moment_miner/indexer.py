@@ -140,6 +140,7 @@ def index_pending(
     backend: EmbeddingBackend,
     use_asr: bool = True,
     asr_model: str = "small",
+    speech_language: str | None = None,
     win: float = DEFAULT_WIN,
     stride: float = DEFAULT_STRIDE,
     frames_per_window: int = DEFAULT_FRAMES_PER_WINDOW,
@@ -202,7 +203,7 @@ def index_pending(
             unheard = None
             if use_asr or not info["has_audio"]:
                 try:
-                    _add_transcript(manifest, row, info, asr_model)
+                    _add_transcript(manifest, row, info, asr_model, speech_language)
                 except Exception as e:
                     unheard = f"{type(e).__name__}: {e}"
                     log(f"    speech left out: {e}")
@@ -279,19 +280,20 @@ def _drive_gone(manifest: Manifest, folder) -> bool:
     return not any(os.path.exists(p) for p in manifest.paths(folder))
 
 
-def _add_transcript(manifest: Manifest, row, info: dict, asr_model: str) -> int:
+def _add_transcript(manifest: Manifest, row, info: dict, asr_model: str,
+                    language: str | None) -> int:
     """Store what is said in a video; returns the number of lines."""
     lines = []
     if info["has_audio"]:
         from .asr import transcribe
 
-        lines = transcribe(row["path"], model_size=asr_model)
+        lines = transcribe(row["path"], model_size=asr_model, language=language)
     manifest.add_transcript(row["id"], lines)
     return len(lines)
 
 
 def add_speech(manifest: Manifest, videos: list, folder=None, asr_model: str = "small",
-               log=print) -> dict:
+               language: str | None = None, log=print) -> dict:
     """Transcribe `videos` of `folder`, all indexed without speech.
     `refresh_segments` then puts the words into their segments, whose vectors
     stay as they are. A drive that is gone ends it, see `index_pending`.
@@ -303,7 +305,7 @@ def add_speech(manifest: Manifest, videos: list, folder=None, asr_model: str = "
         t_start = time.time()
         log(f"[{i}/{len(videos)}] {on_host(row['path'])} ({row['duration']:.0f}s): adding speech")
         try:
-            lines = _add_transcript(manifest, row, probe(row["path"]), asr_model)
+            lines = _add_transcript(manifest, row, probe(row["path"]), asr_model, language)
         except Exception as e:
             log(f"    ERROR: {e}")
             if _drive_gone(manifest, folder):

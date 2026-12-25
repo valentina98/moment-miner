@@ -73,6 +73,22 @@ def _finite(ctx, param, value):
     return value
 
 
+def _speech_language(ctx, param, value):
+    # Whisper refuses an unknown code too, but only once for every video.
+    if value is not None:
+        from .asr import languages
+
+        try:
+            known = languages()
+        except ImportError:  # `--no-asr` needs no speech library
+            return value
+        if value == "False":  # what YAML makes of `no`, Norwegian, in a profile
+            value = "no"
+        if value not in known:
+            raise click.BadParameter(f"{value!r} is no language code, such as `en`, `bg` or `de`")
+    return value
+
+
 @main.command(name="help")
 @click.argument("command", required=False)
 @click.pass_context
@@ -98,6 +114,10 @@ def help_cmd(ctx, command):
               help="Recognize speech, also in videos indexed without it; their "
                    "vectors are not computed again.")
 @click.option("--asr-model", default="small", show_default=True)
+@click.option("--speech-language", callback=_speech_language, metavar="CODE",
+              help="Language spoken in the videos, such as `en` or `bg`. Without it, "
+                   "it is guessed for each video, which goes wrong with short or "
+                   "noisy sound.")
 @click.option("--reindex", is_flag=True,
               help="Re-process videos even if already indexed.")
 @click.option("--estimate/--no-estimate", default=True, show_default=True,
@@ -117,8 +137,8 @@ def help_cmd(ctx, command):
                    "segment length or stride, or before adding speech to videos "
                    "indexed without it.")
 @click.pass_obj
-def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, estimate, skip,
-          max_duration, yes):
+def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_language, reindex,
+          estimate, skip, max_duration, yes):
     """Scan FOLDER recursively and index new, changed and failed videos.
 
     Skips the clips this tool exported, videos matching --skip, and videos
@@ -216,6 +236,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
               dynamic_ncols=True) as bar:
         result = index_pending(
             manifest, store, be, use_asr=asr, asr_model=asr_model,
+            speech_language=speech_language,
             captions=captions,
             win=window, stride=stride, log=log, progress=bar.update,
             folder=folder,
@@ -227,7 +248,8 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, reindex, es
     minutes = (time.time() - started) / 60
     if speechless and not result["not_found"]:
         started = time.time()
-        speech = add_speech(manifest, speechless, folder, asr_model, log=click.echo)
+        speech = add_speech(manifest, speechless, folder, asr_model, speech_language,
+                            log=click.echo)
         result["speech_failed"] += speech["errors"]
         result["not_found"] = speech["not_found"]
         click.echo(f"speech: added to {speech['spoken']} video(s) indexed earlier, "
