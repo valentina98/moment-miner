@@ -607,8 +607,9 @@ def speech(tmp_path, synthetic_video, silent_video, monkeypatch):
 
     run = Speech()
 
-    def transcribe(path, model_size):
+    def transcribe(path, model_size, language):
         run.heard.append(Path(path).name)
+        run.language = language
         said = run.says[Path(path).name]
         if isinstance(said, BaseException):
             raise said
@@ -650,6 +651,33 @@ def test_speech_is_added_to_indexed_videos_without_a_new_vector(speech):
     assert "without speech" not in again.output
     assert speech.heard == []
     assert "without speech" not in speech.mm("status").output
+
+
+@requires_ffmpeg
+def test_the_speech_language_counts_for_new_and_for_indexed_videos(speech, tmp_path):
+    pytest.importorskip("faster_whisper")
+    wrong = speech.index("--speech-language", "bulgarian")
+    assert wrong.exit_code == 2 and "'bulgarian' is no language code" in wrong.output
+    assert speech.index("--yes", "--speech-language", "bg").exit_code == 0
+    assert speech.heard and speech.language == "bg"
+    # Its vectors fail here, but the speech is read before them.
+    speech.index("--reindex", "--speech-language", "en")
+    assert speech.heard and speech.language == "en"
+    assert speech.index("--reindex").exit_code == 1 and speech.language is None
+    profile = tmp_path / "norway.yaml"
+    profile.write_text("index:\n  speech-language: no\n")
+    speech.index("--reindex", "--profile", str(profile))
+    assert speech.language == "no"
+
+
+@requires_ffmpeg
+def test_a_speech_language_does_not_need_the_speech_library_without_speech(speech, monkeypatch):
+    def missing():
+        raise ModuleNotFoundError("No module named 'faster_whisper'")
+
+    monkeypatch.setattr("moment_miner.asr.languages", missing)
+    done = speech.index("--no-asr", "--speech-language", "bg")
+    assert done.exit_code == 0, done.output
 
 
 @requires_ffmpeg
