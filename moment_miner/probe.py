@@ -179,6 +179,23 @@ def frames_around(path: str, t: float, seek: float, offset: float = 0.0
         ahead = 30 * ahead if no_later else ahead
 
 
+def interlaced(path: str, start: float, end: float) -> bool:
+    """Whether the file, or a frame between the two times, the file's own, says
+    that it is interlaced. Not every file does: some have it on the frames only.
+
+    Keyframes are quick to decode; all frames are where none decodes alone, as
+    in an MP4 that stores each field as a picture."""
+    for skip in ("nokey", "default"):
+        says = set(ffbin.run(
+            [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-skip_frame", skip,
+             "-show_entries", "stream=field_order:frame=interlaced_frame", "-of", "csv=p=0",
+             "-read_intervals", f"{start:.6f}%{end:.6f}", path],
+            capture_output=True, text=True, check=True).stdout.replace(",", " ").split())
+        if says & {"0", "1"}:
+            break
+    return bool(says & {"1", "tt", "bb", "tb", "bt"})
+
+
 def last_packet(path: str) -> float:
     """When the last packet of picture or sound ends, for a file that does not
     say how long it is, as browsers record WebM. Reads all of it."""

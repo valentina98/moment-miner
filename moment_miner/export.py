@@ -17,8 +17,8 @@ from .ffbin import ffmpeg_exe
 from .guard import WriteRefused, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
-from .probe import (frames_around, has_picture, keyframe_before, last_packet, picture_span, probe,
-                    seek_delay)
+from .probe import (frames_around, has_picture, interlaced, keyframe_before, last_packet,
+                    picture_span, probe, seek_delay)
 
 
 class NameTaken(click.ClickException):
@@ -50,8 +50,10 @@ ENCODERS = {"h264": "libx264", "h265": "libx265", "prores": "prores_ks"}
 _SOURCE_CODEC = {"h264": "h264", "hevc": "h265", "prores": "prores"}
 # prores_ks profile numbers by the name ffprobe gives a ProRes source's profile.
 _PRORES_PROFILES = {"Proxy": 0, "LT": 1, "Standard": 2, "HQ": 3, "4444": 4, "4444 XQ": 5}
-# Sound that a MOV, the file of a ProRes clip, cannot hold.
-_NOT_IN_MOV = ("opus", "vorbis", "flac")
+# Sound that the file of a clip in another codec cannot hold: MOV for ProRes,
+# MP4 for H.265 from an AVI.
+_NO_SOUND_IN = {".mov": ("opus", "vorbis", "flac"),
+                ".mp4": ("pcm_u8", "pcm_mulaw", "pcm_alaw", "adpcm_ms", "adpcm_ima_wav")}
 # A time this close to a frame means that frame: LosslessCut and others write
 # the time of a frame with 3 or 6 digits, and rounding to 3 moves it this far.
 ROUNDED_S = 0.0005
@@ -104,7 +106,8 @@ def export_clip(
 
     `encode` re-encodes the whole clip instead, exactly at both ends; a
     ProRes clip is written as `.mov`, since MP4 cannot hold ProRes, and one
-    from a WebM, which holds none of the codecs, as `.mp4`.
+    from a WebM, which holds none of the codecs, as `.mp4`, and so is an H.265
+    clip from an AVI.
 
     `note` is entered for the clip, see `_new_clip`.
     """
@@ -121,7 +124,8 @@ def export_clip(
         out = str(Path(out) / clip_name(path, start, end, prefix))
         if codec == "prores":
             out = str(Path(out).with_suffix(".mov"))
-        elif codec and Path(out).suffix.lower() == ".webm":
+        elif (codec, Path(out).suffix.lower()) in (("h264", ".webm"), ("h265", ".webm"),
+                                                   ("h265", ".avi")):
             out = str(Path(out).with_suffix(".mp4"))
     with _new_clip(out, note) as part:
         if encode:
@@ -193,7 +197,7 @@ def _stream_copy(path: str, start: float, end: float, out: str) -> None:
 
 
 def _complete_cutter(cutter) -> None:
-    """Three things smartcut 1.7 leaves out.
+    """Four things smartcut 1.7 leaves out.
 
     It muxes the frames it re-encodes without a packet duration.
     The MP4's last sample then lasts 0, its edit list ends where that sample
@@ -211,9 +215,14 @@ def _complete_cutter(cutter) -> None:
     and one that ends so is too short, because the frame gets the length of any
     other. Shows the frame at each start in the source's `held_starts`, and once
     more before each end in its `held_ends`. An MP4 ends with the frame that is
-    decoded last, which has to be that one: with B-frames it is not."""
+    decoded last, which has to be that one: with B-frames it is not.
+
+    It encodes interlaced frames as progressive ones, which a player shows with
+    both fields at once."""
     if getattr(cutter, "_completed", False):
         return
+    from av.codec.context import Flags
+
     segment, finish, fetch_frame = cutter.segment, cutter.finish, cutter.fetch_frame
     init_encoder = cutter.init_encoder
 
@@ -237,6 +246,8 @@ def _complete_cutter(cutter) -> None:
 
         start = self.held_start
         for frame in fetch_frame(self, *args, **kwargs):
+            if frame.interlaced_frame and not self.enc_codec.is_open:
+                self.enc_codec.flags |= Flags.interlaced_dct | Flags.interlaced_me
             if start is not None and frame.pts * (frame.time_base or self.in_time_base) >= start:
                 yield shown_at(start)
                 start = None
@@ -531,7 +542,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     before `start` and drops what precedes `start`, apart from a frame that is
     still held there, see HELD_S. Without --crf the clip targets the source's
     bitrate, the one setting a constant-quality scale cannot copy. Audio is
-    copied, not re-encoded, unless a ProRes clip's MOV cannot hold it.
+    copied, not re-encoded, unless the clip's file cannot hold it.
     """
     # MPEG-TS has no index, so a seek can land on the keyframe after the time it
     # is given; a second of room makes that the one before `start` at the latest.
@@ -551,9 +562,9 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
             "-t", f"{end - start:.6f}", "-map", "0:v:0"]
     cmd += ["-map", "0:a?", "-c:a", "copy"] if encode.audio else ["-an"]
     cmd += ["-c:v", ENCODERS[codec]]
+    if encode.audio and source["audio_codec"] in _NO_SOUND_IN.get(Path(out).suffix.lower(), ()):
+        cmd += ["-c:a", "pcm_s24le"]
     if codec == "prores":
-        if encode.audio and source["audio_codec"] in _NOT_IN_MOV:
-            cmd += ["-c:a", "pcm_s24le"]
         cmd += ["-profile:v", str(_PRORES_PROFILES.get(source.get("profile"), 3))]
     elif encode.crf is not None:
         cmd += ["-crf", str(encode.crf)]
@@ -561,6 +572,11 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         cmd += ["-b:v", str(source["bit_rate"])]
     # -t counts from the first frame kept, which can be later than `start`.
     filters, shown = [f"trim=end={end + offset - ROUNDED_S:.6f}"], "PTS"
+    # ffmpeg decodes each field of interlaced H.265 as a picture of its own.
+    fields = source["codec"] != "hevc" and interlaced(path, seek + offset, end + offset)
+    # x265 cannot store two fields as one frame, scaling mixes them, and a frame
+    # shown twice plays its first field again after the second.
+    deinterlace = fields and bool(codec == "h265" or encode.size or encode.fps)
 
     def tick(t):  # less a little, because a frame's own time can come out just above its tick
         return f"ceil({t + offset:.6f}/TB-0.01)"
@@ -586,6 +602,13 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         if encode.fps:
             # A moved frame keeps its old length, for which -r would show it.
             filters.append(f"fps={encode.fps:g}")
+    if deinterlace:  # first, because it looks at the frames beside each one
+        filters.insert(0, "bwdif=mode=send_frame:deint=interlaced")
+    elif fields:
+        cmd += ["-flags", "+ildct+ilme"]
+        # The encoder can need another pixel format, and ffmpeg's own conversion
+        # mixes the colours of the two fields.
+        filters.append("scale=interl=1")
     if encode.size:
         filters.append("scale={}:{}".format(*encode.size))
     cmd += ["-vf", ",".join(filters)]
