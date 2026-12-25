@@ -253,6 +253,16 @@ def test_a_python_file_in_the_working_folder_is_not_run_by_a_cut(tmp_path, fast_
     export_clip(str(fast_video), 1.0, 2.0, str(tmp_path / "clip.mp4"))
 
 
+def test_a_cut_runs_the_same_copy_of_the_package_as_mm(tmp_path, monkeypatch):
+    copy = tmp_path / "moment_miner"
+    copy.mkdir()
+    (copy / "__init__.py").touch()
+    (copy / "export.py").write_text("def cut_here(*_): raise RuntimeError('this copy')")
+    monkeypatch.syspath_prepend(tmp_path)
+    with pytest.raises(RuntimeError, match="^this copy$"):
+        smart_cut("video.mp4", [(1.0, 2.0)], str(tmp_path / "clip.mp4"))
+
+
 def test_an_index_never_picks_up_a_clip_a_crash_left_half_written(tmp_path):
     from moment_miner.manifest import PARTIAL, Manifest
 
