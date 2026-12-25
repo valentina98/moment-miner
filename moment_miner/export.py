@@ -61,6 +61,11 @@ ROUNDED_S = 0.0005
 # held this long into a clip or up to its end is shown there: a guess at what a
 # viewer sees, not measured.
 HELD_S = 0.1
+# How much of a part is decoded to see whether its frames are interlaced. All of
+# a long one can take longer than ffbin.TIMEOUT_S where every frame is a keyframe.
+# shortcut: a part that turns interlaced later than this is missed, look at more
+# places in it when such a video turns up.
+LOOK_S = 10
 
 # The type of an H.264 frame that nothing after it reaches behind, and those of
 # HEVC.
@@ -581,7 +586,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     # Of H.265, only frames that are halves are marked. A file can say that it is
     # interlaced and hold whole ones.
     hevc = source["codec"] == "hevc"
-    fields = interlaced(path, seek + offset, end + offset, frames_only=hevc)
+    fields = interlaced(path, seek + offset, min(end, start + LOOK_S) + offset, frames_only=hevc)
     if fields and hevc:
         raise RuntimeError(H265_FIELDS)
     # x265 cannot store two fields as one frame, scaling mixes them, and a frame
@@ -788,7 +793,8 @@ def open_project(project: str | Path, find: Callable[[str | Path, str], str | No
                                       "folder of its video" if find and beside else ""))
         raise click.ClickException(f"{on_host(project)}: its video {on_host(named)} {why}")
     try:
-        duration = probe(video)["duration"]
+        info = probe(video)
+        duration = info["duration"] or last_packet(video) - info["start_time"]
     except Exception as e:
         raise click.ClickException(
             f"{on_host(project)}: its video {on_host(video)} cannot be read ({e})") from e

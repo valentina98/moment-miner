@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
+from moment_miner import export
 from moment_miner.cli import main
 from moment_miner.export import Encode, export_clip, shift_timecode
 from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
@@ -204,6 +205,18 @@ def test_an_h265_video_of_whole_interlaced_frames_is_cut(tmp_path):
     assert interlaced(str(source), 0, 1) and not interlaced(str(source), 0, 1, frames_only=True)
     [clip] = export_clip(str(source), 0.7, 2.2, str(tmp_path), encode=Encode())
     assert probe(clip)["height"] == 240
+
+
+@requires_ffmpeg
+def test_a_long_part_is_read_only_at_its_start_to_see_if_it_is_interlaced(tmp_path, monkeypatch):
+    source, looked = tmp_path / "long.mp4", []
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=5:duration=60",
+         "-c:v", "libx264", "-g", "5", str(source)], check=True)
+    monkeypatch.setattr(export, "interlaced", lambda path, start, end, **_: looked.append((start, end)))
+    export_clip(str(source), 20, 55, str(tmp_path), encode=Encode())
+    [(start, end)] = looked
+    assert start <= 20 and 21 < end <= 30.1
 
 
 @requires_ffmpeg
