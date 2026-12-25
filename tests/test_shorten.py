@@ -44,7 +44,7 @@ def world(tmp_path, synthetic_video):
         return result.output
 
     def shorten(*args, code=0):
-        return mm("shorten", synthetic_video.parent, "-o", out, "--list-originals", *args, code=code)
+        return mm("shorten", synthetic_video.parent, "-o", out, *args, code=code)
 
     def listed():
         texts = [p.read_text() for p in sorted(out.glob("free-space_*.txt"))]
@@ -312,7 +312,7 @@ def test_a_video_the_user_worked_on_is_never_called_useless(world, worked_on):
         (world.out / "test_video-short.llc").unlink()
     world.mark()
     output = world.shorten(*options)
-    assert "labelled, cut or shortened before" in output and "0 listed" in output
+    assert "labelled, cut, shortened or named to `mm best` before" in output and "0 listed" in output
 
 
 @requires_ffmpeg
@@ -466,6 +466,14 @@ def test_best_keeps_one_part_of_one_video_and_never_lists_its_original(world):
 
 
 @requires_ffmpeg
+def test_a_video_named_to_best_is_not_listed_as_useless(world):
+    world.mark()
+    world.mm("best", world.video, "-o", world.out)
+    output = world.shorten()
+    assert "0 listed" in output and "nothing worth keeping found, but it is" in output
+
+
+@requires_ffmpeg
 def test_best_projects_of_two_videos_of_one_name_are_cut_from_their_own(world):
     other = world.video.parent / "cardB" / world.video.name
     other.parent.mkdir()
@@ -496,28 +504,6 @@ def test_the_list_says_when_the_user_kept_less_and_is_no_permission_to_delete(wo
 
 
 @requires_ffmpeg
-def test_no_list_is_written_unless_asked_for(world, monkeypatch):
-    world.mark()
-    output = world.mm("shorten", world.video.parent, "-o", world.out)
-    assert "1 video(s) with nothing worth keeping found; --list-originals names them" in output
-    assert "0 listed, 1 kept whole" in output and world.listed() == ""
-
-    world.joined()
-    monkeypatch.setattr(module, "fault_of", lambda *a: pytest.fail("decoded for no list"))
-    output = world.mm("shorten", world.video.parent, "-o", world.out)
-    assert "0 listed" in output and world.listed() == "" and "not listed" not in output
-
-    # Its project is gone, its video is there: nothing is written again.
-    project = world.out / "test_video-short.llc"
-    project.unlink()
-    output = world.mm("shorten", world.video.parent, "-o", world.out)
-    assert "0 shortened, 1 with a project" in output and not project.exists()
-    assert f"whose project is gone: {world.out / 'test_video-short.mp4'}" in output
-    monkeypatch.undo()
-    assert "1 listed" in world.shorten()
-
-
-@requires_ffmpeg
 def test_files_cut_from_an_earlier_project_do_not_count_for_a_new_one(world, monkeypatch):
     world.joined()  # holds 1-4 and 6-9 s
     world.mark((2, 8))
@@ -531,21 +517,41 @@ def test_files_cut_from_an_earlier_project_do_not_count_for_a_new_one(world, mon
 
 
 @requires_ffmpeg
-@pytest.mark.parametrize("change", ["marked again", "its folder is not there"])
-def test_a_new_project_leaves_what_was_cut_from_a_lost_one_known(world, change):
-    """Also in a run without the list, which does not look at the files closely."""
-    world.joined()  # holds 1-4 and 6-9 s
+def test_a_new_project_leaves_what_was_cut_from_a_lost_one_known(world):
+    world.joined()
     (world.out / "test_video-short.llc").unlink()
     away = world.out.rename(world.out.with_name("away"))
-    if change == "marked again":
-        away.rename(world.out)
-        world.mark((2.5, 3), (7, 8))
-    assert "1 shortened" in world.mm("shorten", world.video.parent, "-o", world.out)
+    assert "1 shortened" in world.shorten()
     assert [p.name for p in world.out.glob("*.llc")] == ["test_video-short_2.llc"]
-    if away.exists():
-        (away / "test_video-short.mp4").rename(world.out / "test_video-short.mp4")
+    (away / "test_video-short.mp4").rename(world.out / "test_video-short.mp4")
     output = world.shorten()
     assert "1 listed" in output and "not listed" not in output
+
+
+@requires_ffmpeg
+def test_a_shorter_version_that_holds_more_than_a_new_mark_is_listed_and_named(world):
+    world.joined()  # holds 1-4 and 6-9 s
+    assert "holds more than" not in world.shorten()
+    world.mark((2.5, 3), (7, 8))
+    output = world.shorten()
+    assert "1 listed" in output and "holds more than the last `mm mark` would keep" in output
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("parts, kept", [
+    pytest.param([(1.5, 4), (6, 9)], [(2.5, 3), (7, 8)], id="trimmed-to-what-the-mark-keeps"),
+    pytest.param([(0.5, 4), (6, 9)], [(2, 3), (7, 8)], id="made-longer-by-hand"),
+    pytest.param([(1, 4), (6, 9)], [], id="nothing-kept"),
+])
+def test_no_shorter_version_is_promised_that_would_not_be_written(world, parts, kept):
+    world.mark((2, 3), (7, 8))
+    world.shorten()
+    project = world.out / "test_video-short.llc"
+    _llc(project, world.video, *parts)
+    world.mm("cut", "--join", project, "-o", world.out)
+    world.mark(*kept)
+    output = world.shorten()
+    assert "1 listed" in output and "holds more than" not in output
 
 
 @requires_ffmpeg

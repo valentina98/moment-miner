@@ -1,7 +1,7 @@
 """What to keep of the indexed videos, from what `mm mark` found: a LosslessCut
 project without the parts in which nothing is going on, or with only the best
-part, and on request a list of the videos that could go. It asks no model and
-deletes nothing. Whatever it cannot be sure about keeps a video off the list."""
+part, and a list of the videos that could go. It asks no model and deletes
+nothing. Whatever it cannot be sure about keeps a video off the list."""
 import functools
 import math
 import os
@@ -207,10 +207,6 @@ def _outdated(row: dict, video, parts: Spans, labels: Spans, out_dir: Path,
     return None
 
 
-def _files_there(row: dict) -> bool:
-    return bool(row["files"]) and all(os.path.isfile(in_container(f["file"])) for f in row["files"])
-
-
 def _fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
     """`fault_of` the files of a shorter version, each decoded once: again only
     when it has changed."""
@@ -258,13 +254,12 @@ def _project_of(manifest: Manifest, video, out_dir: str | Path, name: str) -> Pa
 
 def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: str | Path,
             labelled: dict[str, Spans] | None = None, protect: Iterable[str] = (),
-            list_originals: bool = False, log=print) -> dict:
+            log=print) -> dict:
     """Write `<video>-short.llc` for each indexed video under `folder` that has a
-    part in which nothing is going on, and with `list_originals` also
-    `free-space_<time>.txt` with the videos that could go. `labelled` holds the
-    moments the user labelled by the video's name, an empty list for a video
-    labelled without times; `protect` holds
-    .gitignore-style patterns, see `Protected`.
+    part in which nothing is going on, and `free-space_<time>.txt` with the
+    videos that could go, if there are any. `labelled` holds the moments the
+    user labelled by the video's name, an empty list for a video labelled
+    without times; `protect` holds .gitignore-style patterns, see `Protected`.
 
     Returns the counts, `taken` for project names that exist already, `list`,
     the list's path or None, and `protected`, how many videos each pattern met."""
@@ -288,7 +283,7 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
         parts = worth_keeping(mark, video["duration"])
         earlier = manifest.shorter_versions(video["id"])
         whole, faults = None, []
-        for row in earlier if list_originals else ():
+        for row in earlier:
             if not row["files"]:
                 continue
             why = _outdated(row, video, parts, labelled.get(Path(path).name, []), out_dir,
@@ -299,26 +294,27 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             faults.append(f"not listed: {host}: its shorter version from {row['project']} {why}")
         for fault in faults if not whole else ():
             log(fault)
-        # A list looks at the files of a shorter version closely; without one it
-        # is enough that they are there.
-        waiting = next((r for r in earlier if (os.path.isfile(in_container(r["project"]))
-                                               or not list_originals and _files_there(r))
+        held = merge_spans(p for f in whole["files"] for p in f["parts"]) if whole else []
+        # Both, because the user can have made the project longer or shorter by hand.
+        if whole and parts and lacks(parts, whole["found"]) and lacks(parts, held):
+            log(f"{host}: its shorter version from {whole['project']} holds more than the last "
+                "`mm mark` would keep; for a shorter one, move it and its project away and run "
+                "this again")
+        waiting = next((r for r in earlier if os.path.isfile(in_container(r["project"]))
                         and not lacks(r["found"], parts) and not lacks(parts, r["found"])), None)
         if whole and listable:
-            less = lacks(merge_spans(p for f in whole["files"] for p in f["parts"]),
-                         worth_keeping(mark, video["duration"]))
-            replaced.append((video, whole, less))
+            replaced.append((video, whole, lacks(held, parts)))
         elif whole:
             result["whole"] += 1
         elif not parts:
             # One that had parts worth keeping before may still have them: two
             # answers about one video can differ.
             if (not listable or earlier or Path(path).name in labelled
-                    or manifest.was_cut(video["id"])
+                    or manifest.was_cut(video["id"]) or manifest.best_projects(video["id"])
                     or cut_by_hand(path, exported, out_dir)):
-                if list_originals:
-                    log(f"not listed: {host}: nothing worth keeping found, but it is "
-                        + ("labelled, cut or shortened before" if listable else "protected"))
+                log(f"not listed: {host}: nothing worth keeping found, but it is "
+                    + ("labelled, cut, shortened or named to `mm best` before" if listable
+                       else "protected"))
                 result["whole"] += 1
             else:
                 nothing.append(video)
@@ -327,9 +323,6 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
         elif waiting:
             if not waiting["files"]:
                 log(f"waits for `mm cut`: {waiting['project']}")
-            elif not os.path.isfile(in_container(waiting["project"])):
-                log(f"{host} has a shorter version already, whose project is gone: "
-                    + ", ".join(f["file"] for f in waiting["files"]))
             result["waiting"] += 1
         else:
             project = _project_of(manifest, video, out_dir, f"{Path(path).stem}-short")
@@ -349,10 +342,6 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             log(f"project: {on_host(project)}  {fmt_ts(video['duration'])} -> "
                 f"{fmt_ts(length(parts))}")
             result["shortened"] += 1
-    if nothing and not list_originals:
-        log(f"{len(nothing)} video(s) with nothing worth keeping found; --list-originals names them")
-        result["whole"] += len(nothing)
-        nothing = []
     result["listed"] = len(nothing) + len(replaced)
     result["protected"] = str(protected)
     if nothing:

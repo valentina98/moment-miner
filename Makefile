@@ -125,7 +125,7 @@ caption: image
 mark: image
 	$(RUN) $(ASK) $(IMAGE) mark "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(PROFILE_OPT) $(ARGS)
 
-# Projects without those parts. ARGS=--list-originals also lists the videos that could go; deletes nothing.
+# Projects without those parts, and a list of the videos that could go; deletes nothing.
 shorten: image
 	$(RUN_NO_KEYS) $(IMAGE) shorten "/videos/$(SUB)" $(OUT_OPT) $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
 
