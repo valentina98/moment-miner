@@ -922,7 +922,8 @@ def _caption_set(data_dir, caption_set, may_be_empty=False):
 
 @main.command("caption-drop")
 @click.argument("axis", required=False)
-@click.option("--caption-set", default=None, callback=lambda c, p, v: v and _set_name(c, p, v),
+@click.option("--caption-set", default=None,
+              callback=lambda c, p, v: None if v is None else _set_name(c, p, v),
               help="Delete this whole set of captions instead, for example those "
                    "of a model that turned out worse.")
 @click.option("--yes", is_flag=True, help="Delete without asking.")
@@ -1555,10 +1556,13 @@ def status(data_dir, show_errors):
         click.echo(f"indexed without speech: {len(speechless)} of the done videos")
     if (data_dir / CAPTIONS_DB).exists():
         cache = CaptionCache(data_dir)
-        for name, n in cache.sets():
+        sets = dict(cache.sets())
+        for name, n in sets.items():
             by = ", ".join(CaptionCache(data_dir, name).models())
             click.echo(f"captions: {n} in set {name!r} by {by}"
                        + (", read by search" if name == cache.search_set else ""))
+        if sets and cache.search_set not in sets:
+            click.echo(f"captions: none in set {cache.search_set!r}, read by search")
         if cache.coming_set:
             click.echo(f"`mm caption-use {cache.coming_set}` has not finished: search finds "
                        "captions of two sets. Run it again if it was stopped.")
