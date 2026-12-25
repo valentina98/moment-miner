@@ -152,10 +152,12 @@ def index_pending(
     gone: set[str] = frozenset(),
     log=print,
     progress=None,
+    timed=None,
 ) -> dict:
     """Embed the pending videos. Buys no caption: a segment whose caption is
     in `captions` takes it from there. `progress(1)` is called once per window
-    read, readable or not.
+    read, readable or not, and `timed(segments, seconds)` once per video read
+    to its end, with the time it took without its speech.
 
     `failed` maps the paths whose probe already failed in this run (the
     ETA estimate's) to the error; they are marked failed without a second
@@ -207,6 +209,7 @@ def index_pending(
                 except Exception as e:
                     unheard = f"{type(e).__name__}: {e}"
                     log(f"    speech left out: {e}")
+            t_picture = time.monotonic()
             rows, full, short = [], [], []
             unreadable = 0
             spans = windows(duration, win, stride)
@@ -257,6 +260,8 @@ def index_pending(
                 counts["speech_failed"] += 1
             counts["indexed"] += 1
             counts["segments"] += len(rows)
+            if timed and broken_at is None:
+                timed(len(rows), time.monotonic() - t_picture)
             note = f" ({unreadable} unreadable skipped)" if unreadable else ""
             if broken_at is not None:
                 counts["partly_unreadable"] += 1

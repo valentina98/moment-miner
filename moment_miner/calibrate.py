@@ -1,4 +1,4 @@
-"""Per-machine index speed, measured once, so `mm index` can print an ETA.
+"""Per-machine index speed, so that `mm index` can say how long it will take.
 
 Index time is almost all per-segment work (decode 8 frames, embed them), so
 one rate -- seconds per segment -- predicts a run from its segment count.
@@ -7,7 +7,9 @@ nothing is re-encoded: decode cost follows the camera's codec, frame rate and
 bitrate, and generated clips measured 30% fast (easy to decode) or 20% slow
 (noise) against the same machine's real run. It is stored in the data dir
 keyed by machine and backend, so a data dir moved to another machine gets a
-fresh measurement there. What paid requests cost and how long they took is
+fresh measurement there. Every video indexed later adds its own segments and
+time, because a computer busy during those seconds would make each estimate
+too long. What paid requests cost and how long they took is
 kept in the same file, so that the next paid run starts with an estimate.
 """
 
@@ -20,7 +22,7 @@ from pathlib import Path
 
 from . import ffbin
 from .ffbin import ffmpeg_exe
-from .guard import writable, write_text
+from .guard import WriteRefused, writable, write_text
 from .indexer import index_pending, windows
 from .manifest import Manifest
 from .probe import probe
@@ -58,9 +60,10 @@ def _path(data_dir) -> Path:
 
 def _entries(data_dir) -> dict:
     try:
-        return json.loads(_path(data_dir).read_text())
+        entries = json.loads(_path(data_dir).read_text())
     except (OSError, ValueError):
         return {}
+    return entries if isinstance(entries, dict) else {}
 
 
 def _store(data_dir, name: str, entry: dict) -> None:
@@ -74,6 +77,17 @@ def load_rate(data_dir, backend_name: str) -> dict | None:
     return _entries(data_dir).get(f"{machine_key()} / {backend_name}")
 
 
+def load_speed(data_dir, backend_name: str) -> dict | None:
+    """The measured speed; None for an entry that no video can be added to, so
+    that it is measured again."""
+    entry = load_rate(data_dir, backend_name)
+    try:
+        _speed(entry["segments"], entry["seconds"])
+        return entry
+    except (TypeError, KeyError, ZeroDivisionError):
+        return None
+
+
 def add_paid(data_dir, name: str, **run) -> None:
     """Add one run's counts to the totals of `name`, which `load_rate`
     returns: totals, so that a short run does not replace a long one."""
@@ -82,6 +96,25 @@ def add_paid(data_dir, name: str, **run) -> None:
         **{k: round(before.get(k, 0) + v, 1) for k, v in run.items()},
         "measured_at": time.strftime("%Y-%m-%d %H:%M"),
     })
+
+
+def _speed(segments: int, seconds: float) -> dict:
+    """What is stored of a measured speed: the totals, to which a later video
+    can be added, and what they come to."""
+    return {"s_per_segment": float(f"{seconds / segments:.3g}"), "segments": segments,
+            "seconds": round(seconds, 3), "measured_at": time.strftime("%Y-%m-%d %H:%M")}
+
+
+def add_indexed(data_dir, backend_name: str, segments: int, seconds: float) -> None:
+    """Add an indexed video to the measured speed, which stays an average over
+    all segments, so that a short video counts little. Without a measurement
+    nothing is stored: a single short clip says too little."""
+    if before := load_speed(data_dir, backend_name):
+        try:
+            _store(data_dir, backend_name,
+                   _speed(before["segments"] + segments, before["seconds"] + seconds))
+        except WriteRefused:
+            pass  # An estimate is no reason to stop a run of hours.
 
 
 def calibrate(data_dir, backend, video, log=print, seconds: float = SAMPLE_S) -> dict:
@@ -105,15 +138,10 @@ def calibrate(data_dir, backend, video, log=print, seconds: float = SAMPLE_S) ->
         elapsed = time.time() - t
     if not result["segments"]:
         raise RuntimeError(f"calibration sample produced no segments: {result}")
-    entry = {
-        "s_per_segment": round(elapsed / result["segments"], 2),
-        "segments": result["segments"],
-        "sample": f"first {sampled:.0f} s of {Path(video).name}",
-        "measured_at": time.strftime("%Y-%m-%d %H:%M"),
-    }
+    entry = _speed(result["segments"], elapsed)
     _store(data_dir, backend.name, entry)
     log(f"calibrated: {entry['s_per_segment']} s per segment "
-        f"({machine_key()}, {backend.name}, {entry['sample']})")
+        f"({machine_key()}, {backend.name}, first {sampled:.0f} s of {Path(video).name})")
     return entry
 
 

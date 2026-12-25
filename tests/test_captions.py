@@ -548,7 +548,6 @@ def test_a_caption_request_that_never_answers_fails_its_video_not_the_pass(
     import socket
     import threading
 
-    from moment_miner import captions
     from moment_miner.indexer import caption_indexed
 
     manifest, store = _indexed(tmp_path, synthetic_video)
@@ -568,9 +567,8 @@ def test_a_caption_request_that_never_answers_fails_its_video_not_the_pass(
 
     thread = threading.Thread(target=accept_and_say_nothing, daemon=True)
     thread.start()
-    monkeypatch.setattr(captions, "REQUEST_TIMEOUT_S", 0.5)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.getsockname()[1]}")
-    be = ClaudeCaptionBackend("claude-haiku-5-5", env=KEY, **PAID)
+    be = ClaudeCaptionBackend("claude-haiku-5-5", env=KEY, timeout=0.5, **PAID)
     try:
         counts = caption_indexed(manifest, store, be, synthetic_video.parent,
                                  data_dir=tmp_path / "data",

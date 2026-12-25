@@ -1,5 +1,10 @@
-from moment_miner.calibrate import calibrate, estimate, load_rate
+import json
+
+import pytest
+
+from moment_miner.calibrate import add_indexed, calibrate, estimate, load_rate, load_speed, machine_key
 from moment_miner.embeddings.mock import MockBackend
+from moment_miner.guard import WriteRefused
 
 from .conftest import requires_ffmpeg
 
@@ -27,3 +32,34 @@ def test_estimate_leaves_out_videos_over_the_limit(monkeypatch):
     monkeypatch.setattr(cal, "probe", lambda path: {"duration": {"a": 24.0, "b": 4.0}[path]})
     assert estimate([{"path": "a"}, {"path": "b"}], {"s_per_segment": 10.0}, win=8.0, stride=4.0,
                     max_duration=10.0) == (1, 4.0, 10.0, {}, ["a"])
+
+
+def test_every_indexed_video_corrects_a_measured_speed(tmp_path, monkeypatch):
+    import moment_miner.calibrate as cal
+
+    add_indexed(tmp_path, "mock", segments=36, seconds=72.0)
+    assert load_rate(tmp_path, "mock") is None
+    cal._store(tmp_path, "mock", cal._speed(4, 40.0))
+    add_indexed(tmp_path, "mock", segments=36, seconds=72.0)
+    entry = load_rate(tmp_path, "mock")
+    assert (entry["s_per_segment"], entry["segments"]) == (2.8, 40)
+    # Each of these moves the average by less than a hundredth.
+    for _ in range(400):
+        add_indexed(tmp_path, "mock", segments=1, seconds=0.0)
+    assert load_rate(tmp_path, "mock")["s_per_segment"] == 0.255
+
+    def refused(*_):
+        raise WriteRefused("no")
+
+    monkeypatch.setattr(cal, "write_text", refused)
+    add_indexed(tmp_path, "mock", segments=1, seconds=1.0)
+
+
+@pytest.mark.parametrize("entry", [
+    "[]", "{KEY: null}", "{KEY: []}", "{KEY: {\"s_per_segment\": 9.6, \"segments\": 4}}",
+    "{KEY: {\"s_per_segment\": 9.6, \"segments\": \"4\", \"seconds\": 38.4}}"])
+def test_a_stored_speed_that_cannot_be_used_is_measured_again_and_stops_no_video(tmp_path, entry):
+    (tmp_path / "calibration.json").write_text(
+        entry.replace("KEY", json.dumps(f"{machine_key()} / mock")))
+    add_indexed(tmp_path, "mock", segments=3, seconds=6.0)
+    assert load_speed(tmp_path, "mock") is None

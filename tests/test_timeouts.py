@@ -92,7 +92,7 @@ def test_a_timeout_on_an_off_grid_span_fails_the_file(monkeypatch):
 def test_a_calibration_timeout_drops_the_estimate_not_the_run(monkeypatch, capsys):
     from moment_miner import calibrate, cli
 
-    monkeypatch.setattr(calibrate, "load_rate", lambda *a: None)
+    monkeypatch.setattr(calibrate, "load_speed", lambda *a: None)
     monkeypatch.setattr(calibrate, "calibrate", _hangs)
     backend = type("Backend", (), {"name": "mock"})()
     assert cli._estimate("data", backend, [{"path": "hang.mp4"}], 4.0, 2.0,
@@ -151,7 +151,7 @@ def test_the_estimate_hands_a_file_it_cannot_probe_to_the_index_pass(
             raise ffbin.FFmpegTimeout("ffprobe gave no result in 300 s")
         return {"duration": 8.0}
 
-    monkeypatch.setattr(calibrate, "load_rate", lambda *a: {"s_per_segment": 1.0})
+    monkeypatch.setattr(calibrate, "load_speed", lambda *a: {"s_per_segment": 1.0})
     monkeypatch.setattr(calibrate, "probe", probe)
     backend = type("Backend", (), {"name": "mock"})()
     eta, _, failed = cli._estimate("data", backend, manifest.pending(), 4.0, 2.0, False)
