@@ -10,6 +10,7 @@ from click.testing import CliRunner
 
 from moment_miner import shorten as module
 from moment_miner.cli import main
+from moment_miner.export import export_clip
 from moment_miner.manifest import Manifest
 from moment_miner.marks import Mark, MarkStore
 from moment_miner.shorten import Protected, fault_of, lacks
@@ -176,7 +177,6 @@ def test_a_video_that_names_all_its_frames_but_holds_half_of_them_is_no_shorter_
 @requires_ffmpeg
 @pytest.mark.parametrize("rate, gop, name", [("24000/1001", 30, "film.mp4"), ("25", 50, "camera.ts")])
 def test_a_clip_up_to_the_end_of_a_video_is_whole(tmp_path, rate, gop, name):
-    from moment_miner.export import export_clip
     from moment_miner.probe import probe
 
     video, clip = tmp_path / name, tmp_path / f"clip-{name}"
@@ -743,6 +743,17 @@ def test_sound_after_the_last_picture_does_not_make_a_shorter_version_too_short(
     world.shorten()
     world.mm("cut", "--join", world.out / "test_video-short.llc", "-o", world.out)
     assert "1 listed" in world.shorten()
+
+
+@requires_ffmpeg
+def test_a_last_picture_that_stays_while_the_sound_goes_on_is_no_fault(tmp_path):
+    video, clip = tmp_path / "tail.mp4", tmp_path / "clip.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=duration=4:size=192x128:rate=25", "-f", "lavfi", "-i",
+                    "sine=duration=10", "-c:v", "libx264", str(video)], check=True)
+    export_clip(str(video), 3, 8, str(clip))
+    assert fault_of(str(clip), 1.0, 1, held=4.0) is None
+    assert "does not end after" in fault_of(str(clip), 1.0, 1, held=3.0)
 
 
 def test_a_folder_without_an_indexed_video_ends_in_one_line(tmp_path):

@@ -245,7 +245,7 @@ def _frame_times(path) -> list[float]:
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
          "packet=pts_time:format=start_time", "-of", "json", str(path)],
         capture_output=True, check=True).stdout)
-    return sorted(float(p["pts_time"]) - float(found["format"]["start_time"])
+    return sorted(float(p["pts_time"]) - float(found["format"].get("start_time", 0))
                   for p in found["packets"])
 
 
@@ -462,6 +462,96 @@ def test_a_cut_beside_a_frame_held_for_seconds_is_as_long_as_asked(tmp_path, sta
     assert abs(sound - (end - start)) < 0.05
 
 
+def _held(tmp_path, keyframe_every="25", encoder="libx264", options=()):
+    """The frame at 4 s, the 101st, stays until 10 s."""
+    return _made(tmp_path, "held.mp4", "-vf", "select='not(between(t,4.01,9.99))'",
+                 "-fps_mode", "vfr", "-c:v", encoder, "-g", keyframe_every, *options)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("encoder", ["libx264", "libx265"])
+@pytest.mark.parametrize("encode", [None, Encode()])
+@pytest.mark.parametrize("start, end, times, frames", [
+    (2, 6, [i / 25 for i in range(51)] + [3.96], [*range(50, 101), 100]),
+    (6, 8, [0, 1.96], [100, 100]),
+    (6, 10.08, [0, 4, 4.04], [100, 101, 102]),
+    (3.96, 6, [0, 0.04, 2], [99, 100, 100]),
+])
+def test_a_held_frame_is_shown_from_the_clips_start_and_up_to_its_end(tmp_path, encoder, encode,
+                                                                      start, end, times, frames):
+    video = _held(tmp_path, encoder=encoder)
+    out, _, _ = export_clip(str(video), start, end, str(tmp_path / "clip.mp4"), encode=encode)
+    assert _frame_times(out) == pytest.approx(times, abs=0.002)
+    assert _closest(_frames(out), _frames(video)) == frames
+    assert probe(out)["duration"] == pytest.approx(end - start, abs=0.01)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("encode", [None, Encode()])
+@pytest.mark.parametrize("start, end, times", [
+    (3.96, 8, [0, 0.04, 4]), (6, 8, [0, 1.96]), (6, 10, [0, 3.96])])
+def test_the_last_frame_is_held_until_the_sound_ends(tmp_path, encode, start, end, times):
+    video = _made(tmp_path, "tail.mp4", "-f", "lavfi", "-i", "sine=duration=10",
+                  "-vf", "trim=end_frame=101", "-c:v", "libx264", "-g", "25")
+    out, _, _ = export_clip(str(video), start, end, str(tmp_path / "clip.mp4"), encode=encode)
+    assert _frame_times(out) == pytest.approx(times, abs=0.002)
+    assert probe(out)["video_duration"] == pytest.approx(end - start, abs=0.01)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("encode", [None, Encode()])
+def test_a_clip_can_end_together_with_a_held_frame(tmp_path, encode):
+    """Another keyframe follows it, so nothing else has to be encoded."""
+    video = _held(tmp_path, options=("-force_key_frames", "10"))
+    out, _, _ = export_clip(str(video), 2, 10, str(tmp_path / "clip.mp4"), encode=encode)
+    assert _closest(_frames(out), _frames(video)) == [*range(50, 101), 100]
+    assert probe(out)["duration"] == pytest.approx(8, abs=0.01)
+
+
+@requires_ffmpeg
+def test_a_re_encoded_clip_starts_with_the_held_frame_at_a_time_between_two_ticks(tmp_path):
+    """MKV counts in milliseconds."""
+    video = tmp_path / "held.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(_held(tmp_path)), "-c", "copy", str(video)],
+                   check=True, capture_output=True)
+    out, _, _ = export_clip(str(video), 6.0002, 8.0004, str(tmp_path / "clip.mkv"), encode=Encode())
+    assert _frame_times(out) == pytest.approx([0, 1.96], abs=0.002)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("span", [(0.0, 0.98, 1.0), (0.5, 1.98, 2.0), (0.0, 7.96, 8.0)])
+def test_a_clip_that_lacks_a_part_of_its_picture_is_refused(tmp_path, fast_video, monkeypatch, span):
+    from moment_miner import export
+
+    monkeypatch.setattr(export, "picture_span", lambda *_: span)
+    for encode in (None, Encode()):
+        with pytest.raises(RuntimeError, match=r"instead of from 0\.00 to 2\.00 s"):
+            export_clip(str(fast_video), 1.0, 3.0, str(tmp_path / "clip.mp4"), encode=encode)
+    assert not list(tmp_path.glob("*clip*"))
+
+
+@requires_ffmpeg
+def test_a_new_frame_rate_keeps_what_follows_a_held_frame(tmp_path):
+    video = _held(tmp_path, "1")
+    out, _, _ = export_clip(str(video), 6, 10.4, str(tmp_path / "clip.mp4"), encode=Encode(fps=25.0))
+    assert _closest(_frames(out), _frames(video)) == [100] * 100 + list(range(101, 111))
+
+
+@requires_ffmpeg
+def test_a_re_encoded_clip_that_ends_while_a_frame_is_held_is_as_long_as_asked(tmp_path):
+    video = _held(tmp_path, "1")
+    out, _, _ = export_clip(str(video), 3.96, 4.5, str(tmp_path / "clip.mp4"), encode=Encode())
+    assert probe(out)["duration"] == pytest.approx(0.54, abs=0.01)
+
+
+@requires_ffmpeg
+def test_two_joined_parts_can_start_in_one_held_frame(tmp_path):
+    video = _held(tmp_path)
+    smart_cut(str(video), [(5, 6), (7, 10.04)], str(tmp_path / "joined.mp4"))
+    assert _frame_times(tmp_path / "joined.mp4") == pytest.approx([0, 0.96, 1, 4], abs=0.002)
+    assert _closest(_frames(tmp_path / "joined.mp4"), _frames(video)) == [100, 100, 100, 101]
+
+
 @requires_ffmpeg
 def test_prores_is_cut_where_its_picture_ends_before_its_sound_but_not_beside_a_held_frame(tmp_path):
     """The picture ends at 2 s, the sound at 2.1; the frame at 3 s stays until 6 s."""
@@ -475,8 +565,9 @@ def test_prores_is_cut_where_its_picture_ends_before_its_sound_but_not_beside_a_
             check=True, capture_output=True)
     out, _, _ = export_clip(str(tmp_path / "tail.mov"), 1, 2, str(tmp_path / "clip.mov"))
     assert len(_frame_times(out)) == 25
-    with pytest.raises(RuntimeError, match="smart cut failed: .*; try single clips with --re-encode$"):
-        export_clip(str(tmp_path / "held.mov"), 4, 7, str(tmp_path / "no.mov"))
+    for start in (4, 5.1):
+        with pytest.raises(RuntimeError, match="smart cut failed: .*; try single clips with --re-encode$"):
+            export_clip(str(tmp_path / "held.mov"), start, 7, str(tmp_path / "no.mov"))
 
 
 @requires_ffmpeg
@@ -528,6 +619,127 @@ def test_a_cut_to_the_end_keeps_a_frame_shown_at_the_very_end(tmp_path):
     video = _made(tmp_path, "old.avi", "-c:v", "mpeg4", "-bf", "2")
     out, _, _ = export_clip(str(video), 0, 12, str(tmp_path / "clip.avi"))
     assert len(_frames(out)) == 300
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("encode", [None, Encode()])
+@pytest.mark.parametrize("start, end", [(1, 3), (1.05, 3.15)])
+def test_a_clip_of_a_video_with_few_frames_a_second_is_as_long_as_asked(tmp_path, encode, start, end):
+    video = _made(tmp_path, "slow.mp4", "-r", "5", "-c:v", "libx264", "-g", "25")
+    out, _, _ = export_clip(str(video), start, end, str(tmp_path / "clip.mp4"), encode=encode)
+    shown = _closest(_frames(out), _frames(video))
+    assert shown == sorted(shown) and set(shown) == set(range(5, 5 + round((end - 1) * 5)))
+    assert probe(out)["duration"] == pytest.approx(end - start, abs=0.02)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("options", [
+    ["-c:v", "libx264"], ["-c:v", "libx265"], ["-c:v", "libx264", "-x264-params", "open-gop=1"]])
+def test_a_cut_from_the_start_of_a_trimmed_video_leaves_the_hidden_frames_out(tmp_path, options):
+    camera = _made(tmp_path, "camera.mp4", "-f", "lavfi", "-i", "sine=duration=12",
+                   *options, "-g", "25")
+    video = tmp_path / "trimmed.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-ss", "1.72", "-i", str(camera), "-c", "copy",
+                    str(video)], check=True, capture_output=True)
+    out, _, _ = export_clip(str(video), 0, 2, str(tmp_path / "clip.mp4"))
+    assert _closest(_frames(out), _frames(camera)) == list(range(43, 93))
+    assert probe(out)["duration"] == pytest.approx(2, abs=0.05)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("start", [28, 29, 30, 31])
+def test_a_video_trimmed_near_an_open_gop_is_cut_as_it_plays(tmp_path, start):
+    """The second GOP starts with frame 29, which needs the one before."""
+    camera = _made(tmp_path, "camera.mp4", "-c:v", "libx264", "-g", "30", "-bf", "3",
+                   "-x264-params", "open-gop=1:b-adapt=0")
+    video = tmp_path / "trimmed.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-ss", str(start / 25), "-i", str(camera), "-c", "copy",
+                    str(video)], check=True, capture_output=True)
+    out, _, _ = export_clip(str(video), 0, 2, str(tmp_path / "clip.mp4"))
+    assert _closest(_frames(out), _frames(video)) == list(range(50))
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name, encoder, encode, lasts", [
+    ("late.ts", "libx264", None, 2), ("late.ts", "mpeg2video", None, 1.5),
+    ("late.mov", "prores_ks", None, 1.5),
+    ("late.mp4", "libx264", Encode(), 2), ("late.mp4", "libx264", Encode(audio=False), 2)])
+def test_a_picture_that_starts_after_the_sound_is_no_fault(tmp_path, name, encoder, encode, lasts):
+    """smartcut cannot start with sound alone, so without H.264 or HEVC that is left out."""
+    video = _made(tmp_path, name, "-f", "lavfi", "-i", "sine=duration=12", "-vf",
+                  "setpts=PTS+0.5/TB", "-fps_mode", "vfr", "-c:v", encoder, "-g", "25")
+    out, _, _ = export_clip(str(video), 0, 2, str(tmp_path / f"clip{video.suffix}"), encode=encode)
+    assert _closest(_frames(out), _frames(video)) == list(range(len(_frames(out))))
+    assert 36 <= len(_frames(out)) <= 38
+    if encode is None:
+        assert probe(out)["duration"] == pytest.approx(lasts, abs=0.06)
+
+
+@requires_ffmpeg
+def test_a_clip_in_which_few_frames_have_a_time_is_kept(tmp_path):
+    video = _made(tmp_path, "dvd.mpg", "-c:v", "mpeg2video", "-g", "15", "-bf", "2", "-flags", "+cgop",
+                  "-sc_threshold", "1000000000")
+    out, _, _ = export_clip(str(video), 5, 7.88, str(tmp_path / "clip.mpg"))
+    assert probe(out)["duration"] > 2.7
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("encode", [None, Encode(codec="h264")])
+def test_a_file_that_does_not_say_how_long_it_is_ends_with_its_last_packet(tmp_path, encode):
+    """Browsers record such WebM files."""
+    video = _made(tmp_path, "tab.webm", "-frames:v", "100", "-c:v", "libvpx-vp9", "-b:v", "300k",
+                  "-g", "25", "-live", "1")
+    assert not probe(str(video))["duration"]
+    out, _, _ = export_clip(str(video), 2, 20, str(tmp_path), encode=encode)
+    assert _closest(_frames(out), _frames(video))[:50] == list(range(50, 100))
+    assert len(_frames(out)) <= 51
+    with pytest.raises(RuntimeError, match="no picture between"):
+        export_clip(str(video), 900, 901, str(tmp_path), encode=encode)
+
+
+@requires_ffmpeg
+def test_a_video_trimmed_in_a_held_frame_is_copied_from_the_keyframe_after_it(tmp_path, monkeypatch):
+    from smartcut.cut_video import VideoCutter
+
+    held, video = _held(tmp_path, options=("-force_key_frames", "10")), tmp_path / "trimmed.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-ss", "6", "-i", str(held), "-c", "copy", str(video)],
+                   check=True, capture_output=True)
+    monkeypatch.setattr(VideoCutter, "recode_segment", None)
+    out, _, _ = export_clip(str(video), 0, 1, str(tmp_path / "clip.mp4"))
+    assert _closest(_frames(out), _frames(held)) == list(range(101, 126))
+
+
+@requires_ffmpeg
+def test_a_recording_that_starts_between_keyframes_can_be_cut(tmp_path):
+    video = _made(tmp_path, "whole.ts", "-f", "lavfi", "-i", "sine=duration=12", "-c:v", "libx264", "-g", "25")
+    whole = video.read_bytes()
+    # The tables of the stream, then its packets of 188 bytes from 0.7 s on.
+    rest = whole[len(whole) * 7 // 120 // 188 * 188:]
+    recording = tmp_path / "recording.ts"
+    recording.write_bytes(whole[:3 * 188] + rest)
+    out, _, _ = export_clip(str(recording), 3, 5, str(tmp_path / "clip.ts"))
+    shown = _closest(_frames(out), _frames(video))
+    assert len(shown) == 50 and shown == list(range(shown[0], shown[0] + 50))
+    # From its start, where there is only sound until the first keyframe.
+    for encode in (None, Encode()):
+        out, _, _ = export_clip(str(recording), 0, 2, str(tmp_path / f"{bool(encode)}.ts"), encode=encode)
+        assert probe(out)["duration"] == pytest.approx(2, abs=0.05)
+        assert 0.1 < _frame_times(out)[0] < 1
+    export_clip(str(recording), 0, 2, str(tmp_path / "silent.ts"), encode=Encode(audio=False))
+
+
+@requires_ffmpeg
+def test_h264_in_avi_is_refused_with_the_way_that_works(tmp_path):
+    video = _made(tmp_path, "old.avi", "-c:v", "libx264", "-bf", "3")
+    with pytest.raises(RuntimeError, match="AVI does not say .* try single clips with --re-encode"):
+        export_clip(str(video), 2, 4, str(tmp_path / "clip.avi"))
+    out, _, _ = export_clip(str(video), 2, 4, str(tmp_path / "clip.avi"), encode=Encode())
+    shown = _closest(_frames(out), _frames(video))
+    assert shown == list(range(shown[0], shown[0] + 50))
+    assert not probe(out)["b_frames"]  # which would be shown late
+    sound = _made(tmp_path, "sound.avi", "-f", "lavfi", "-i", "sine=duration=13", "-c:v", "libx264")
+    out, _, _ = export_clip(str(sound), 10, 13, str(tmp_path / "end.avi"), encode=Encode())
+    assert len(_frames(out)) >= 50
 
 
 @requires_ffmpeg

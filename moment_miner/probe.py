@@ -1,4 +1,5 @@
 import json
+import math
 import subprocess
 
 from . import ffbin
@@ -112,8 +113,9 @@ def _ratio(value: str | None) -> float:
         return 0.0
 
 
-def _keyframe_pts(path: str, start: float, end: float) -> list[float]:
-    """Keyframe timestamps in [start, end], from packet flags.
+def _packet_pts(path: str, start: float, end: float, keyframes: bool = False) -> list[float]:
+    """The timestamps of the frames, or of the keyframes alone, in [start, end],
+    in the file's order; NaN for one that AVI, for example, does not give.
 
     Reads packet flags (no decoding); frame-level pts_time is empty on
     some ffprobe builds.
@@ -130,27 +132,81 @@ def _keyframe_pts(path: str, start: float, end: float) -> list[float]:
         try:
             parsed = float(value)
         except ValueError:
-            continue
-        if "K" in flags:
+            parsed = math.nan
+        if "K" in flags or not keyframes:
             pts.append(parsed)
-    return sorted(pts)
+    return pts
 
 
-def keyframe_before(path: str, t: float, offset: float = 0.0, lookback: float = 30.0) -> float:
+def keyframe_before(path: str, t: float, offset: float = 0.0, lookback: float = 30.0,
+                    missing: float | None = 0.0) -> float | None:
     """Latest keyframe timestamp <= t. `offset` is the file's `start_time`.
 
     Widens the search window once for long-GOP files before giving up
-    and returning 0.0.
+    and returning `missing`.
     """
     for lb in (lookback, lookback * 10):
         start = max(0.0, t - lb)
-        candidates = [p - offset for p in _keyframe_pts(path, start + offset, t + 0.5 + offset)
+        candidates = [p - offset for p in _packet_pts(path, start + offset, t + 0.5 + offset, True)
                       if p - offset <= t + 1e-3]
         if candidates:
             return max(candidates)
         if start == 0.0:
             break
-    return 0.0
+    return missing
+
+
+def frames_around(path: str, t: float, seek: float, offset: float = 0.0
+                  ) -> tuple[float | None, float | None]:
+    """The times of the last frame before `t` and of the first from `t` on, None
+    where there is none or the file does not say. `seek` is a time at or before
+    the keyframe that `t` needs."""
+    # ffprobe stops at the first packet past the end, which can come ahead of
+    # frames that are shown earlier, and in an MP4 with B-frames a seek can land
+    # behind a frame that is held for long. So a side without a frame looks on.
+    back, ahead = 0, 1
+    while True:
+        start = max(0.0, seek - back)
+        pts = [p - offset for p in _packet_pts(path, start + offset, t + ahead + offset)]
+        if any(map(math.isnan, pts)):
+            return None, None
+        before = max((p for p in pts if p < t - 1e-3), default=None)
+        later = min((p for p in pts if p >= t - 1e-3), default=None)
+        no_before, no_later = before is None and start > 0, later is None and ahead < 600
+        if not (no_before or no_later):
+            return before, later
+        back = 30 + 20 * back if no_before else back
+        ahead = 30 * ahead if no_later else ahead
+
+
+def last_packet(path: str) -> float:
+    """When the last packet of picture or sound ends, for a file that does not
+    say how long it is, as browsers record WebM. Reads all of it."""
+    out = ffbin.run([ffprobe_exe(), "-v", "error", "-show_entries",
+                     "packet=pts_time,duration_time", "-of", "json", path],
+                    capture_output=True, text=True, check=True).stdout
+    return max((float(p["pts_time"]) + float(p.get("duration_time") or 0.04)
+                for p in json.loads(out).get("packets", []) if "pts_time" in p), default=math.inf)
+
+
+def picture_span(path: str, length: float) -> tuple[float, float, float] | None:
+    """When the first frame of a clip is shown, when its last one is and until
+    when; None without a frame. NaN if some have no time, as most in an MPEG-PS.
+    `length` is how long the clip should be: only its first and last second are read."""
+    out = json.loads(ffbin.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "packet=pts_time,duration_time:format=start_time", "-of", "json",
+         "-read_intervals", f"%+1,{max(0.0, length - 1):.6f}%", path],
+        capture_output=True, text=True, check=True).stdout)
+    offset = float(out["format"].get("start_time") or 0)
+    frames = [(float(p.get("pts_time", "nan")) - offset, float(p.get("duration_time") or 0))
+              for p in out.get("packets", [])]
+    if not frames:
+        return None
+    if any(math.isnan(t) for t, _ in frames):
+        return math.nan, math.nan, math.nan
+    last, lasts = max(frames)
+    return min(frames)[0], last, last + lasts
 
 
 def seek_delay(path: str, t: float) -> float:
@@ -175,7 +231,7 @@ def seek_delay(path: str, t: float) -> float:
 def keyframe_after(path: str, t: float, lookahead: float = 30.0) -> float | None:
     """Earliest keyframe strictly after t; None when the file has none left."""
     for la in (lookahead, lookahead * 10):
-        candidates = [p for p in _keyframe_pts(path, max(0.0, t - 0.1), t + la)
+        candidates = [p for p in _packet_pts(path, max(0.0, t - 0.1), t + la, True)
                       if p > t + 1e-3]
         if candidates:
             return min(candidates)
