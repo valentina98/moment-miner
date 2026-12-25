@@ -338,6 +338,29 @@ def test_a_budget_that_is_all_on_its_way_does_not_hold_up_the_indexing(
     assert len(_captions(tmp_path)) == 7
 
 
+def test_the_indexing_does_not_ask_about_the_batches_at_every_segment(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    from moment_miner.captions import ClaudeCaptionBackend
+
+    monkeypatch.setattr(batches, "POLL_S", 1000)
+    monkeypatch.setattr(batches, "time", types.SimpleNamespace(
+        sleep=lambda _: None, monotonic=time.monotonic))
+    monkeypatch.setattr(ClaudeCaptionBackend, "batch_request", (
+        lambda self, stills, span, real=ClaudeCaptionBackend.batch_request: (
+            real(self, stills, span)[0], 0.9)))
+    asked = []
+
+    def ended(self, batch):
+        indexed = SegmentStore(tmp_path / "data", "mock").count() == 7
+        asked.append(indexed)
+        return indexed
+
+    monkeypatch.setattr(ClaudeCaptionBackend, "batch_ended", ended)
+    result = _both(monkeypatch, tmp_path, archive, "--batch")
+    assert result.exit_code == 0, result.output
+    assert asked.count(False) == 1 and len(_captions(tmp_path)) == 7
+
+
 def test_after_a_batch_that_may_have_been_sent_no_more_are_bought(
         archive, tmp_path, monkeypatch, api):  # noqa: F811
     monkeypatch.setattr(batches, "MAX_BATCH_BYTES", 0)

@@ -56,6 +56,7 @@ class Batches:
         self.sent_now: set[str] = set()
         self.replaced: list[dict] = []
         self._next, self._size, self._most = [], 0, 0.0
+        self._looked_at = -POLL_S
         self._added_up_at = None
 
     def open(self, backend: ClaudeCaptionBackend, log=print, answered=None) -> None:
@@ -169,7 +170,10 @@ class Batches:
                     "more caption. Run the command again to buy what is missing.")
             if wait:
                 self._fetch_next()
+            elif time.monotonic() - self._looked_at < POLL_S:
+                return
             elif not self._fetch_ended():
+                self._looked_at = time.monotonic()
                 return
         if not self.last_round:
             self.once_more[r["id"]] = r
