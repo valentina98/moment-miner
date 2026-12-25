@@ -66,14 +66,15 @@ def _needed_only(path: str, every: float) -> list[str]:
 
 def extract_frames(
     path: str, t0: float, t1: float, n: int = 8,
-    w: int = FRAME_W, h: int = FRAME_H,
+    w: int = FRAME_W, h: int = FRAME_H, rotation: int | None = None,
 ) -> np.ndarray:
-    """Uniformly sample up to n RGB frames from [t0, t1] → (k, h, w, 3) uint8."""
+    """Uniformly sample up to n RGB frames from [t0, t1] → (k, h, w, 3) uint8.
+    `rotation` here and below: see `Manifest.rotation`."""
     dur = max(t1 - t0, 0.1)
     proc = ffbin.run(
         [ffmpeg_exe(), "-v", "error", *_needed_only(path, dur / n),
          "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}",
-         "-i", path, "-vf", f"fps={n / dur:.6f},scale={w}:{h}",
+         *ffbin.turn(rotation), "-i", path, "-vf", f"fps={n / dur:.6f},scale={w}:{h}",
          "-frames:v", str(n), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         capture_output=True, check=True,
     )
@@ -103,7 +104,7 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
     return ppm
 
 
-def extract_stills(path: str, times, max_side: int) -> np.ndarray:
+def extract_stills(path: str, times, max_side: int, rotation: int | None = None) -> np.ndarray:
     """One RGB frame at each of `times` → (k, h, w, 3) uint8, upright and in
     the shape of the stored frame (non-square pixels are not stretched),
     shrunk only when a side is over `max_side`. A caption model takes any shape, so nothing is fitted to a box.
@@ -114,11 +115,12 @@ def extract_stills(path: str, times, max_side: int) -> np.ndarray:
     be less than len(times).
     """
     out = []
-    needed_only = _needed_only(path, min((b - a for a, b in zip(times, times[1:])), default=1.0))
+    options = (*_needed_only(path, min((b - a for a, b in zip(times, times[1:])), default=1.0)),
+               *ffbin.turn(rotation))
     changed = os.stat(path).st_mtime_ns
     for t in times:
         try:
-            ppm = _still(path, changed, f"{t:.3f}", max_side, tuple(needed_only))
+            ppm = _still(path, changed, f"{t:.3f}", max_side, options)
         except EOFError:
             continue
         # ffmpeg writes the header as "P6\n<w> <h>\n255\n".
@@ -177,7 +179,7 @@ def _stream_frames(path: str, fps: float, w: int, h: int, options=()):
 
 def extract_windows(
     path: str, spans, n: int = 8, win: float = 8.0,
-    w: int = FRAME_W, h: int = FRAME_H,
+    w: int = FRAME_W, h: int = FRAME_H, rotation: int | None = None,
 ):
     """Yield (t0, t1, frames) per span, decoding the video once where it can.
 
@@ -217,7 +219,8 @@ def extract_windows(
         pending = dict(seq)
         buf: list[np.ndarray] = []
         for i, frame in enumerate(
-                _stream_frames(path, rate, w, h, _needed_only(path, 1 / rate))):
+                _stream_frames(path, rate, w, h,
+                               [*_needed_only(path, 1 / rate), *ffbin.turn(rotation)])):
             buf.append(frame)
             if len(buf) > n:
                 buf.pop(0)
@@ -229,21 +232,21 @@ def extract_windows(
 
     for t0, t1 in direct:
         try:
-            yield t0, t1, extract_frames(path, t0, t1, n=n, w=w, h=h)
+            yield t0, t1, extract_frames(path, t0, t1, n=n, w=w, h=h, rotation=rotation)
         except (ffbin.FFmpegTimeout, ffbin.FFmpegKilled):
             raise
         except Exception:
             yield t0, t1, None
 
 def frame_batches(path: str, fps: float, batch: int = 64,
-                  w: int = FRAME_W, h: int = FRAME_H):
+                  w: int = FRAME_W, h: int = FRAME_H, rotation: int | None = None):
     """Yield (frames, times) from one sequential decode of the whole file.
 
     Batched because a dense pass over a long clip does not fit in memory: an hour at
     5 fps is 18k frames, which is 6 GB of raster at this size.
     """
     buf, ts = [], []
-    for i, f in enumerate(_stream_frames(path, fps, w, h)):
+    for i, f in enumerate(_stream_frames(path, fps, w, h, ffbin.turn(rotation))):
         buf.append(f)
         ts.append(i / fps)
         if len(buf) == batch:

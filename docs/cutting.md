@@ -34,7 +34,7 @@ An iPhone can store spatial sound as a second track beside the stereo one, in a 
 
 The parts follow each other as in the source, whatever their order in the project, and where two overlap the moment is in the video once. Every part is cut like the default clip, on the exact frame, so `--join` goes with neither `--no-smart` nor `--re-encode`. When one part cannot be cut, nothing is written.
 
-Picture, sound, rotation and recording date are kept. The rest of what a camera stores beside them, such as the timecode or a phone's location, is not, also in the default clips.
+Picture, sound, rotation, also one [set with `mm rotate`](rotating.md), and recording date are kept. The rest of what a camera stores beside them, such as the timecode or a phone's location, is not, also in the default clips.
 
 ## Changing the clip: `--re-encode`
 

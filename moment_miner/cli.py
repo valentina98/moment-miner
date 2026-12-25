@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import sqlite3
+import subprocess
 import time
 from statistics import mode
 from importlib.resources import files as pkg_files
@@ -201,6 +202,9 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
     _forget(manifest, hidden, data_dir, "hidden, or deleted on its drive")
     gone = _forget_missing(manifest, counts, data_dir, folder)
     counts["removed"] += len(excluded) + len(hidden)
+    for path in manifest.drop_outdated_rotations():
+        click.echo(f"{on_host(path)}: the file has changed since `mm rotate` turned it, so what was "
+                   "set is forgotten; if the video still lies on its side, turn it again")
     skipped = counts["skipped"]
     counts["skipped"] = len(skipped)
     click.echo(f"scan: {counts}")
@@ -844,7 +848,8 @@ def caption_compare(data_dir, caption_sets, output, frames_dir, blind, seed):
     try:
         html, order_map = build(
             sets, videos={vid: row["path"] for vid, row in videos.items() if row},
-            frames_dir=Path(frames_dir) if frames_dir else None, blind=blind, seed=seed)
+            frames_dir=Path(frames_dir) if frames_dir else None, blind=blind, seed=seed,
+            rotation=manifest.rotation)
     except ValueError as e:
         raise click.ClickException(str(e)) from e
     guard.write_text(page, html)
@@ -1223,7 +1228,8 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
         out_dir = output or _cut_dir(data_dir, Path(project).stem)
         try:
             if join:
-                out, video, parts = join_project(project, out_dir, manifest.find_video, note)
+                out, video, parts = join_project(project, out_dir, manifest.find_video, note,
+                                                 manifest.rotation)
                 manifest.add_cut(video)
                 manifest.add_shorter_files(project, video, [(out, parts)])
                 click.echo(f"{on_host(out)}  <- {on_host(video)} {len(parts)} part(s), "
@@ -1232,7 +1238,7 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
                 continue
             written, project_taken, project_failed = cut_project(
                 project, out_dir, smart=smart, encode=encode, find=manifest.find_video,
-                note=note)
+                note=note, rotation=manifest.rotation)
         except guard.WriteRefused:
             raise
         except NameTaken as e:
@@ -1596,6 +1602,110 @@ def models():
                    f"  runs here: {'no, ' + '; '.join(lacks) if lacks else runs}")
 
 
+@main.command("rotate-suggest")
+@click.argument("folder", type=UserPath(exists=True))
+@click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
+              help="Folder for the list and its pictures [default: DATA_DIR/cuts/rotate_<time>/].")
+@click.option("--backend", default="siglip", show_default=True)
+@click.pass_obj
+def rotate_suggest(data_dir, folder, output, backend):
+    """List the videos that seem to lie on their side.
+
+    Looks at three stills of each indexed video under FOLDER, or of one video,
+    and writes `rotate.csv` with a picture for each video in it. A model
+    suggests them, and about one in three is wrong: look at the pictures, delete
+    the wrong lines, then give the list to `mm rotate`. Changes nothing.
+    """
+    from .embeddings import get_backend
+    from .probe import probe
+    from .rotate import COLUMNS, save_picture, suggest
+
+    if output:
+        guard.output(output)
+    manifest = Manifest(data_dir / "manifest.db")
+    videos = manifest.paths(folder)
+    if not videos:
+        raise click.ClickException(f"no indexed video under {on_host(folder)}: `mm index` it first")
+    out = Path(output) if output else _cut_dir(data_dir, "rotate")
+    page = out / "rotate.csv"
+    if page.exists():
+        raise click.ClickException(f"not written, the name was taken: {on_host(page)}")
+    be, rows, pictures, failed = get_backend(backend), [], 0, []
+    for i, path in enumerate(videos, 1):
+        try:
+            if manifest.rotation(path) is not None:
+                continue
+            by, stills = suggest(path, be)
+            if not by:
+                continue
+            pictures += 1
+            while (out / (name := f"{pictures:03d}.jpg")).exists():
+                pictures += 1
+            own = probe(path)["rotation"]
+            save_picture(stills, by, _new_file(out, name))
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as e:
+            failed.append(f"{on_host(path)}: {e}")
+            continue
+        rows.append(dict(zip(COLUMNS, (name, on_host(path), by, own))))
+        guard.write_csv(page, COLUMNS, rows)  # each time, because looking at many videos takes hours
+        click.echo(f"[{i}/{len(videos)}] {on_host(path)}: {by}")
+    if rows:
+        click.echo(f"{len(rows)} of {len(videos)} video(s) seem to lie on their side: {on_host(page)}\n"
+                   "next: look at the pictures beside the list (above as the file shows it, below "
+                   "as it would be turned), delete the lines that are wrong, then "
+                   "`mm rotate` the list")
+    else:
+        click.echo(f"none of {len(videos)} video(s) seems to lie on its side")
+    if failed:
+        raise click.ClickException("\n  ".join([f"{len(failed)} video(s) could not be read:", *failed]))
+
+
+@main.command()
+@click.argument("target", metavar="LIST|VIDEO", type=UserPath(exists=True, dir_okay=False))
+@click.option("--by", type=click.Choice(["0", "90", "180", "270"]),
+              help="For one VIDEO: how many degrees clockwise to turn it from how other "
+                   "players show it. 0 takes back what was set.")
+@click.pass_obj
+def rotate(data_dir, target, by):
+    """Turn videos that lie on their side, without changing their files.
+
+    Takes the list that `mm rotate-suggest` wrote, or one video and --by. How far
+    a video is turned is kept in the data folder; the index, captions, pictures
+    and clips then use it upright. It is forgotten once the file itself says
+    something else than it did.
+    """
+    from .rotate import read_list
+
+    is_list = Path(target).suffix.lower() == ".csv"
+    if is_list and by:
+        raise click.UsageError("a list says itself how far each video is turned; leave out --by")
+    if not is_list and not by:
+        raise click.UsageError("one video needs --by")
+    try:
+        videos = read_list(target) if is_list else [(target, int(by), None)]
+    except (OSError, ValueError) as e:
+        raise click.ClickException(f"{on_host(target)}: {e}") from e
+    _alone(data_dir, "index")
+    manifest = Manifest(data_dir / "manifest.db")
+    again, failed = 0, []
+    try:
+        guard.check_database(manifest.conn)
+        for path, degrees, said in videos:
+            try:
+                again += manifest.set_rotation(path, degrees, said)
+            except (OSError, RuntimeError, ValueError) as e:
+                failed.append(f"{on_host(path)}: {e}")
+                continue
+            click.echo(f"{on_host(path)}: " + (f"turned by {degrees}" if degrees
+                                               else "shown as its file says"))
+    except sqlite3.Error as e:
+        raise click.ClickException(str(e)) from e
+    if again:
+        click.echo(f"next: `mm index` reads {again} video(s) again, for search; captions are kept")
+    if failed:
+        raise click.ClickException("\n  ".join([f"{len(failed)} video(s) not turned:", *failed]))
+
+
 @main.command()
 @click.argument("folder", required=False, type=UserPath(file_okay=False))
 @click.option("--yes", is_flag=True, help="Remove them without asking.")
@@ -1728,14 +1838,14 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
             paid.record()
 
 
-def _score_video(path: str, query_vec, backend, fps: float):
+def _score_video(path: str, query_vec, backend, fps: float, rotation: int | None = None):
     import numpy as np
 
     from .frames import frame_batches
     from .locate import heatmap
 
     chunks, stamps = [], []
-    for frames, ts in frame_batches(path, fps):
+    for frames, ts in frame_batches(path, fps, rotation=rotation):
         chunks.append(heatmap(backend.embed_frames(frames), query_vec))
         stamps.append(ts)
     if not chunks:
@@ -1763,7 +1873,8 @@ def _score_video(path: str, query_vec, backend, fps: float):
 @click.option("--backend", default="siglip", show_default=True)
 @click.option("-o", "--output", type=UserPath(file_okay=False),
               help="Also write locate.html, a page of the score curves, into this folder.")
-def locate(query, video, labels, videos, fps, locator_name, duration, top_k, backend, output):
+@click.pass_obj
+def locate(data_dir, query, video, labels, videos, fps, locator_name, duration, top_k, backend, output):
     """Score a video frame by frame against a query and pick the region to cut.
 
     The index ranks whole segments; this says where inside one the action is.
@@ -1791,6 +1902,7 @@ def locate(query, video, labels, videos, fps, locator_name, duration, top_k, bac
     be = get_backend(backend)
     loc = build_locator(locator_name, duration=duration, top_k=top_k)
     root = Path(videos) if videos else None
+    known = Manifest(index) if (index := data_dir / "manifest.db").exists() else None
     panels = []
     for r in rows:
         path = r["video"] if root is None else next(
@@ -1800,7 +1912,7 @@ def locate(query, video, labels, videos, fps, locator_name, duration, top_k, bac
             continue
         qv = be.embed_text([r["query"]])[0]
         try:
-            scores, times = _score_video(path, qv, be, fps)
+            scores, times = _score_video(path, qv, be, fps, known and known.rotation(path))
         except (ffbin.FFmpegTimeout, ffbin.FFmpegKilled) as e:
             raise click.ClickException(f"{on_host(path)}: {e}") from e
         if scores.size == 0:

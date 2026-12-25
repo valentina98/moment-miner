@@ -28,6 +28,7 @@ def probe(path: str) -> dict:
                                               info["format"].get("tags") or {}]
                      if t.get("timecode")), None)
     duration = float(info["format"].get("duration") or v.get("duration") or 0)
+    said = next((d for d in v.get("side_data_list") or () if "rotation" in d), {})
     return {
         "duration": duration,
         # The picture's own length, because sound can go on after the last
@@ -40,6 +41,10 @@ def probe(path: str) -> dict:
         "shot_at": (info["format"].get("tags") or {}).get("creation_time"),
         "width": v.get("width"),
         "height": v.get("height"),
+        # How far players turn the picture, clockwise in degrees; ffprobe counts
+        # the other way round.
+        "rotation": -int(said.get("rotation", 0)) % 360,
+        "mirrored": _mirrors(said.get("displaymatrix", "")),
         "container": info["format"].get("format_name", ""),
         "codec": v.get("codec_name"),
         "b_frames": bool(v.get("has_b_frames")),
@@ -53,6 +58,13 @@ def probe(path: str) -> dict:
         "audio_rate": (a or {}).get("sample_rate"),
         "audio_channels": (a or {}).get("channels"),
     }
+
+
+def _mirrors(matrix: str) -> bool:
+    """Whether players mirror the picture, by ffprobe's print of the display
+    matrix: a line for each row, its number in front."""
+    rows = [[int(n) for n in line.partition(":")[2].split()] for line in matrix.split("\n") if line]
+    return bool(rows) and rows[0][0] * rows[1][1] < rows[0][1] * rows[1][0]
 
 
 def unreadable_sound(path: str) -> list[int]:

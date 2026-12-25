@@ -306,6 +306,7 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
         def why_pending(self, row, settings): return "new or changed file"
         def transcript_between(self, *a): return "spoken words"
         def forget_settings(self, *a): pass
+        def rotation(self, path): return None
         def mark_done(self, *a, **k): pass
         def mark_error(self, *a): raise AssertionError("indexing failed")
 
@@ -1697,7 +1698,7 @@ def test_batches_do_not_report_a_segment_without_frames_as_missing(tmp_path, mon
     from moment_miner import batches
 
     b = batches.Batches(CaptionCache(tmp_path))
-    b.log, b.rate = lambda *a: None, 1.0
+    b.log, b.rate, b.rotation = lambda *a: None, 1.0, lambda path: None
     monkeypatch.setattr(batches, "extract_stills", lambda *args: [])
     b._send([{"id": "v:0.0", "path": "/a.mp4", "t0": 0.0, "t1": 8.0}])
     assert b.no_frames == {"v:0.0"} and not b.failed

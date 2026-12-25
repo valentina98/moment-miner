@@ -10,6 +10,7 @@ import pathspec
 
 from .guard import writable
 from .hostpaths import in_container, on_host, shared_places
+from .probe import probe
 
 VIDEO_EXTS = {
     ".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mts", ".m2ts",
@@ -65,6 +66,11 @@ CREATE TABLE IF NOT EXISTS exports (
 CREATE TABLE IF NOT EXISTS footage_folders (
     place TEXT PRIMARY KEY,
     folder TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rotations (
+    video_id TEXT PRIMARY KEY,
+    own INTEGER NOT NULL,
+    shown INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS cut_videos (
     video_id TEXT PRIMARY KEY
@@ -151,6 +157,14 @@ def spans_text(spans: list[tuple[float, float]]) -> str:
 
 def spans_from(text: str) -> list[tuple[float, float]]:
     return [tuple(float(t) for t in s.split("-")) for s in text.split(", ") if s]
+
+
+def _is_still(row: sqlite3.Row) -> bool:
+    """Whether a video's path still holds the file of its row, put right itself or
+    not, and no other one that has taken the name since its folder was scanned."""
+    st = os.stat(row["path"])
+    return ((st.st_size, st.st_mtime) == (row["size"], row["mtime"])
+            or fingerprint(row["path"]) == row["id"])
 
 
 class Manifest:
@@ -409,6 +423,14 @@ class Manifest:
                 if row:
                     if row["id"] != vid:
                         self._drop_content(row["id"], str(p))
+                        # Another clip can have taken the name, so what was set for
+                        # the old one is not kept: -1 is what no file says, and
+                        # `drop_outdated_rotations` then reports it. A video the
+                        # index knows keeps what was set for that one, or nothing.
+                        self.conn.execute(
+                            "INSERT OR IGNORE INTO rotations SELECT ?, -1, shown FROM rotations"
+                            " WHERE video_id = ? AND NOT EXISTS (SELECT 1 FROM videos WHERE id = ?)",
+                            (vid, row["id"], vid))
                     # Every model's rows are of the file as it was.
                     self.conn.execute(
                         "DELETE FROM model_settings WHERE path = ?", (str(p),))
@@ -503,6 +525,66 @@ class Manifest:
                 " (SELECT path FROM videos WHERE id = (SELECT id FROM videos WHERE path = ?))",
                 (backend, path))
 
+    def rotation(self, path: str) -> int | None:
+        """How far the picture stored in a video is turned clockwise to be
+        upright, in degrees, as `mm rotate` was told; None to go by the file: when
+        nothing was set, and when the file says something else now than it did
+        then, as after it was put right itself. That is read each time, because
+        putting it right need not change the size, the time or the content id."""
+        if not self.conn.execute("SELECT 1 FROM rotations").fetchone():
+            return None
+        row = self.conn.execute("SELECT * FROM rotations WHERE video_id = ?",
+                                (fingerprint(path),)).fetchone()
+        return row["shown"] if row and probe(path)["rotation"] == row["own"] else None
+
+    def set_rotation(self, path: str, by: int, said: int | None = None) -> bool:
+        """Show a video turned clockwise by `by` degrees from how its file says;
+        0 goes by the file again. Whether it has to be indexed again for that.
+        `said`: what the file said when `by` was chosen."""
+        vid, says = fingerprint(path), probe(path)
+        if by and says["mirrored"]:
+            raise ValueError("its file says that the picture is mirrored, and such a one "
+                             "cannot be turned here")
+        own = says["rotation"]
+        if by and said not in (None, own):
+            raise ValueError("its file says another rotation than when the list was made, "
+                             "so turning it now could turn it twice")
+        shown = (own + by) % 360
+        with self.conn:
+            before = self.conn.execute("SELECT shown FROM rotations WHERE video_id = ?",
+                                       (vid,)).fetchone()
+            self.conn.execute("DELETE FROM rotations WHERE video_id = ?", (vid,))
+            if by:
+                self.conn.execute("INSERT INTO rotations VALUES (?, ?, ?)", (vid, own, shown))
+            return shown != (before["shown"] if before else own) and self._read_again(vid)
+
+    def drop_outdated_rotations(self) -> list[str]:
+        """Forget what was set for a video whose file has changed since, and return
+        its paths; of several copies, once none is as it was. It is due again unless
+        the file now says itself what was set."""
+        dropped = []
+        for vid, own, shown in self.conn.execute("SELECT * FROM rotations").fetchall():
+            copies = self.conn.execute("SELECT * FROM videos WHERE id = ?", (vid,)).fetchall()
+            try:
+                now = {c["path"]: probe(c["path"])["rotation"] for c in copies if _is_still(c)}
+            except (OSError, RuntimeError, ValueError):  # the drive of one is away, for one
+                continue
+            if not now or own in now.values():
+                continue
+            with self.conn:
+                self.conn.execute("DELETE FROM rotations WHERE video_id = ?", (vid,))
+                if set(now.values()) != {shown}:
+                    self._read_again(vid)
+            dropped += now
+        return dropped
+
+    def _read_again(self, vid: str) -> bool:
+        """Every model has to index the video again. Whether one had."""
+        self.conn.execute("DELETE FROM model_settings WHERE path IN"
+                          " (SELECT path FROM videos WHERE id = ?)", (vid,))
+        return self.conn.execute("UPDATE videos SET status = 'pending' WHERE id = ?"
+                                 " AND status = 'done'", (vid,)).rowcount > 0
+
     def pending(
         self, settings: dict | None = None, folder: str | Path | None = None
     ) -> list[sqlite3.Row]:
@@ -552,7 +634,7 @@ class Manifest:
         if row["status"] == "error":
             return f"failed last time ({row['error']})"
         if row["status"] == "pending":
-            return "new or changed file, or one whose copy is gone"
+            return "new, changed or turned file, or one whose copy is gone"
         return f"not indexed with {settings['backend']} yet"
 
     def settings_differ(self, row: sqlite3.Row, settings: dict) -> bool:

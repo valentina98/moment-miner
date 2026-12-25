@@ -68,7 +68,8 @@ class Batches:
         return self.conn.execute(query + " ORDER BY rowid", args).fetchall()
 
     def buy(self, backend: ClaudeCaptionBackend, segments: list[dict], stills_per_second: float,
-            replaced: list[dict] = (), log=print, answered=None) -> None:
+            replaced: list[dict] = (), log=print, answered=None,
+            rotation=lambda path: None) -> None:
         """Fetch what is on its way, buy captions for `segments`, and wait for
         them all.
 
@@ -79,7 +80,7 @@ class Batches:
         sent at a time than the rest of the budget pays for if every reply were
         as long as it may be, so a run cannot pass its budget."""
         self.backend, self.log, self.answered = backend, log, answered
-        self.rate, self.replaced = stills_per_second, replaced
+        self.rate, self.replaced, self.rotation = stills_per_second, replaced, rotation
         self.once_more = {r["id"]: r for r in segments}
         self.again: list[dict] = []
         self.last_round = False
@@ -125,7 +126,8 @@ class Batches:
             for r in rows:
                 try:
                     stills = extract_stills(
-                        path, still_times(r["t0"], r["t1"], self.rate), MAX_STILL_SIDE)
+                        path, still_times(r["t0"], r["t1"], self.rate), MAX_STILL_SIDE,
+                        self.rotation(path))
                 except Exception as e:
                     self.failed.add(r["id"])
                     self.log(f"{on_host(path)}: {fmt_ts(r['t0'])}: ERROR: {e}")

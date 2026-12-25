@@ -17,6 +17,7 @@ reading aid, not a metric; nothing in the index depends on it.
 
 import json
 import random
+from collections.abc import Callable
 from importlib.resources import files as pkg_files
 from itertools import combinations, permutations
 from pathlib import Path
@@ -81,13 +82,14 @@ def load_frames(frames_dir: Path, seg_id: str) -> list[str]:
             for p in sorted(Path(frames_dir).glob(f"{seg_id}_*.jpg"))]
 
 
-def encode_frames(video: Path, t0: float, t1: float) -> list[str]:
+def encode_frames(video: Path, t0: float, t1: float, rotation: int | None = None) -> list[str]:
     """The stills a default `mm caption` pass sends, so the judge sees what the
     caption was written from."""
     from .captions import MAX_STILL_SIDE, _encode, still_times
     from .frames import extract_stills
 
-    return [_encode(f) for f in extract_stills(str(video), still_times(t0, t1), MAX_STILL_SIDE)]
+    return [_encode(f) for f in
+            extract_stills(str(video), still_times(t0, t1), MAX_STILL_SIDE, rotation)]
 
 
 def balanced_order(n_segments: int, n_sets: int, seed: int) -> list[list[int]]:
@@ -109,10 +111,11 @@ def build(
     blind: bool = True,
     seed: int = 0,
     frames: bool = True,
+    rotation: Callable[[str], int | None] = lambda path: None,
 ) -> tuple[str, list[dict]]:
     """Render the page from caption sets by name (rows with id, video_id, t0,
     t1 and caption), stills decoded from `videos` (video id -> path) or read
-    from `frames_dir`. Returns (html, order_map)."""
+    from `frames_dir`, turned by `rotation(path)`. Returns (html, order_map)."""
     names = list(sets)
     by_id = [{r["id"]: r for r in rows} for rows in sets.values()]
     ids = [i for i, r in by_id[0].items()
@@ -133,7 +136,7 @@ def build(
         elif frames and videos and row["video_id"] in videos:
             path = Path(videos[row["video_id"]])
             if path.exists():
-                shots = encode_frames(path, t0, t1)
+                shots = encode_frames(path, t0, t1, rotation(str(path)))
         ordered = [by_id[i][seg_id]["caption"] for i in order]
         data.append({
             "seg": seg_id,

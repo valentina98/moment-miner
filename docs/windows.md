@@ -211,6 +211,16 @@ notepad .env
 
 Never send the file `.env` to anyone: whoever has the key can spend your credit.
 
+## Optional: videos that lie on their side
+
+If a video plays lying on its side, `mm` can use it upright; the file stays as it is. The first line makes a list with a picture of each such video. A program guesses them, so look at the pictures and delete the wrong lines of `rotate.csv`. The second line turns the videos that are left, and the third makes them ready for searching again. More: [turning](rotating.md).
+
+```powershell
+.\mm.cmd rotate-suggest -o "C:/Users/Anna/Moments/turn"
+.\mm.cmd rotate "C:/Users/Anna/Moments/turn/rotate.csv"
+.\mm.cmd index
+```
+
 ## Optional: shorter versions of long videos, for a small price
 
 The AI model can also find the long parts of a video in which nothing is going on, for less than a cent for a video of a few minutes. This needs the key from above and sends still pictures too. Your videos stay as they are; the shorter versions are new files. More: [shortening](shorten.md), whose own commands are for Linux and macOS.

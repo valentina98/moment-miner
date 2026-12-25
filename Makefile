@@ -8,6 +8,9 @@ OUT      ?=
 # The .llc project `cut` cuts: a host path under DATA, VIDEOS or OUT, the
 # folders the container sees. Its video must be under VIDEOS.
 PROJECT  ?=
+# The rotate.csv that `rotate` applies, any host path; without it SUB, one video, and
+# ARGS="--by 90".
+LIST     ?=
 # Both take a docker volume name or an absolute host path, so an index and the
 # model weights can live on the drive that holds the footage. Both are host
 # folders by default: labels, clips and .llc projects are opened from DATA, and
@@ -16,7 +19,8 @@ DATA     ?= $(HOME)/.mm_data
 CACHE    ?= $(HOME)/.cache/moment-miner
 SUB      ?= .
 # SUB is the folder under VIDEOS a command works on (a video, for `calibrate`;
-# one video, for `best`; a folder or one video, for `caption`, `mark` and `shorten`).
+# one video, for `best` and `rotate`; a folder or one video, for `caption`, `mark`,
+# `shorten` and `rotate-suggest`).
 # It reaches mm as make gets it: `make index "SUB=my clips"` or `SUB=my\ clips`
 # both work, while a backslash inside quotes (`"SUB=my\ clips"`) reaches mm.
 # LABELS is the labels file `annotate` writes, `eval` scores and `shorten` reads, a host path under
@@ -82,7 +86,7 @@ RUN = $(RUN_NO_KEYS) \
 	-e OPENAI_API_KEY \
 	-e TYPESAFE_API_KEY
 
-.PHONY: image dev-image test calibrate index caption mark shorten best search cut annotate eval status models prune probe serve shell
+.PHONY: image dev-image test calibrate index caption mark shorten best rotate-suggest rotate search cut annotate eval status models prune probe serve shell
 
 # The NVIDIA libraries are three quarters of the image, so they come only with GPUS.
 BASE_OPT = $(if $(GPUS),--build-arg BASE=cuda,)
@@ -128,6 +132,14 @@ shorten: image
 # A project with only the best part of one video, SUB.
 best: image
 	$(RUN_NO_KEYS) $(IMAGE) best "/videos/$(SUB)" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
+
+# Lists the videos that seem to lie on their side, with a picture of each; changes nothing.
+rotate-suggest: image
+	$(RUN_NO_KEYS) $(IMAGE) rotate-suggest "/videos/$(SUB)" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
+
+rotate: image
+	@test -z "$(LIST)" || test -f "$(LIST)" || { echo "no list at $(LIST)"; exit 1; }
+	$(call no_space,LIST)$(RUN_NO_KEYS) $(if $(LIST),-v "$(abspath $(LIST))":/rotate.csv:ro) $(IMAGE) rotate "$(if $(LIST),/rotate.csv,/videos/$(SUB))" $(PROFILE_OPT) $(ARGS)
 
 # Examples in ARGS take the place of the words, so then only a Q typed on the
 # command line is passed on, for mm to refuse both together.
