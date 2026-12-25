@@ -180,6 +180,23 @@ def test_a_spent_budget_stops_the_batches_and_keeps_what_was_bought(
 
 
 @requires_ffmpeg
+def test_a_corrected_answer_of_a_batch_is_read_with_the_folders_own_parts(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    (tmp_path / "data" / "axes.yaml").write_text(
+        "axes:\n  moment:\n    values: [vows, first dance]\nprompts:\n  wedding: [action, moment]\n")
+    api.answer = lambda n: _succeeded(
+        "action: dancing, moment: party\n\nWait, that is not on the list:\n\ndancing, first dance")
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+                 "--caption-prompt", "wedding")
+    assert result.exit_code == 0, result.output
+    assert len(api.sent) == 2 and "'unfilled': 0" in result.output
+    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db:
+        assert set(db.execute("SELECT axis, value FROM captions")) == {
+            ("action", "dancing"), ("moment", "first dance")}
+
+
+@requires_ffmpeg
 def test_a_failed_or_incomplete_caption_is_asked_for_once_more(
         tmp_path, synthetic_video, monkeypatch, api):
     _indexed(tmp_path, synthetic_video)
