@@ -469,9 +469,10 @@ class GptCaptionBackend(HostedCaptionBackend):
         # store: otherwise OpenAI keeps the request, stills included, for its dashboard.
         # explicit: otherwise the prompt is written to a cache for a quarter more,
         # and no later request starts with the same stills.
+        # default: otherwise a project set to Fast mode pays twice what PRICES says.
         return self.client.responses.create(
             model=self.model, max_output_tokens=max_tokens, store=False,
-            prompt_cache_options={"mode": "explicit"},
+            prompt_cache_options={"mode": "explicit"}, service_tier="default",
             input=[{"role": "user", "content": content}])
 
     def _reply(self, response) -> str | None:
@@ -481,7 +482,9 @@ class GptCaptionBackend(HostedCaptionBackend):
         if why == "completed":
             if text := response.output_text.strip():
                 return text
-            why = "refused"
+            why = "a refusal, or no text"
+        elif response.error:
+            why = response.error.message
         raise RuntimeError(f"the model gave no answer ({why})")
 
     def _count(self, usage, model: str, share: float = 1.0) -> None:

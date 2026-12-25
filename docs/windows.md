@@ -192,6 +192,8 @@ Docker keeps the disk space it once took. If you use Docker for nothing else, un
 
 Search works without this. Captions are a few words about each 8 seconds of video, written by an AI model of the company Anthropic, so that search also finds a moment by word. They cost about $0.45 for an hour of video. For this, and only for this, small still pictures from your videos are sent to Anthropic. More: [captions](captions.md).
 
+With a key from [OpenAI](https://platform.openai.com/api-keys) instead, leave step 1 out, write `OPENAI_API_KEY=` and the key on a line of its own in step 2, and add `--model gpt-6-luna` to the command in step 3. The pictures then go to OpenAI. What an hour of video costs there was not measured; the run still stops at the limit you type.
+
 **1.** Make an account at the [Claude Console](https://platform.claude.com/), buy a small amount of credit and create an API key, a long password that starts with `sk-ant-`.
 
 **2.** Store the key in the file `.env`. Paste it directly after `ANTHROPIC_API_KEY=`, save and close.
@@ -206,8 +208,6 @@ notepad .env
 ```powershell
 .\mm.cmd caption --allow-paid --paid-budget-usd 1
 ```
-
-With a key from [OpenAI](https://platform.openai.com/api-keys) instead, write `OPENAI_API_KEY=` and the key on a line of its own in `.env`, and add `--model gpt-6-luna` to the command. The pictures then go to OpenAI. What an hour of video costs there was not measured; the run still stops at the limit you type.
 
 Never send the file `.env` to anyone: whoever has the key can spend your credit.
 
