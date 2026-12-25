@@ -13,7 +13,7 @@ from itertools import groupby
 
 from .captions import (CANCELED, CAPTIONS_DB, CONSOLE_BATCHES, GIVE_UP_AFTER, MAX_STILL_SIDE,
                        BatchNotFound, CaptionCache, ClaudeCaptionBackend, MissingCaptionCredentials,
-                       caption_values, fills_axes, reply_text, still_times)
+                       REFUSAL, caption_values, fills_axes, reply_text, still_times)
 from .frames import extract_stills
 from .hostpaths import on_host
 from .timefmt import fmt_ts
@@ -236,6 +236,8 @@ class Batches:
             if message and self.answered:
                 self.answered(r["stills"])
             text = None if why else reply_text(message)
+            if text and REFUSAL.match(text):
+                text, why = None, "the model refused"
             filled = text is not None and fills_axes(text, axes, self.cache.axes)
             if not filled and why != CANCELED and r["id"] in self.once_more:
                 self.again.append(self.once_more[r["id"]])

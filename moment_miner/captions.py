@@ -181,6 +181,11 @@ def _line_fields(line: str, asked: tuple[str, ...]) -> dict[str, str]:
     return {a: re.sub(rf"^{re.escape(a)}\s*:\s*", "", p, flags=re.I) for a, p in zip(asked, parts)}
 
 
+# How a model says in words that it will not answer. A caption starts with what is done.
+REFUSAL = re.compile(r"\W*(I['’]m |I am |I can|I won['’]t|I apologi|sorry\b|unfortunately\b"
+                     r"|as an AI\b)", re.I)
+
+
 def fills_axes(reply: str, asked: tuple[str, ...], axes: Axes) -> bool:
     """Whether a reply holds a value for every asked axis -- its format, not its
     content: an "unclear" the model wrote counts as filled."""
@@ -437,9 +442,11 @@ class HostedCaptionBackend(CaptionBackend):
         # every later axis "unclear". Replies vary between identical requests,
         # so one more ask is worth its call; a second miss is counted, so a
         # model or prompt that changes the format shows in the run's totals.
-        if not fills_axes(text, self.axes, self._defined):
+        if REFUSAL.match(text) or not fills_axes(text, self.axes, self._defined):
             self.preflight()
             text = self._ask(content)
+            if REFUSAL.match(text):
+                raise RuntimeError(f"the model refused: {text[:200]}")
             if not fills_axes(text, self.axes, self._defined):
                 self.unfilled += 1
         return caption_values(text, self.axes, self._defined)

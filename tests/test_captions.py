@@ -1345,6 +1345,16 @@ def test_a_second_miss_is_stored_and_counted():
     assert len(client.messages.calls) == 2 and be.unfilled == 1
 
 
+def test_a_refusal_is_asked_for_once_more_and_never_a_caption():
+    # As many commas as a caption has.
+    no = "I'm sorry, but I can't describe people, their faces, clothes, or age."
+    client = replies(no, CAPTION)
+    assert ClaudeCaptionBackend("claude-haiku-5-5", client=client).caption(
+        frames(8), span=8.0)["action"] == "kong vault"
+    with pytest.raises(RuntimeError, match="the model refused: I'm sorry"):
+        ClaudeCaptionBackend("claude-haiku-5-5", client=replies(no, no)).caption(frames(8), span=8.0)
+
+
 def test_an_unclear_the_model_wrote_fills_its_axis():
     assert fills_axes("unclear, nobody, unclear, unclear, unclear", GENERAL, SHIPPED)
     assert fills_axes('{"action": "a", "who": "b", "scene": "c", "light": "d", "things": "e"}', GENERAL, SHIPPED)
