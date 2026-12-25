@@ -480,6 +480,38 @@ class Manifest:
             for table in ("model_settings", "partly_read", "videos"):
                 self.conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
 
+    def identical(self, folder: str | Path) -> list[tuple[str, str]]:
+        """Each video under folder that was never indexed, with every path under
+        which the index holds the same content, the one indexed last at the end.
+
+        Not of a video read in part, unless the time is the same too: the damage
+        can lie between the two ends that tell files apart, and this file may be
+        the whole one."""
+        prefix = _prefix(folder)
+        return [(r["new"], r["old"]) for r in self.conn.execute(
+                    "SELECT new.path AS new, old.path AS old FROM videos new JOIN videos old"
+                    " ON old.id = new.id AND old.path != new.path"
+                    " WHERE new.status = 'pending' AND new.indexed_at IS NULL AND old.status = 'done'"
+                    " AND (old.mtime = new.mtime OR old.unreadable_from IS NULL"
+                    "      AND old.path NOT IN (SELECT path FROM partly_read))"
+                    " ORDER BY new.path, old.indexed_at")
+                if r["new"].startswith(prefix)]
+
+    def take_over(self, path: str, old: str):
+        """`path` counts as indexed like the identical `old`, by every model, and
+        as the one indexed last, which is the one that holds their segments."""
+        now, columns = time.time(), ", ".join(SETTINGS_COLUMNS)
+        with self.conn:
+            self.conn.execute(
+                "UPDATE videos SET indexed_at = ?, (status, error, backend, duration, unreadable_from) ="
+                " (SELECT status, error, backend, duration, unreadable_from FROM videos WHERE path = ?)"
+                " WHERE path = ?", (now, old, path))
+            self.conn.execute(
+                f"INSERT INTO model_settings (path, {columns}, indexed_at)"
+                f" SELECT ?, {columns}, ? FROM model_settings WHERE path = ?", (path, now, old))
+            self.conn.execute("INSERT INTO partly_read SELECT ? FROM partly_read WHERE path = ?",
+                              (path, old))
+
     def _drop_content(self, vid: str, path: str):
         """Forget what is stored of the content `path` held: its speech, unless
         another file holds the same, as a moved one does. Identical files share

@@ -325,6 +325,27 @@ def test_a_video_read_in_part_is_indexed_again_when_its_file_is_written_again(tm
     assert not m.pending(SETTINGS)
 
 
+@pytest.mark.parametrize("damage", [{"unreadable_from": 4.0}, {"whole": False}])
+def test_a_video_read_in_part_counts_as_moved_only_with_its_time(tmp_path, damage):
+    """With another time it can be the whole file, copied from the card again."""
+    m, a = _indexed(tmp_path)
+    m.mark_done(a, 10.0, SETTINGS, **damage)
+    b = Path(a).rename(Path(a).with_name("b.mp4"))
+    m.scan(b.parent)
+    assert m.identical(b.parent) == [(str(b), a)]
+    os.utime(b, (1, 1))
+    m.scan(b.parent)
+    assert m.identical(b.parent) == []
+    m.conn.execute("UPDATE videos SET mtime = 1")
+    m.take_over(str(b), a)
+    m.forget(a)
+    assert not m.pending(SETTINGS)
+    # Still known as read in part.
+    os.utime(b, (2, 2))
+    m.scan(b.parent)
+    assert [r["path"] for r in m.pending(SETTINGS)] == [str(b)]
+
+
 def test_a_copy_is_indexed_again_when_the_other_leaves_after_a_stopped_reindex(tmp_path):
     m, a, b = _two_copies(tmp_path)
     m.forget_settings(b, "mock")

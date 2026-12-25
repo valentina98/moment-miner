@@ -164,8 +164,8 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
     model, segment length or stride, and before it adds speech to videos indexed
     without it.
 
-    Never captions and never spends: `mm caption` does that. A segment captioned
-    before keeps its caption, also when its video was renamed or moved.
+    Never captions and never spends: `mm caption` does that. A video that was
+    renamed or moved is not indexed again, and keeps its captions.
     """
     from tqdm import tqdm
 
@@ -194,6 +194,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
             "new", "changed", "unchanged", "missing", "skipped", "excluded", "hidden")):
         raise click.ClickException(
             f"no videos found under {on_host(folder)} -- is the drive mounted?")
+    _follow_moved(manifest, counts, data_dir, folder)
     be = get_backend(backend)
     if reindex:
         manifest.reset(folder, be.name)
@@ -540,6 +541,26 @@ def _refuse_other_footage(manifest, data_dir):
         # Moved with all its videos: the next search need not read them again.
         with suppress(sqlite3.Error):
             manifest.set_footage_folder(place, source)
+
+
+def _follow_moved(manifest, counts, data_dir, folder):
+    """A video that is new in FOLDER, and whose content the index holds under a
+    path that is gone, keeps its segments, those of every model. The old path is
+    forgotten when it is under FOLDER too; elsewhere it can be on a drive that is
+    away, and what is indexed there stays indexed."""
+    moved = {new: old for new, old in manifest.identical(folder) if _is_gone(old)}
+    if not moved:
+        return
+    stores = [SegmentStore(data_dir, b) for b in SegmentStore.backends(data_dir)]
+    for new, old in moved.items():
+        # The segments first: a run stopped in between finds the same move again.
+        for store in stores:
+            store.move(manifest.video(new)["id"], new)
+        manifest.take_over(new, old)
+        click.echo(f"found again: {on_host(new)} (was {on_host(old)})")
+    left = set(moved.values())
+    _drop_videos(manifest, data_dir, [p for p in counts["missing"] if p in left])
+    counts["missing"] = [p for p in counts["missing"] if p not in left]
 
 
 def _forget_missing(manifest, counts, data_dir, folder) -> set[str]:
