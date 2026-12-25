@@ -422,6 +422,19 @@ def test_a_search_with_a_backend_never_indexed_names_the_one_that_was(tmp_path, 
     assert "'segments_other'" in line and "available: ['segments_mock']" in line
 
 
+@pytest.mark.parametrize("args", [
+    ("index", ".", "--stride", "0"), ("index", ".", "--stride", "nan"),
+    ("index", ".", "--window", "0"), ("index", ".", "--window", "inf"),
+    ("search", "vault", "-k", "0"), ("search", "vault", "--pad", "-20"), ("search", "vault", "--pad", "nan"),
+    ("eval", "-k", "-1"), ("probe", "-k", "0"), ("cut", "--fps", "inf"),
+    ("locate", "-q", "vault", "--fps", "0"), ("locate", "-q", "vault", "--duration", "0"),
+    ("locate", "-q", "vault", "-k", "0")])
+def test_a_number_that_makes_no_sense_is_refused(tmp_path, args):
+    """`--stride 0` would cut the first segment for ever."""
+    result = _mm(tmp_path / "mm_data", *args)
+    assert result.exit_code == 2 and f"Invalid value for '{args[-2]}'" in result.output
+
+
 def test_a_backend_that_does_not_exist_is_refused_by_name(tmp_path):
     result = _mm(tmp_path / "mm_data", "search", "kong vault", "--backend", "siglipp")
     assert result.exit_code == 2 and isinstance(result.exception, SystemExit)

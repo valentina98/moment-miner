@@ -121,8 +121,12 @@ def help_cmd(ctx, command):
 @main.command()
 @click.argument("folder", type=UserPath(exists=True, file_okay=False))
 @click.option("--backend", default="siglip", show_default=True)
-@click.option("--window", default=8.0, show_default=True, help="Segment length (s).")
-@click.option("--stride", default=4.0, show_default=True, help="Segment stride (s).")
+@click.option("--window", default=8.0, show_default=True,
+              type=click.FloatRange(min=0, min_open=True), callback=_finite,
+              help="Segment length (s).")
+@click.option("--stride", default=4.0, show_default=True,
+              type=click.FloatRange(min=0, min_open=True), callback=_finite,
+              help="Segment stride (s).")
 @click.option("--asr/--no-asr", default=True, show_default=True,
               help="Recognize speech, also in videos indexed without it; their "
                    "vectors are not computed again.")
@@ -898,7 +902,7 @@ class _WithParts(click.Command):
                    "segments of this LosslessCut project, for example one that "
                    "`mm search` wrote and you corrected. Its video has to be indexed. "
                    "Repeatable.")
-@click.option("-k", default=10, show_default=True, help="Max results.")
+@click.option("-k", default=10, show_default=True, type=click.IntRange(min=1), help="Max results.")
 @click.option("--backend", default="siglip", show_default=True)
 @click.option("--json", "as_json", is_flag=True,
               help="Print the hits as JSON; the project paths go to stderr.")
@@ -906,7 +910,8 @@ class _WithParts(click.Command):
               help="Folder for the LosslessCut projects "
                    "[default: DATA_DIR/cuts/<query>_<time>/]. They name their "
                    "video relative to this folder, so open them where they are.")
-@click.option("--pad", default=1.0, show_default=True,
+@click.option("--pad", default=1.0, show_default=True, type=click.FloatRange(min=0),
+              callback=_finite,
               help="Seconds added before and after each hit, in what is "
                    "printed and in the projects, so `mm cut` cuts what "
                    "LosslessCut shows.")
@@ -1050,7 +1055,7 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
               help="With --re-encode: ffmpeg's constant quality, lower is better "
                    "and bigger (18 looks lossless). Without it the clip aims at the "
                    "source's bitrate. Not for prores.")
-@click.option("--fps", default=None, type=click.FloatRange(min=0, min_open=True),
+@click.option("--fps", default=None, type=click.FloatRange(min=0, min_open=True), callback=_finite,
               help="With --re-encode: frame rate.")
 @click.option("--no-audio", "no_audio", is_flag=True, help="With --re-encode: drop the sound.")
 @click.pass_obj
@@ -1233,7 +1238,8 @@ def best(data_dir, video, output):
 @click.option("--labels", default=None, type=UserPath(dir_okay=False),
               help="Labels CSV (query,video,start,end) "
                    "[default: DATA_DIR/labels.csv, where `mm annotate` writes].")
-@click.option("-k", default=10, show_default=True, help="Hits scored per query.")
+@click.option("-k", default=10, show_default=True, type=click.IntRange(min=1),
+              help="Hits scored per query.")
 @click.option("--backend", default="siglip", show_default=True)
 @click.pass_obj
 def eval(data_dir, labels, k, backend):
@@ -1511,7 +1517,8 @@ def prune(data_dir, folder, yes):
 @click.option("--paid-budget-usd", type=float, default=None,
               help="Stop sending requests once this run has spent this much, in "
                    "USD; the last one can pass it. Required by --allow-paid.")
-@click.option("-k", default=5, show_default=True, help="Hits shown per prompt.")
+@click.option("-k", default=5, show_default=True, type=click.IntRange(min=1),
+              help="Hits shown per prompt.")
 @click.option("--backend", default="siglip", show_default=True,
               help="Which index to read segments and video names from.")
 @_yes_option
@@ -1611,12 +1618,14 @@ def _score_video(path: str, query_vec, backend, fps: float):
 @click.option("--videos", type=UserPath(exists=True, file_okay=False),
               help="Where the videos named by --labels live.")
 @click.option("--fps", default=5.0, show_default=True,
+              type=click.FloatRange(min=0, min_open=True), callback=_finite,
               help="Frames scored per second. The resolution knob, set per query.")
 @click.option("--locator", "locator_name", default="maxsub", show_default=True,
               type=click.Choice(sorted(LOCATORS)))
-@click.option("--duration", type=float,
+@click.option("--duration", type=click.FloatRange(min=0, min_open=True), callback=_finite,
               help="Region length in seconds. Required by --locator window, refused by maxsub.")
-@click.option("-k", "top_k", default=1, show_default=True, help="Regions per video.")
+@click.option("-k", "top_k", default=1, show_default=True, type=click.IntRange(min=1),
+              help="Regions per video.")
 @click.option("--backend", default="siglip", show_default=True)
 @click.option("-o", "--output", type=UserPath(file_okay=False),
               help="Also write locate.html, a page of the score curves, into this folder.")
