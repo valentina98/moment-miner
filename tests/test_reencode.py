@@ -84,6 +84,8 @@ def test_a_re_encoded_clip_between_two_frames_is_refused(tmp_path, fast_video):
     """The frames are at 2.20 and 2.22."""
     with pytest.raises(RuntimeError, match=r"no picture between 2\.205 and 2\.215 s"):
         export_clip(str(fast_video), 2.205, 2.215, str(tmp_path / "clip.mp4"), encode=Encode())
+    with pytest.raises(RuntimeError, match=r"no picture between 900\.000 and 901\.000 s"):
+        export_clip(str(fast_video), 900, 901, str(tmp_path / "clip.mp4"), encode=Encode())
     assert not (tmp_path / "clip.mp4").exists()
 
 
@@ -128,6 +130,19 @@ def test_given_settings_replace_the_sources(tmp_path, stamped_video):
 def test_prores_is_written_as_mov(tmp_path, fast_video):
     out, _, _ = export_clip(str(fast_video), 1.0, 1.5, str(tmp_path), encode=Encode(codec="prores"))
     assert out.endswith(".mov") and probe(out)["codec"] == "prores"
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("codec, ext, sound", [("h264", ".mp4", "opus"), ("prores", ".mov", "pcm_s24le")])
+def test_a_webm_with_sound_can_be_re_encoded(tmp_path, codec, ext, sound):
+    video = tmp_path / "talk.webm"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=4:size=320x240:rate=25",
+         "-f", "lavfi", "-i", "sine=duration=4", "-c:v", "libvpx", "-c:a", "libopus", str(video)],
+        check=True, capture_output=True)
+    out, _, _ = export_clip(str(video), 1, 3, str(tmp_path), encode=Encode(codec=codec))
+    assert out.endswith(ext) and len(_frames(out)) == 50
+    assert probe(out)["codec"] == codec and probe(out)["audio_codec"] == sound
 
 
 @pytest.mark.parametrize("tc, fps, seconds, want", [

@@ -43,9 +43,10 @@ def lacks(parts: Spans, wanted: Iterable[tuple[float, float]]) -> bool:
                for a, b in merge_spans(wanted))
 
 
-def fault_of(file: str, expected: float, n_parts: int) -> str | None:
+def fault_of(file: str, expected: float, n_parts: int, held: float = 0.0) -> str | None:
     """What is wrong with a file that may replace its original, None when it
-    is whole: as long as its parts together, and every frame decodes."""
+    is whole: as long as its parts together, and every frame decodes. Its last
+    picture can stay for up to `held` seconds more."""
     if not os.path.isfile(file):
         return "is not found there; with `make`, OUT has to name its folder"
     try:
@@ -80,13 +81,14 @@ def fault_of(file: str, expected: float, n_parts: int) -> str | None:
     try:
         # From the start when the last second gives no frame: in a TS file ffprobe
         # can land after the last keyframe, from which nothing decodes.
-        ends = (last_frame_end(file, max(0.0, start), expected + allowed + 1, info["start_time"])
+        ends = (last_frame_end(file, max(0.0, start), expected + held + allowed + 1,
+                               info["start_time"])
                 for start in (expected - allowed - 1, 0.0))
         end = next((e for e in ends if e is not None), None)
     except RuntimeError as e:
         return f"cannot be read to its end ({e})"
     # Some files do not say how long their last frame is shown.
-    if end is None or not -allowed - frame <= end - expected <= allowed:
+    if end is None or not -allowed - frame <= end - expected <= held + allowed:
         return f"does not end after the {expected:.1f} s of its parts"
     return None
 
@@ -230,13 +232,15 @@ def _file_fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
                 return "is not the file that `mm cut` wrote, or was damaged since"
         except OSError as e:
             return f"cannot be read ({e})"
-    # Sound can go on after the last picture, and the picture of a cut cannot.
+    # Sound can go on after the last picture, which some cuts hold until the
+    # sound ends and others do not.
     try:
-        picture = probe(path)["video_duration"] or math.inf
+        original = probe(path)
     except Exception as e:
         return f"cannot be compared with its original, which cannot be read ({e})"
-    expected = length((min(a, picture), min(b, picture)) for a, b in row["parts"])
-    if fault := fault_of(file, expected, len(row["parts"])):
+    expected, whole = (length((min(a, ends), min(b, ends)) for a, b in row["parts"]) for ends in
+                       (original["video_duration"] or math.inf, original["duration"] or math.inf))
+    if fault := fault_of(file, expected, len(row["parts"]), max(0.0, whole - expected)):
         return fault
     manifest.shorter_checked(row["project"], row["file"], state)
     return None

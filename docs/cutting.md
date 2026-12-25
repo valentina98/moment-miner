@@ -18,7 +18,11 @@ A copied stream can only begin on a keyframe, which can be a second before the c
 
 Some cameras write H.264 with keyframes that depend on the frames before them (open GOP). The default cut then encodes everything up to the next full keyframe again, which can be the whole clip.
 
-To check a cut, compare its frames with the source. A clip can be several frames out and still have the right length.
+An AVI file does not store when its H.264 frames are shown, so the default cut refuses it. Use `--re-encode` there.
+
+A screen recording can show one frame for minutes, until something changes. A clip that starts or ends in that time shows the frame there too.
+
+After every default or `--re-encode` cut, `mm cut` checks that the picture begins and ends when it should. A clip that fails is not kept, and an error is shown. To check a cut, compare its frames with the source. A clip can be several frames out and still have the right length.
 
 `--no-smart` is the fastest and changes no byte of the picture. Use it when an extra second at the start does not matter.
 
@@ -37,7 +41,7 @@ Use it for a clip that has to be smaller or in another format. Every setting you
 | Option | What it sets |
 |---|---|
 | `--size 1920x1080` | the frame size |
-| `--codec h264`, `h265` or `prores` | `h264` for phones and the web, `h265` for smaller files, `prores` for editing (written as `.mov`) |
+| `--codec h264`, `h265` or `prores` | `h264` for phones and the web, `h265` for smaller files, `prores` for editing (written as `.mov`); a clip from a WebM file needs one of them, and `h264` and `h265` make it an `.mp4` |
 | `--crf 18` | constant quality in place of the source's bitrate; lower is better and bigger, 18 looks lossless |
 | `--fps 25` | the frame rate |
 | `--no-audio` | no sound |
