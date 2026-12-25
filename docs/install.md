@@ -16,10 +16,10 @@ With an NVIDIA graphics card, add `--build-arg BASE=cuda` to `docker build` and 
 
 ## A rented GPU (Vast.ai)
 
-Build the image with `--build-arg BASE=cuda`, push it to a registry and use it as the instance image. Or start from a `pytorch/pytorch` template with this on-start script:
+Build the image with `--build-arg BASE=cuda`, push it to a registry and use it as the instance image. Or start from a `pytorch/pytorch` template with this on-start script. Its first line is for newer templates, which keep Python packages in the system Python.
 
 ```bash
-export PIP_BREAK_SYSTEM_PACKAGES=1   # newer templates keep Python packages in the system Python
+export PIP_BREAK_SYSTEM_PACKAGES=1
 apt-get update && apt-get install -y ffmpeg
 git clone <repo-url> /app && pip install -e "/app[asr,caption,rank,siglip,smartcut]"
 ```
