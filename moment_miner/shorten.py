@@ -95,8 +95,9 @@ def fault_of(file: str, expected: float, n_parts: int, held: float = 0.0) -> str
 
 def _named_after(video: Path, name: str) -> bool:
     """Whether a file has a cut's or a project's name for this video, with or
-    without the rank `mm cut` can put in front."""
-    return any(n.startswith(video.stem + "-") for n in (name, re.sub(r"^\d+_", "", name)))
+    without the rank `mm cut` can put in front. A project has no spaces in it."""
+    stems = (video.stem + "-", video.stem.replace(" ", "_") + "-")
+    return any(n.startswith(stems) for n in (name, re.sub(r"^\d+_", "", name)))
 
 
 @functools.lru_cache(maxsize=None)
@@ -331,9 +332,7 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
                     + ", ".join(f["file"] for f in waiting["files"]))
             result["waiting"] += 1
         else:
-            # `make` takes no path that holds a space.
-            project = _project_of(manifest, video, out_dir,
-                                  f"{Path(path).stem}-short".replace(" ", "_"))
+            project = _project_of(manifest, video, out_dir, f"{Path(path).stem}-short")
             if project.exists():
                 if on_host(project) in {r["project"] for r in earlier}:
                     log(f"{on_host(project)} is from before the last `mm mark`: move it away "
@@ -372,7 +371,7 @@ def best_of(manifest: Manifest, marks: MarkStore, file: str | Path, out_dir: str
     if why := _why_not_judged(video, marks):
         raise RuntimeError(f"{host}: {why}")
     a, b = best_part(marks.of(video["id"]), video["duration"])
-    project = _project_of(manifest, video, out_dir, f"{Path(path).stem}-best".replace(" ", "_"))
+    project = _project_of(manifest, video, out_dir, f"{Path(path).stem}-best")
     if project.exists():
         raise FileExistsError(f"not written, the name was taken: {on_host(project)}")
     manifest.add_best(project, video["id"])

@@ -300,7 +300,7 @@ def resolve_api_key(env=None, *, allow_paid: bool = False,
     key = (os.environ if env is None else env).get(name, "").strip()
     if not key:
         raise MissingCaptionCredentials(
-            f"no {name}: export it, or put it in .env for `make`. Only the paid "
+            f"no {name}: put it in .env for `make` and `mm.cmd`, otherwise export it. Only the paid "
             "commands need it; indexing and a plain search do not. A Claude model needs "
             "ANTHROPIC_API_KEY, a GPT model OPENAI_API_KEY; --model (--rerank-model for a "
             "search) picks the model, such as gpt-6-luna.")

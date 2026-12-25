@@ -4,11 +4,13 @@
 
 ```bash
 mm index FOLDER
-mm mark FOLDER --allow-paid --paid-budget-usd 1  # the only step that costs money
-mm shorten FOLDER -o short  # one project per video that can be shorter
-mm cut short/*-short*.llc -o short  # a clip of each part that is left
-mm shorten FOLDER -o short --list-originals  # only if you want to free space: the videos that could go
+mm mark FOLDER --allow-paid --paid-budget-usd 1
+mm shorten FOLDER -o short
+mm cut short/*-short*.llc -o short
+mm shorten FOLDER -o short --list-originals
 ```
+
+Only `mm mark` costs money. `mm shorten` writes one project per video that can be shorter, and `mm cut` a clip of each part that is left. The last command, only for freeing space, lists the videos that could go.
 
 With an OpenAI key, add `--model gpt-6-luna` to `mm mark`.
 
@@ -17,10 +19,11 @@ With an OpenAI key, add `--model gpt-6-luna` to `mm mark`.
 With `make`, use the same `VIDEOS` and `OUT` each time, and cut one project after the other:
 
 ```bash
-make mark VIDEOS=~/Videos ARGS="--allow-paid --paid-budget-usd 1"
-make shorten VIDEOS=~/Videos OUT=short
-for p in short/*-short*.llc; do make cut VIDEOS=~/Videos OUT=short PROJECT=$p; done
-make shorten VIDEOS=~/Videos OUT=short ARGS=--list-originals
+export VIDEOS=~/Videos
+make mark ARGS="--allow-paid --paid-budget-usd 1"
+make shorten OUT=short
+for p in short/*-short*.llc; do make cut OUT=short PROJECT=$p; done
+make shorten OUT=short ARGS=--list-originals
 ```
 
 ## The shorter version
@@ -52,11 +55,11 @@ A project that is there is not written again, because it may hold your correctio
 For a video that you know has a single good part, name that video:
 
 ```bash
-mm best ~/Videos/MVI_8460.MP4 -o best  # writes best/MVI_8460-best.llc
+mm best ~/Videos/MVI_8460.MP4 -o best
 mm cut best/MVI_8460-best.llc -o best
 ```
 
-With `make`, `SUB` is the video under `VIDEOS`: `make best VIDEOS=~/Videos SUB=MVI_8460.MP4 OUT=best`.
+With `make`, `SUB` is the video under `VIDEOS`: `make best SUB=MVI_8460.MP4 OUT=best`.
 
 `mm best` takes one video, never a folder, and uses the best part that `mm mark` named, with one second of room at each end. In the test above it met one of the cuts made by hand in 7 of 11 answers, so check it in LosslessCut first. The clip never puts its original on the list below, because the rest of the video is not in it.
 

@@ -10,16 +10,16 @@ docker run --rm -v /path/to/archive:/videos:ro -v mm_data:/data -v mm_cache:/roo
 docker run --rm -v /path/to/archive:/videos:ro -v mm_data:/data -v mm_cache:/root/.cache moment-miner search "kong vault"
 ```
 
-With an NVIDIA graphics card, add `--build-arg BASE=cuda` to `docker build` and `--gpus all` to `docker run`. The image then takes 13.6 GB instead of 3.5 GB. `mm_cache` keeps the models between runs.
+With an NVIDIA graphics card, add `--build-arg BASE=cuda` to `docker build` and `--gpus all` to `docker run`. The image then takes 13.6 GB instead of 3.5 GB. `mm_cache` keeps the models between runs. The projects of a search stay inside the volume `mm_data`; to open them in LosslessCut, use `make`.
 
 `make` does the same and keeps the index in `~/.mm_data` and the model weights in `~/.cache/moment-miner`, as files that you own. `DATA` and `CACHE` name other absolute paths, for example on the drive that holds the footage.
 
 ## A rented GPU (Vast.ai)
 
-Build the image with `--build-arg BASE=cuda`, push it to a registry and use it as the instance image. Or start from a `pytorch/pytorch` template with this on-start script:
+Build the image with `--build-arg BASE=cuda`, push it to a registry and use it as the instance image. Or start from a `pytorch/pytorch` template with this on-start script. Its first line is for newer templates, which keep Python packages in the system Python.
 
 ```bash
-export PIP_BREAK_SYSTEM_PACKAGES=1   # newer templates keep Python packages in the system Python
+export PIP_BREAK_SYSTEM_PACKAGES=1
 apt-get update && apt-get install -y ffmpeg
 git clone <repo-url> /app && pip install -e "/app[asr,caption,rank,siglip,smartcut]"
 ```
@@ -30,9 +30,11 @@ The GPU is found by itself.
 
 It needs `ffmpeg` and `ffprobe` on the machine, version 6.1, the one the image has, or newer.
 
+The `torch` line is for a machine without a GPU.
+
 ```bash
 python -m venv venv && . venv/bin/activate
-pip install torch --index-url https://download.pytorch.org/whl/cpu   # without a GPU
+pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-dev.txt
 pytest
 ```
