@@ -61,10 +61,11 @@ ROUNDED_S = 0.0005
 # held this long into a clip or up to its end is shown there: a guess at what a
 # viewer sees, not measured.
 HELD_S = 0.1
-# How much of a part is decoded to see whether its frames are interlaced. All of
-# a long one can take longer than ffbin.TIMEOUT_S where every frame is a keyframe.
-# shortcut: a part that turns interlaced later than this is missed, look at more
-# places in it when such a video turns up.
+# How much of a part is decoded at its start, middle and end, to see whether its
+# frames are interlaced. All of a long one can take longer than ffbin.TIMEOUT_S
+# where every frame is a keyframe.
+# shortcut: a stretch between these places that alone is interlaced is missed, look
+# at more of them when such a video turns up.
 LOOK_S = 10
 
 # The type of an H.264 frame that nothing after it reaches behind, and those of
@@ -586,7 +587,10 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     # Of H.265, only frames that are halves are marked. A file can say that it is
     # interlaced and hold whole ones.
     hevc = source["codec"] == "hevc"
-    fields = interlaced(path, seek + offset, min(end, start + LOOK_S) + offset, frames_only=hevc)
+    first = keyframe or 0.0
+    last = max(first, end - LOOK_S)
+    fields = any(interlaced(path, t + offset, min(end, t + LOOK_S) + offset, frames_only=hevc)
+                 for t in sorted({first, (first + last) / 2, last}))
     if fields and hevc:
         raise RuntimeError(H265_FIELDS)
     # x265 cannot store two fields as one frame, scaling mixes them, and a frame

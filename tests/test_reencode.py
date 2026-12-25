@@ -208,15 +208,34 @@ def test_an_h265_video_of_whole_interlaced_frames_is_cut(tmp_path):
 
 
 @requires_ffmpeg
-def test_a_long_part_is_read_only_at_its_start_to_see_if_it_is_interlaced(tmp_path, monkeypatch):
+def test_a_long_part_is_read_only_in_three_places_to_see_if_it_is_interlaced(tmp_path, monkeypatch):
     source, looked = tmp_path / "long.mp4", []
     subprocess.run(
         [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=5:duration=60",
          "-c:v", "libx264", "-g", "5", str(source)], check=True)
     monkeypatch.setattr(export, "interlaced", lambda path, start, end, **_: looked.append((start, end)))
     export_clip(str(source), 20, 55, str(tmp_path), encode=Encode())
-    [(start, end)] = looked
-    assert start <= 20 and 21 < end <= 30.1
+    assert looked == [pytest.approx(place, abs=1) for place in [(20, 30), (32.5, 42.5), (45, 55)]]
+
+
+@requires_ffmpeg
+def test_a_whole_h265_picture_after_an_interlaced_one_is_cut(tmp_path):
+    """A TV recording can change from one to the other."""
+    parts = []
+    for name, vf, options in [("a", "interlace=scan=tff,separatefields", "interlace=tff:"),
+                              ("b", "crop=320:120", "")]:
+        parts.append(tmp_path / f"{name}.ts")
+        subprocess.run(
+            [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i",
+             "testsrc2=size=320x240:rate=50:duration=3", "-vf", vf, "-c:v", "libx265", "-x265-params",
+             f"log-level=none:{options}keyint=50", str(parts[-1])], check=True)
+    source = tmp_path / "tv.ts"
+    subprocess.run([ffmpeg_exe(), "-v", "error", "-i", f"concat:{parts[0]}|{parts[1]}", "-c", "copy",
+                    str(source)], check=True)
+    clip, _, _ = export_clip(str(source), 3.2, 3.8, str(tmp_path), encode=Encode())
+    assert probe(clip)["height"] == 120
+    with pytest.raises(RuntimeError, match="half its height"):
+        export_clip(str(source), 2.2, 3.8, str(tmp_path), encode=Encode())
 
 
 @requires_ffmpeg

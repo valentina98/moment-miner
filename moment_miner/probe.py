@@ -182,15 +182,17 @@ def frames_around(path: str, t: float, seek: float, offset: float = 0.0
 def interlaced(path: str, start: float, end: float, frames_only: bool = False) -> bool:
     """Whether the file, or a frame between the two times, the file's own, says
     that it is interlaced. Not every file does: some have it on the frames only.
-    `frames_only` leaves out what the file says.
+    `frames_only` leaves out what the file says. `start` should be a keyframe's
+    time: a frame that says nothing gets the mark of the one decoded before it.
 
     Keyframes are quick to decode; all frames are where none decodes alone, as
-    in an MP4 that stores each field as a picture."""
-    for skip in ("nokey", "default"):
+    in an MP4 that stores each field as a picture. MPEG-TS has no index, so a
+    seek can land after `end`; a second of room is the last try."""
+    for skip, room in (("nokey", 0), ("default", 0), ("default", 1)):
         says = set(ffbin.run(
             [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-skip_frame", skip,
              "-show_entries", "stream=field_order:frame=interlaced_frame", "-of", "csv=p=0",
-             "-read_intervals", f"{start:.6f}%{end:.6f}", path],
+             "-read_intervals", f"{max(0.0, start - room):.6f}%{end:.6f}", path],
             capture_output=True, text=True, check=True).stdout.replace(",", " ").split())
         if says & {"0", "1"}:
             break
