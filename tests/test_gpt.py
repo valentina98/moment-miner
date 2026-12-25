@@ -18,7 +18,7 @@ from .test_captions import CAPTION, PAID, _api, _indexed, _mm, frames
 KEY = {"OPENAI_API_KEY": "sk-test"}
 
 
-def _answer(text, status="completed", why=None, output_tokens=100, written=0):
+def _answer(text, status="completed", why=None, output_tokens=100):
     return 200, {
         "id": "resp_1", "object": "response", "created_at": 0, "model": "gpt-6-luna",
         "status": status, "incomplete_details": {"reason": why} if why else None,
@@ -29,8 +29,14 @@ def _answer(text, status="completed", why=None, output_tokens=100, written=0):
              "content": [{"type": "output_text", "text": text, "annotations": []}]}],
         "usage": {"input_tokens": 3000, "output_tokens": output_tokens,
                   "total_tokens": 3000 + output_tokens,
-                  "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": written},
+                  "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
                   "output_tokens_details": {"reasoning_tokens": 50}}}
+
+
+def _refusal():
+    status, body = _answer("")
+    body["output"][1]["content"] = [{"type": "refusal", "refusal": "I can't help with that."}]
+    return status, body
 
 
 def _error(status, code, kind="invalid_request_error"):
@@ -43,14 +49,15 @@ def test_a_caption_is_asked_for_with_every_still_and_not_kept_by_openai():
     def create(**request):
         asked.append(request)
         return types.SimpleNamespace(
-            status="completed", output_text=f" {CAPTION}\n", usage=types.SimpleNamespace(
-                input_tokens=3000, output_tokens=100, input_tokens_details=None))
+            status="completed", incomplete_details=None, output_text=f" {CAPTION}\n",
+            usage=types.SimpleNamespace(input_tokens=3000, output_tokens=100))
 
     be = GptCaptionBackend("gpt-6-luna", client=types.SimpleNamespace(
         responses=types.SimpleNamespace(create=create)))
     assert be.caption(frames(2), span=8.0)["action"] == "kong vault"
     [request] = asked
     assert request["model"] == "gpt-6-luna" and request["store"] is False
+    assert request["prompt_cache_options"] == {"mode": "explicit"}  # a write to the cache costs more
     [message] = request["input"]
     *stills, text = message["content"]
     assert [s["type"] for s in stills] == ["input_image"] * 2
@@ -58,12 +65,12 @@ def test_a_caption_is_asked_for_with_every_still_and_not_kept_by_openai():
     assert text["type"] == "input_text" and "2" in text["text"]
 
 
-def test_the_cost_counts_what_is_written_to_the_cache(monkeypatch):
+def test_a_caption_costs_its_tokens(monkeypatch):
     be = get_caption_backend("gpt-6-luna", env=KEY, **PAID)
-    with _api(monkeypatch, _answer(CAPTION, written=2000)) as seen:
+    with _api(monkeypatch, _answer(CAPTION)) as seen:
         assert be.caption(frames(1), 1.0)["who"] == "one person"
     assert seen == ["sk-test"]
-    assert be.spent_usd == pytest.approx((3000 * 0.10 + 500 * 0.10 + 100 * 0.50) / 1e6)
+    assert be.spent_usd == pytest.approx((3000 * 0.10 + 100 * 0.50) / 1e6)
     assert (be.input_tokens, be.output_tokens) == (3000, 100)
 
 
@@ -77,6 +84,7 @@ def test_the_cost_counts_what_is_written_to_the_cache(monkeypatch):
     (_error(400, "invalid_image"), False, "refused"),
     (_answer("", "incomplete", "max_output_tokens"), False, "cut off at 8392 tokens"),
     (_answer("", "incomplete", "content_filter"), False, "no answer .content_filter."),
+    (_refusal(), False, "no answer .refused."),
     ((200, dict(_answer("", "failed")[1], output=[], usage=None)), False, "no answer .failed."),
 ])
 def test_only_an_error_every_request_would_get_stops_a_run(monkeypatch, reply, stops, message):

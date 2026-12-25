@@ -467,25 +467,26 @@ class GptCaptionBackend(HostedCaptionBackend):
 
     def _send(self, content: list[dict], max_tokens: int):
         # store: otherwise OpenAI keeps the request, stills included, for its dashboard.
+        # explicit: otherwise the prompt is written to a cache for a quarter more,
+        # and no later request starts with the same stills.
         return self.client.responses.create(
             model=self.model, max_output_tokens=max_tokens, store=False,
+            prompt_cache_options={"mode": "explicit"},
             input=[{"role": "user", "content": content}])
 
     def _reply(self, response) -> str | None:
-        if response.status == "completed":
-            return response.output_text.strip()
         why = response.incomplete_details.reason if response.incomplete_details else response.status
         if why == "max_output_tokens":
             return None
+        if why == "completed":
+            if text := response.output_text.strip():
+                return text
+            why = "refused"
         raise RuntimeError(f"the model gave no answer ({why})")
 
     def _count(self, usage, model: str, share: float = 1.0) -> None:
-        if usage is None:  # an answer that failed
-            return
-        super()._count(usage, model, share)
-        # Writing a prompt to the cache costs a quarter more, and is not asked for.
-        written = getattr(usage.input_tokens_details, "cache_write_tokens", 0) or 0
-        self._spend(written / 4, 0, model, share)
+        if usage is not None:  # None: the answer failed
+            super()._count(usage, model, share)
 
 
 class ClaudeCaptionBackend(HostedCaptionBackend):

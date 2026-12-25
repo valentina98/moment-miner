@@ -63,7 +63,7 @@ def missing(model: Model) -> list[str]:
     """What keeps `model` from running here; empty when it can."""
     lacks = []
     if model.key and not os.environ.get(model.key, "").strip():
-        lacks.append(f"{model.key} is not set")
+        lacks.append(f"{model.key} is not set (OPENAI_API_KEY does with --model gpt-6-luna)")
     lacks += [f"the Python module {m} is not installed" for m in model.modules
               if find_spec(m) is None]
     return lacks
