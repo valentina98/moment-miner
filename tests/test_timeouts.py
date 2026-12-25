@@ -34,8 +34,8 @@ def test_a_call_that_decodes_a_long_part_gets_longer(monkeypatch):
     monkeypatch.setattr(ffbin.subprocess, "run", lambda cmd, timeout, **_: limits.append(timeout) or
                         types.SimpleNamespace(stdout="0\n"))
     monkeypatch.setattr(probe, "ffprobe_exe", lambda: "ffprobe")
-    assert not probe.interlaced("long.mov", 10, 100)
-    assert limits == [0.5 + 90 * ffbin.DECODE_RATE]
+    assert not probe.interlaced("long.mov", 10, 100) and not probe.interlaced("day.mov", 0, 90000)
+    assert limits == [0.5 + 90 * ffbin.DECODE_RATE, ffbin.DECODE_LIMIT_S]
 
 
 def test_a_stalled_stream_raises_instead_of_ending_quietly(tmp_path, monkeypatch):
