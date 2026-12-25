@@ -533,6 +533,20 @@ def _made(tmp_path, name, *options) -> Path:
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("options", [
+    ["-c:v", "libsvtav1", "-preset", "10"],
+    ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8"],
+    ["-c:v", "libx265", "-preset", "ultrafast", "-maxrate", "300k", "-bufsize", "300k"]])
+def test_the_ends_of_a_clip_are_as_good_as_its_middle_whatever_the_bit_rate(tmp_path, options):
+    video = _made(tmp_path, "a.mp4", "-vf", "noise=alls=8:allf=t", *options, "-b:v", "300k", "-g", "50")
+    out, _, _ = export_clip(str(video), 1.6, 4.4, str(tmp_path / "clip.mp4"))
+    clip, source = (np.frombuffer(_decoded(str(p), start, 2.8, "gray"), np.uint8).reshape(-1, 240 * 320)
+                    for p, start in ((out, 0), (video, 1.6)))
+    assert len(clip) == len(source) == 70
+    assert np.abs(clip.astype(int) - source).mean(1).max() < 1
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("name, options", [
     ("open.mp4", ["-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-bf", "3", "-x264-params", "open-gop=1"]),
     ("open.mkv", ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "keyint=30:log-level=error"]),

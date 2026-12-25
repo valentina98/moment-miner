@@ -238,7 +238,7 @@ def _stream_copy(path: str, start: float, end: float, out: str,
 
 
 def _complete_cutter(cutter) -> None:
-    """Seven things smartcut 1.7 leaves out.
+    """Eight things smartcut 1.7 leaves out.
 
     It muxes the frames it re-encodes without a packet duration.
     The MP4's last sample then lasts 0, its edit list ends where that sample
@@ -264,6 +264,12 @@ def _complete_cutter(cutter) -> None:
     It encodes the ends of a lossless video with loss. ffmpeg's H.264 decoder,
     which many players use, shows garbage when lossless frames follow others.
 
+    It encodes AV1 at the default speed of ffmpeg's encoder, where a frame takes
+    seconds. The fastest normal one is seven times as slow as the realtime mode,
+    which also keeps the picture better at the same `crf`, in a file 5% larger.
+    AV1, VP9 and HEVC from x265 it holds down to the bit rate of the source, which
+    encoded a second time looks worse.
+
     With B-frames, the first frames it copies are decoded at the times of frames
     before the clip. Behind a frame that was held for a minute that is a minute
     before the start, and the file counts it into its length. So it does with a
@@ -286,6 +292,13 @@ def _complete_cutter(cutter) -> None:
         if self.media_container.lossless:
             del self.encoding_options["crf"]  # which goes before `qp`, and at 10 bits has loss at 0
             self.encoding_options["qp"] = "0"
+        if self.codec_name == "av1":
+            self.encoding_options |= {"usage": "realtime", "cpu-used": "8"}
+        if self.codec_name in ("av1", "vp9"):
+            self.encoding_options["b"] = "0"
+        elif self.codec_name == "hevc" and "crf" in self.encoding_options:
+            self.encoding_options["x265-params"] += (
+                f":crf={self.encoding_options['crf']}:vbv-maxrate=0:vbv-bufsize=0")
         if self.media_container.held_ends:
             self.encoding_options["bf"] = "0"
             if "x265-params" in self.encoding_options:  # these hold the source's own number
