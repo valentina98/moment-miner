@@ -690,12 +690,12 @@ class CaptionCache:
     for. Captions are keyed by segment id, whose video part is a content
     fingerprint, so the same file reached through another mount or after a
     rename finds its captions. A caption set is a name: `default`, or another
-    one holding a prompt or model to compare against it.
+    one holding the captions of another prompt or model. Search reads one of
+    them, `search_set`, and so does this without a `caption_set`.
     """
 
-    def __init__(self, data_dir: str | Path, caption_set: str = DEFAULT_SET):
+    def __init__(self, data_dir: str | Path, caption_set: str | None = None):
         self.path = Path(data_dir) / CAPTIONS_DB
-        self.caption_set = caption_set
         self.axes = Axes(data_dir)
         try:
             writable(self.path).parent.mkdir(parents=True, exist_ok=True)
@@ -710,6 +710,50 @@ class CaptionCache:
                 f"{on_host(self.path)}: its table has no column `axis`, so this version cannot read "
                 "it. The captions in it are unchanged; the file has to be converted once.")
         self.conn.row_factory = sqlite3.Row
+        self.caption_set = caption_set or self.search_set
+
+    @property
+    def search_set(self) -> str:
+        """The set that search reads."""
+        return self.search_sets[0]
+
+    @property
+    def coming_set(self) -> str | None:
+        """The set that a `mm caption-use` which has not finished puts into the
+        index: until it has, search finds captions of both."""
+        return self.search_sets[1]
+
+    @property
+    def search_sets(self) -> tuple[str, str | None]:
+        """`search_set` and `coming_set`, both of the same moment."""
+        # The table is made by the first change: a command that only reads may
+        # have a captions.db it cannot write.
+        if not self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'search_set'").fetchone():
+            return DEFAULT_SET, None
+        return tuple(self.conn.execute("SELECT name, coming FROM search_set").fetchone())
+
+    @property
+    def option(self) -> str:
+        """What `mm caption` needs to write into this set, for a message."""
+        return "" if self.caption_set == DEFAULT_SET else f" --caption-set {self.caption_set}"
+
+    def announce(self) -> None:
+        """Note that `indexer.use_captions` starts to put this set into the index."""
+        self._set_search_sets(self.search_set, self.caption_set)
+
+    def let_search_read(self) -> None:
+        """Make this set the one that search reads, once it is in the index."""
+        self._set_search_sets(self.caption_set, None)
+
+    def _set_search_sets(self, name: str, coming: str | None) -> None:
+        self.check_writable()
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            self.conn.execute(
+                "CREATE TABLE IF NOT EXISTS search_set (name TEXT NOT NULL, coming TEXT)")
+            self.conn.execute("DELETE FROM search_set")
+            self.conn.execute("INSERT INTO search_set VALUES (?, ?)", (name, coming))
 
     def check_writable(self) -> None:
         """Raises when a caption could not be stored. A pass that buys
@@ -794,6 +838,22 @@ class CaptionCache:
         return [(r[0], r[1]) for r in self.conn.execute(
             "SELECT caption_set, count(DISTINCT id) FROM captions GROUP BY caption_set "
             "ORDER BY caption_set")]
+
+    def in_other_sets(self) -> set[str]:
+        """The segments with a caption in another set."""
+        return {r[0] for r in self.conn.execute(
+            "SELECT DISTINCT id FROM captions WHERE caption_set != ?", (self.caption_set,))}
+
+    def models(self) -> list[str]:
+        """The models that wrote this set's captions."""
+        return [r[0] for r in self.conn.execute(
+            "SELECT DISTINCT model FROM captions WHERE caption_set = ? ORDER BY model",
+            (self.caption_set,))]
+
+    def drop_set(self) -> None:
+        self.check_writable()
+        with self.conn:
+            self.conn.execute("DELETE FROM captions WHERE caption_set = ?", (self.caption_set,))
 
     def unused_axes(self) -> dict[str, int]:
         """The axes no longer in use that captions still hold, over every set,

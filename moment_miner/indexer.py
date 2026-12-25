@@ -3,7 +3,7 @@ import math
 import os
 import sqlite3
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from .batches import Batches
@@ -348,6 +348,27 @@ def _fill_captions(manifest: Manifest, cache: CaptionCache, rows: list[dict]) ->
             if _take_caption(manifest, r, *cache.axes.search_fields(axes))]
 
 
+def use_captions(manifest: Manifest, store: SegmentStore,
+                 cache: CaptionCache) -> tuple[int, int, int]:
+    """Put the captions of the cache's set into the index and take those of other
+    sets out of it. A caption that is in no set stays, because its captions.db
+    may be lost, and so does all text of a changed video until `mm index`,
+    because its old speech is stored nowhere else. Returns how many segments have
+    a caption of the set, how many there are, and how many more keep their text."""
+    video = functools.lru_cache(None)(manifest.video)
+    segments = store.segments()
+    rows = [r for r in segments if (v := video(r["path"])) and v["id"] == r["video_id"]]
+    found = {r["id"]: axes for r, axes in cache.searched(rows)}
+    replaced = cache.in_other_sets() | set(found)
+    changed = [r for r in rows if r["id"] in replaced and _take_caption(
+        manifest, r, *cache.axes.search_fields(found.get(r["id"], {})))]
+    store.set_texts(changed)
+    # Without a change too: a run that was stopped may have written the texts only.
+    if segments:
+        store.rebuild_fts()
+    return len(found), len(rows), len(segments) - len(rows)
+
+
 def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCache | None,
                      folder, first_speech=frozenset()) -> int:
     """Put the captions and the speech stored since into the segments of the
@@ -461,9 +482,9 @@ def caption_indexed(
     cached caption is still written into the row, so a fresh index picks up
     captions bought earlier.
 
-    Search reads one set, the default one: any other `caption_set` goes to
-    the cache alone, for `caption-compare`, `probe` and `caption-export`, so
-    trying a prompt never changes what a search returns.
+    Search reads one set, `CaptionCache.search_set`: any other `caption_set`
+    goes to the cache alone, for `caption-compare`, `probe` and
+    `caption-export`, so trying a prompt never changes what a search returns.
 
     With `only_marked`, a segment `mm mark` marked not important is not
     bought; one without a mark is, so a video never marked loses nothing.
@@ -524,11 +545,18 @@ def caption_indexed(
     if to_buy or (batch and sent):
         caption_backend.preflight()
         cache.check_writable()
+        # Without --force too: a video's last segment can have another end now.
+        bought = {r["id"] for r in to_buy}
+        old = Counter(r["model"] for r in cache.rows() if r["id"] in bought)
+        if old:
+            log(f"this replaces captions in set {caption_set!r}: "
+                + ", ".join(f"{n} by {model}" for model, n in old.items())
+                + "; --caption-set NAME keeps both")
         if confirm and to_buy:
             confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
     for b in drop_batch:
         batches.forget(b)
-    feeds_search = caption_set == DEFAULT_SET
+    feeds_search = caption_set == cache.search_set
     if batch and (to_buy or sent):
         if index_lock:
             index_lock.release()
@@ -541,7 +569,8 @@ def caption_indexed(
         # On a full disk the index cannot be written either, and its error would
         # hide the one that says what to do about the captions.
         unwritable = refused is not None and isinstance(refused.__cause__, sqlite3.Error)
-        feeds_search = feeds_search and not unwritable
+        # `mm caption-use` can have run meanwhile, or be at it.
+        feeds_search = not unwritable and caption_set in cache.search_sets
         if index_lock:
             if feeds_search and not index_lock.take():
                 # Without a new caption there is nothing to wait for.
@@ -555,18 +584,19 @@ def caption_indexed(
                         time.sleep(INDEX_POLL_S)
             # Another command may have changed the index in the meantime.
             by_path = _indexed_videos(manifest, store, folder, log, may_be_empty=True)
+        feeds_search = feeds_search and caption_set == cache.search_set
         # A segment that `mm index --window` gave another end meanwhile has no caption.
         if not unwritable:
             outdated = {r["id"] for rows in by_path.values() for r in rows
                         if r["id"] in batches.bought and cache.get(r) is None}
         done |= (batches.bought | batches.no_frames) - outdated
         here = {r["id"] for rows in by_path.values() for r in rows}
-        if elsewhere := len(batches.bought - here):
+        if feeds_search and (elsewhere := len(batches.bought - here)):
             log(f"{elsewhere} of the captions belong to videos outside {on_host(folder)}: "
-                "`mm caption` over their folder puts them into search")
+                f"`mm caption{cache.option}` over their folder puts them into search")
         if elsewhere := len(batches.failed - here):
             log(f"{elsewhere} of the failed captions belong to videos outside {on_host(folder)}: "
-                "`mm caption` over their folder buys those that have none")
+                f"`mm caption{cache.option}` over their folder buys those that have none")
         force = False
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": len(batches.failed)}
     failed_requests = 0  # In a row, over all videos.
