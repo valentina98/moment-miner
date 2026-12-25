@@ -527,6 +527,18 @@ def test_a_failed_join_is_reported_and_leaves_no_file(tmp_path, monkeypatch):
     assert list((tmp_path / "out").iterdir()) == []
 
 
+@requires_ffmpeg
+def test_all_frames_of_an_av1_clip_have_the_colors_of_the_source(tmp_path):
+    video = _made(tmp_path, "a.mp4", "-c:v", "libsvtav1", "-preset", "10", "-g", "50", "-pix_fmt", "yuv420p10le",
+                  "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc")
+    out, _, _ = export_clip(str(video), 1.6, 4.4, str(tmp_path / "clip.mp4"))
+    frames = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-of", "csv=p=0", "-show_entries",
+         "frame=pix_fmt,color_space,color_primaries,color_transfer", out],
+        check=True, capture_output=True, text=True).stdout.split()
+    assert frames == ["yuv420p10le,bt2020nc,bt2020,smpte2084"] * 70
+
+
 def _made(tmp_path, name, *options) -> Path:
     """12 s in 320x240, where no two frames look the same."""
     subprocess.run(
