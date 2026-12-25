@@ -1,16 +1,16 @@
 # Shortening videos and freeing space
 
-`mm shorten` finds videos with a long part in which nothing is going on, and suggests a shorter version of each: the parts that are left. `mm best` keeps only the best part of one video that you name. On request `mm shorten` also lists the videos that could go. Neither deletes, moves or changes a video.
+`mm shorten` finds videos with a long part in which nothing is going on, and suggests a shorter version of each: the parts that are left. It also lists the videos that could go. `mm best` keeps only the best part of one video that you name. Neither deletes, moves or changes a video.
 
 ```bash
 mm index FOLDER
 mm mark FOLDER --allow-paid --paid-budget-usd 1
 mm shorten FOLDER -o short
 mm cut short/*-short*.llc -o short
-mm shorten FOLDER -o short --list-originals
+mm shorten FOLDER -o short
 ```
 
-Only `mm mark` costs money. `mm shorten` writes one project per video that can be shorter, and `mm cut` a clip of each part that is left. The last command, only for freeing space, lists the videos that could go.
+Only `mm mark` costs money. `mm shorten` writes one project per video that can be shorter, and `mm cut` a clip of each part that is left. Both runs of `mm shorten` write [the list](#the-list) of videos that could go. The second run is only for freeing space: it checks the new clips, and the list then also names their originals.
 
 With an OpenAI key, add `--model gpt-6-luna` to `mm mark`.
 
@@ -23,7 +23,7 @@ export VIDEOS=~/Videos
 make mark ARGS="--allow-paid --paid-budget-usd 1"
 make shorten OUT=short
 for p in short/*-short*.llc; do make cut OUT=short PROJECT=$p; done
-make shorten OUT=short ARGS=--list-originals
+make shorten OUT=short
 ```
 
 ## The shorter version
@@ -65,9 +65,9 @@ With `make`, `SUB` is the video under `VIDEOS`: `make best SUB=MVI_8460.MP4 OUT=
 
 ## The list
 
-`mm shorten --list-originals` writes `free-space_<time>.txt` when at least one video could go. Without the option there is no list. It holds, largest first:
+Every run of `mm shorten` writes `free-space_<time>.txt` beside the projects when at least one video could go. It holds, largest first:
 
-1. **Nothing worth keeping found.** The model would leave out the whole video, and to a second question it answered again that the whole video can go. Three stills of each are in the folder of the same name.
+1. **Nothing worth keeping found.** The model would leave out the whole video, and to a second question it answered again that the whole video can go. Three stills of each are in the folder of the same name; taking them costs every run a few seconds a video.
 2. **Originals with a shorter version,** either one joined video or a clip of every part. Each file must be byte for byte the one that `mm cut` made from the project of `mm shorten`, be as long as its parts and play to its end without errors. Together they must hold every part of the project as it is now, the moments of your labels, the part in a project that `mm best` wrote for the video, and the parts of a LosslessCut project of the video that lies beside it. A project that LosslessCut saved in its working directory is seen only when that is the folder of `-o`. After `mm mark --force`, a shorter version whose project left out something that would be kept now does not count. Clips cut with `--no-smart` or `--re-encode` do not count, and neither does a project of which a part could not be cut: cut it again into another folder. When a shorter version holds less than `mm mark` would keep, because you made a part shorter in LosslessCut, the list says so behind the original. The first run after a cut plays each new file once, which takes a while.
 
 The list is for the owner of the videos, and it is no permission to delete anything. A model picked them and can be wrong, so watch a video to its end before you delete it, by hand. Never let a script or an AI assistant delete what is on the list; its first lines say so too.
