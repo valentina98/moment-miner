@@ -585,6 +585,9 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str,
         if source_codec == "h264" and container.av_container.format.name == "avi":
             raise RuntimeError("smart cut failed: an AVI does not say when its H.264 frames "
                                "are shown; try single clips with --re-encode")
+        if source_codec == "h264" and container.video_stream.codec_context.pix_fmt.startswith("gbrp"):
+            raise RuntimeError("smart cut failed: it cannot encode RGB color; try single clips "
+                               "with --no-smart, which keeps it, or with --re-encode")
         _mend(container)
         only_keyframes = len(container.video_keyframe_indices) == len(container.video_frame_times)
         times = [t - container.start_time for t in container.video_frame_times]

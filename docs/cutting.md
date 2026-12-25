@@ -20,6 +20,8 @@ Some cameras write H.264 with keyframes that depend on the frames before them (o
 
 An AVI file does not store when its H.264 frames are shown, so the default cut refuses it. Use `--re-encode` there.
 
+The default cut also refuses H.264 video with RGB color, which some screen recorders can write. `--no-smart` keeps the RGB; `--re-encode` changes it to the YUV that other videos have.
+
 A screen recording can show one frame for minutes, until something changes. A clip that starts or ends in that time shows the frame there too.
 
 After every default or `--re-encode` cut, `mm cut` checks that the picture begins and ends when it should. A clip that fails is not kept, and an error is shown. To check a cut, compare its frames with the source. A clip can be several frames out and still have the right length.
