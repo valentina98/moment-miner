@@ -473,6 +473,10 @@ def _spent(backend: CaptionBackend) -> str:
     return f", ${backend.spent_usd:.4f} spent so far" if backend.spent_usd else ""
 
 
+class CaptionsOnTheWay(RuntimeError):
+    """Batches have to be fetched before more captions can be bought."""
+
+
 def captions_to_buy(cache: CaptionCache, batches: Batches, wanted: list[dict],
                     ends: dict[str, float], batch: bool = False, force: bool = False,
                     drop_batch: tuple[str, ...] = ()) -> tuple[list[dict], dict, list[dict]]:
@@ -480,7 +484,7 @@ def captions_to_buy(cache: CaptionCache, batches: Batches, wanted: list[dict],
     of the segments whose caption is on its way; and those of `wanted` whose
     place in the set holds the caption of another --window. `ends` holds the end
     of each path's last segment. Raises RuntimeError where buying would replace
-    captions unasked, or pay for one twice."""
+    captions unasked, or pay for one twice; the latter as CaptionsOnTheWay."""
     sent = batches.on_the_way(without=drop_batch)
     if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in wanted):
         raise RuntimeError(
@@ -491,11 +495,12 @@ def captions_to_buy(cache: CaptionCache, batches: Batches, wanted: list[dict],
     if replaced and not force:
         raise RuntimeError(
             f"set {cache.caption_set!r} holds captions of another --window for {len(replaced)} of "
-            "these segments, and the new ones would replace them. `mm caption --force` replaces "
-            "them; --caption-set NAME keeps the new ones apart, in a set that search does not read.")
+            "these segments, and the new ones would replace them. Once `mm index` has indexed "
+            "the videos with this --window, `mm caption --force` replaces them; --caption-set NAME "
+            "keeps the new ones apart, in a set that search does not read.")
     to_buy = [r for r in wanted if force or cache.get(r) is None]
     if sent and to_buy and (force or not batch):
-        raise RuntimeError(_on_the_way(cache, sent))
+        raise CaptionsOnTheWay(_on_the_way(cache, sent))
     return [r for r in to_buy if r["id"] not in sent], sent, replaced
 
 

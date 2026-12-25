@@ -52,6 +52,7 @@ class Batches:
         self.once_more: dict[str, dict] = {}
         self.again: list[dict] = []
         self.last_round = False
+        self.second_ask: set[str] = set()
         self.lost: dict[str, str] = {}
         self.sent_now: set[str] = set()
         self.replaced: list[dict] = []
@@ -93,7 +94,11 @@ class Batches:
         sent at a time than the rest of the budget pays for if every reply were
         as long as it may be, so a run cannot pass its budget."""
         self.rate, self.replaced, self.rotation = stills_per_second, replaced, rotation
-        # What `add` sent and has to be asked for again is in `segments`.
+        # What `add` sent and has to be asked for again is in `segments`, for the
+        # second and last time.
+        self.second_ask = {r["id"] for r in self.again}
+        for i in self.second_ask:
+            self.once_more.pop(i, None)
         self.again, self.lost, self.last_round = [], {}, False
         self.failed -= {r["id"] for r in segments}
         waiting = sum(r["batch"] not in self.sent_now for r in self.rows())
@@ -175,7 +180,7 @@ class Batches:
             elif not self._fetch_ended():
                 self._looked_at = time.monotonic()
                 return
-        if not self.last_round:
+        if not self.last_round and r["id"] not in self.second_ask:
             self.once_more[r["id"]] = r
         self._next.append((r, len(stills), request, usd))
         self._size, self._most = self._size + length, self._most + usd
@@ -271,7 +276,7 @@ class Batches:
             filled = text is not None and fills_axes(text, axes, self.cache.axes)
             if not filled and why != CANCELED and r["id"] in self.once_more:
                 self.again.append(self.once_more[r["id"]])
-            elif text is not None and (filled or self.last_round):
+            elif text is not None and (filled or self.last_round or r["id"] in self.second_ask):
                 self.backend.unfilled += not filled
                 self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes, self.cache.axes),
                                r["model"])

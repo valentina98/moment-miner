@@ -113,6 +113,15 @@ def _read_ppm(file) -> np.ndarray | None:
     return np.frombuffer(file.read(w * h * 3), np.uint8).reshape(h, w, 3)
 
 
+def _read_time(file) -> float | None:
+    """The next time in the output of `-f framecrc`, or None at its end."""
+    # "<stream>, <dts>, <pts>, <duration>, <size>, <checksum>", in millionths.
+    for line in file:
+        if not line.startswith(b"#"):
+            return int(line.split(b",")[2]) / 1e6
+    return None
+
+
 # Neighbouring segments overlap, so that most of a segment's stills are also its
 # neighbour's: twice the default eight are kept.
 @functools.lru_cache(maxsize=16)
@@ -166,76 +175,91 @@ class _Stills:
     `step` seconds from where an ffmpeg run starts to read, taken from what
     that run decodes for its frames.
 
-    They come through a pipe of their own, emptied by a thread, because ffmpeg
-    stands still when one of its pipes is full. It cannot run far ahead of the
-    frames, so few pictures wait here at a time."""
+    ffmpeg sends every frame that can be one of them, one too many now and then,
+    and the time of each. Counted instead, they would be off by all that came
+    before a change of the picture's size, where ffmpeg starts its filters anew.
+
+    Pictures and times come through a pipe each, emptied by a thread, because
+    ffmpeg stands still when one of its pipes is full. It cannot run far ahead
+    of the frames, so few pictures wait here at a time."""
 
     def __init__(self, step: float, max_side: int):
-        # A seek gives the first frame that is not before its time, `fps` the last
-        # that is not after it. So each frame is put at the number of the first
-        # picture that the frame before it came too early for, and `fps` counts the
-        # pictures. The times are rounded as those of a seek are; the millionth
-        # lets in a frame that lies exactly on its time.
-        def came(i: str) -> str:
-            return f"lte(round(({i}+0.5)*{step * 1000:.6f})/1000,PREV_INT+0.000001)"
-
+        self._step = step
+        # A picture is the first frame that is not before its time. The
+        # millisecond is what the times are rounded by.
+        could_be_one = (f"settb=1/1000000,select='not(n)+gt(floor((t+0.001)/{step:.9f}-0.5),"
+                        f"floor((prev_t-0.001)/{step:.9f}-0.5))'")
+        as_they_come = ["-fps_mode", "passthrough", "-enc_time_base", "1:1000000"]
+        pictures, into_pictures = os.pipe()
+        times, into_times = os.pipe()
         self.options = [
-            "-vf", f"settb=1/1000000,setpts='if(N,st(0,floor(PREV_INT/{step:.9f}-0.5))"
-                   f"+{came('ld(0)')}+{came('ld(0)+1')},0)/TB',fps=1:start_time=0,"
-                   f"{_fitted(max_side)}",
-            "-fps_mode", "passthrough", *_AS_PPM]
-        out, self._into = os.pipe()
-        self.options.append(f"pipe:{self._into}")
-        self.pass_fds = (self._into,)
-        self._arrived = queue.SimpleQueue()
-        self._held, self._first, self._ended = [], 0, False
-        threading.Thread(target=self._receive, args=(out,), daemon=True).start()
+            "-vf", f"{could_be_one},{_fitted(max_side)}", *as_they_come, *_AS_PPM,
+            f"pipe:{into_pictures}",
+            "-an", "-vf", f"{could_be_one},scale=16:16", *as_they_come, "-f", "framecrc",
+            f"pipe:{into_times}"]
+        self.pass_fds = (into_pictures, into_times)
+        self._open = True
+        self._arrived = queue.SimpleQueue(), queue.SimpleQueue()
+        self._half: list = []
+        self._held: list[tuple[float, np.ndarray]] = []
+        self._ended = False
+        for out, read, arrived in zip((times, pictures), (_read_time, _read_ppm), self._arrived):
+            threading.Thread(target=self._receive, args=(out, read, arrived), daemon=True).start()
 
-    def _receive(self, out: int) -> None:
-        last = None
-        # A ValueError is a picture cut off, by an ffmpeg that was stopped.
-        with suppress(ValueError), open(out, "rb") as pictures:
-            while (picture := _read_ppm(pictures)) is not None:
-                # Repeated for as long as the video shows no other, which can be hours.
-                last = last if np.array_equal(picture, last) else picture
-                self._arrived.put(last)
-        self._arrived.put(None)
+    @staticmethod
+    def _receive(out: int, read, arrived: queue.SimpleQueue) -> None:
+        # The errors are those of something cut off, by an ffmpeg that was stopped.
+        with suppress(ValueError, IndexError), open(out, "rb") as file:
+            while (what := read(file)) is not None:
+                arrived.put(what)
+        arrived.put(None)
 
     def close(self) -> None:
-        """ffmpeg has the pipe, or has ended: only then do the pictures end."""
-        if self._into is not None:
-            os.close(self._into)
-            self._into = None
+        """ffmpeg has the pipes, or has ended: only then do the pictures end."""
+        if self._open:
+            self._open = False
+            for into in self.pass_fds:
+                os.close(into)
 
     def _next(self, timeout: float) -> bool:
-        """Take in one more picture; False when none came."""
+        """Take in one more picture and its time; False when they have not come."""
         try:
-            picture = self._arrived.get(timeout=timeout)
+            while len(self._half) < 2:
+                self._half.append(self._arrived[len(self._half)].get(timeout=timeout))
         except queue.Empty:
             return False
-        if picture is None:
+        (t, picture), self._half = self._half, []
+        if t is None or picture is None:
             self._ended = True
         else:
-            self._held.append(picture)
+            self._held.append((t, picture))
         return True
+
+    def _time(self, i: int) -> float:
+        """The earliest that picture `i` can be, rounded as a seek's time is; the
+        millionth lets in a frame that lies exactly on it."""
+        return round((i + 0.5) * self._step, 3) - 1e-6
 
     def there(self, end: int) -> bool:
         """Whether the pictures before number `end` have come."""
-        while not self._ended and self._first + len(self._held) < end:
+        while not self._ended and not (self._held and self._held[-1][0] >= self._time(end - 1)):
             if not self._next(timeout=0):
                 return False
         return True
 
-    def take(self, i: int, n: int) -> np.ndarray:
-        """Pictures `i` to `i + n - 1`, those after the last frame left out.
-        Asked for in the order of time: the ones before `i` are let go. Waits
-        for them, which nobody may do while ffmpeg has frames left to write."""
+    def take(self, i: int, n: int) -> np.ndarray | None:
+        """Pictures `i` to `i + n - 1`, those after the last frame left out, or
+        None when they differ in shape. Asked for in the order of time: the ones
+        before `i` are let go. Waits for them, which nobody may do while ffmpeg
+        has frames left to write."""
         while not self.there(i + n):
             if not self._next(ffbin.TIMEOUT_S):
                 raise ffbin.FFmpegTimeout(f"ffmpeg produced no picture in {ffbin.TIMEOUT_S:.0f} s")
-        past = max(0, i - self._first)
-        self._held, self._first = self._held[past:], self._first + past
-        return _stacked(self._held[:n])
+        self._held = [(t, picture) for t, picture in self._held if t >= self._time(i)]
+        found = [next((picture for t, picture in self._held if t >= self._time(k)), None)
+                 for k in range(i, i + n)]
+        found = [picture for picture in found if picture is not None]
+        return _stacked(found) if len({picture.shape for picture in found}) < 2 else None
 
 
 def _stream_frames(path: str, fps: float, w: int, h: int, options=(),
