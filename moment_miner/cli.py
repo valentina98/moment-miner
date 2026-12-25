@@ -951,9 +951,8 @@ def caption_drop(data_dir, axis, caption_set, yes):
                                        f"again, or `mm caption-use {cache.search_set}`")
         if sent := Batches(cache).on_the_way():
             raise click.ClickException(
-                f"{len(sent)} captions of set {caption_set!r} are on the way and will be paid for: "
-                "`mm caption --batch` with this --caption-set fetches them, --drop-batch gives "
-                "them up")
+                f"{len(sent)} captions of set {caption_set!r} are on the way and will be paid for; "
+                "fetch them with `mm caption --batch` and this --caption-set, then delete the set")
         what = (f"set {caption_set!r}: {dict(cache.sets())[caption_set]} caption(s) by "
                 f"{', '.join(cache.models())}")
         if not yes:
