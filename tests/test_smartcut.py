@@ -22,11 +22,11 @@ from .conftest import requires_ffmpeg, with_unreadable_sound
 FRAME = 0.02
 
 
-def _decoded(path: str, start: float, dur: float) -> bytes:
+def _decoded(path: str, start: float, dur: float, pix_fmt: str = "yuv420p") -> bytes:
     """Raw decoded pixels — identity here is independent of container framing."""
     return subprocess.run(
         [ffmpeg_exe(), "-v", "error", "-ss", f"{start}", "-i", path, "-t", f"{dur}",
-         "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"],
+         "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"],
         capture_output=True,
     ).stdout
 
@@ -59,6 +59,26 @@ def test_smart_cut_is_frame_accurate_at_both_ends(tmp_path, fast_video):
     assert abs(a0 - 2.2) < 1e-6 and abs(a1 - 4.0) < 1e-6
     # Both boundaries are cut, so the duration lands within a frame either way.
     assert abs(probe(str(out))["duration"] - 1.8) < 2 * FRAME
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name, pix_fmt", [
+    ("a.mp4", "yuv420p"), ("a.mkv", "yuv444p"), ("a.mov", "yuv420p10le")])
+def test_a_clip_of_a_lossless_video_is_lossless(tmp_path, monkeypatch, name, pix_fmt):
+    source, out = tmp_path / name, tmp_path / f"clip-{name}"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=6:size=320x240:rate=25",
+         "-c:v", "libx264", "-qp", "0", "-pix_fmt", pix_fmt, "-g", "25", str(source)], check=True)
+    smart_cut(str(source), [(0.52, 2.6), (3.2, 5.4)], str(out))
+    parts = [_decoded(str(source), a, b - a, pix_fmt) for a, b in ((0.52, 2.6), (3.2, 5.4))]
+    assert all(parts) and _decoded(str(out), 0, 9, pix_fmt) == b"".join(parts)
+
+    killed = tmp_path / "ffmpeg"
+    killed.write_text("#!/bin/sh\nkill -9 $$\n")
+    killed.chmod(0o755)
+    monkeypatch.setattr("moment_miner.export.ffmpeg_exe", lambda: str(killed))
+    with pytest.raises(RuntimeError, match="memory runs out$"):
+        smart_cut(str(source), [(0.52, 2.6)], str(tmp_path / f"b-{name}"))
 
 
 @requires_ffmpeg

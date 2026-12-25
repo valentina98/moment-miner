@@ -236,7 +236,7 @@ def _stream_copy(path: str, start: float, end: float, out: str,
 
 
 def _complete_cutter(cutter) -> None:
-    """Four things smartcut 1.7 leaves out.
+    """Five things smartcut 1.7 leaves out.
 
     It muxes the frames it re-encodes without a packet duration.
     The MP4's last sample then lasts 0, its edit list ends where that sample
@@ -257,7 +257,10 @@ def _complete_cutter(cutter) -> None:
     decoded last, which has to be that one: with B-frames it is not.
 
     It encodes interlaced frames as progressive ones, which a player shows with
-    both fields at once."""
+    both fields at once.
+
+    It encodes the ends of a lossless video with loss. ffmpeg's H.264 decoder,
+    which many players use, shows garbage when lossless frames follow others."""
     if getattr(cutter, "_completed", False):
         return
     from av.codec.context import Flags
@@ -265,8 +268,11 @@ def _complete_cutter(cutter) -> None:
     segment, finish, fetch_frame = cutter.segment, cutter.finish, cutter.fetch_frame
     init_encoder = cutter.init_encoder
 
-    def without_b_frames(self):
+    def as_the_source_needs(self):
         init_encoder(self)
+        if self.media_container.lossless:
+            del self.encoding_options["crf"]  # which goes before `qp`, and at 10 bits has loss at 0
+            self.encoding_options["qp"] = "0"
         if self.media_container.held_ends:
             self.encoding_options["bf"] = "0"
             if "x265-params" in self.encoding_options:  # these hold the source's own number
@@ -332,7 +338,7 @@ def _complete_cutter(cutter) -> None:
     cutter.segment = lambda self, s: filled(self, decodable(self, s))
     cutter.finish = lambda self: filled(self, finish(self))
     cutter.fetch_frame = with_held_frames
-    cutter.init_encoder = without_b_frames
+    cutter.init_encoder = as_the_source_needs
     cutter._completed = True
 
 
@@ -416,6 +422,17 @@ def _mark_open_gops(container, start: float, end: float) -> None:
                 nal = get_h264_nal_unit_type(b"".join(map(bytes, annexb.filter(packet))))
                 container.gop_start_nal_types[gop] = nal
                 container.gop_has_rasl[gop] = nal != IDR and t > shown[gop]
+
+
+def _is_lossless(container) -> bool:
+    """Whether an H.264 video is stored without loss, which only its headers say."""
+    if (container.video_stream.codec_context.name != "h264"
+            or "4:4:4" not in (container.video_stream.codec_context.profile or "")):
+        return False
+    said = ffbin.run([ffmpeg_exe(), "-v", "info", "-nostats", "-i", container.path, "-map", "0:v:0",
+                      "-c", "copy", "-frames:v", "1", "-bsf:v", "trace_headers", "-f", "null", "-"],
+                     check=True, capture_output=True, text=True, errors="replace").stderr
+    return re.search(r"qpprime_y_zero_transform_bypass_flag\s+1 = 1", said) is not None
 
 
 def _starts_clean(container, start: float, end: float) -> bool:
@@ -569,6 +586,7 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str,
         _mark_open_gops(container, *whole)
         audio = [AudioExportSettings(codec="passthru")] * len(container.audio_tracks)
         try:
+            container.lossless = _is_lossless(container)
             failure = _smart_cut(
                 container,
                 spans,
@@ -592,7 +610,8 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str,
     finally:
         container.close()
     if failure is not None:
-        way_out = "" if isinstance(failure, OSError) or H265_FIELDS in str(failure) else (
+        no_help = isinstance(failure, (OSError, ffbin.FFmpegKilled)) or H265_FIELDS in str(failure)
+        way_out = "" if no_help else (
             "; try single clips with --re-encode"
             + ("" if source_codec in _SOURCE_CODEC else " --codec prores"))
         raise RuntimeError(f"smart cut failed: {failure}{way_out}") from failure
