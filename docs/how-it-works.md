@@ -25,7 +25,7 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 **Only the folder you name is touched.** A video of that folder that is gone leaves the index. When every video of it is gone, nothing is removed, because an unplugged drive looks the same; `mm prune` removes them after asking.
 
-**With `make`, an index belongs to one `VIDEOS` folder.** For another one, `make index` stops and changes nothing: give each its own `DATA`, or index the folder above both and name one of them with `SUB`. A folder that was moved is recognized by its videos and is not indexed again. If some of them are gone or changed, `make prune` with the new `VIDEOS` removes those after asking, and then indexing goes on.
+**With `make`, an index belongs to one `VIDEOS` folder.** For another one, `make index` stops and changes nothing: give each its own `DATA`, or index the folder above both and name one of them with `SUB`. A folder that was moved is recognized by its videos and is not indexed again. If some of them are gone or changed, `make prune` with the new `VIDEOS` removes those after asking, and then indexing goes on. `make search` and `make serve` stop for another `VIDEOS` too, also for a forgotten one, because they would name the wrong files.
 
 **A run says what it left out.** A file or subfolder that cannot be opened is named, the others are indexed, and what the index already holds of it stays. A video whose speech cannot be read is indexed by its picture, and the next run tries its speech again without asking. When the drive disappears during a run, `mm index` stops, and the next run goes on from there. A drive that comes back while the same video is read can leave a gap in it: the line of that video then says how many segments were unreadable, and `--reindex` on its folder reads it again. After any of this, and when a video could not be read, the run ends with an error and exit code 1, so a script does not go on as if all were done.
 
@@ -47,7 +47,7 @@ Some moments are easier to show than to describe. `mm search --example PROJECT.l
 
 1. Search with words, and open a project that the search wrote in LosslessCut.
 2. Delete the wrong segments, trim the right ones to the move itself, and export the project over the same file: *File > Export project (LLC)*.
-3. `make search ARGS="--example <full path of the project>"`. Repeat `--example` for more projects.
+3. `make search ARGS="--example <full path of the project>"`, with the same `OUT` when the first search had one. Repeat `--example` for more projects.
 
 Nothing is read again, so the answer comes within seconds: an example shorter than a segment stands for the indexed segments that hold its middle, a longer one for those inside it. What a video looks like throughout is taken off first, so that the action counts and not the wall behind it. In a test on 17 videos, two of them of the same training, vaults of one of the two were the examples. With five of them, 6 to 7 of the first 10 segments held a vault, and with 15 or more 8 to 10; the words "parkour vault" found none of these vaults there, because most of their captions call them something else, and chance would give 2.
 
@@ -55,7 +55,7 @@ Nothing is read again, so the answer comes within seconds: an example shorter th
 - **It finds the kind of action, not the exact move:** vaults, but not only the kong vaults among them.
 - **It works best on footage of the same day and place.** In other places it finds the same things, such as a bar or a ramp, more often than the same move. In a video of a few segments the place counts too, because there is little to tell it from the action.
 - **The video of an example has to be indexed, and its file has to be there,** because it is recognized by its content.
-- **The videos of the examples are not searched.** You went through them when you corrected the project, and their segments would take nearly all the first places, right or wrong.
+- **The videos of the examples are not searched.** You went through them when you corrected the project, and their segments would take nearly all the first places, right or wrong. Clips that another program cut from them count as other videos: leave those out with `mm index --skip`.
 
 Nothing is sent or paid for. The filters below work with examples too; words and `--rerank` do not.
 

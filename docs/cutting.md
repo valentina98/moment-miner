@@ -2,7 +2,7 @@
 
 `mm search` writes a LosslessCut project per video, with each hit widened by one second on both sides (`--pad`). `mm cut` cuts exactly what the project says and adds nothing. It takes projects saved in LosslessCut too, and leaves out what LosslessCut would not export: segments you switched off, and markers.
 
-**After changing a project in LosslessCut, export it over the same file:** *File > Export project (LLC)*. LosslessCut also saves by itself, but as `<video>-proj.llc` beside the video or in its working directory, and `mm cut` cuts the file you name. An exported project holds only the video's name, not its folder; `mm cut` then takes the indexed video of that name, when the index holds just one.
+**After changing a project in LosslessCut, export it over the same file:** *File > Export project (LLC)*. LosslessCut also saves by itself, but as `<video>-proj.llc` beside the video or in its working directory, and `mm cut` cuts the file you name. An exported project holds only the video's name, not its folder. A project that `mm` wrote is still cut from its own video, which the index knows by its content, as long as the project lies where it was written. For one that you started in LosslessCut, `mm cut` takes the indexed video of that name, when the index holds just one.
 
 A clip is named `<video>-<from>-<to>`, as LosslessCut names it, with the rank of the hit in front: `02_2M4A8050-00.01.12.345-00.01.20.678.MP4`. So a folder sorts best match first. A clip that fails, a clip whose name is taken or a project that cannot be read does not stop the rest.
 
@@ -28,7 +28,7 @@ After every default or `--re-encode` cut, `mm cut` checks that the picture begin
 
 ## One video instead of clips: `--join`
 
-`mm cut PROJECT.llc --join` writes all the parts of a project one after the other into one video, named after the project: `2M4A8050-kong-vault.llc` becomes `2M4A8050-kong-vault.MP4`. With `make`: `make cut PROJECT=… ARGS=--join`.
+`mm cut PROJECT.llc --join` writes all the parts of a project one after the other into one video, named after the project: `2M4A8050-kong-vault.llc` becomes `2M4A8050-kong-vault.MP4`. A project with the name of its video, `2M4A8050.llc`, becomes `2M4A8050-joined.MP4`. With `make`: `make cut PROJECT=… ARGS=--join`.
 
 The parts follow each other as in the source, whatever their order in the project, and where two overlap the moment is in the video once. Every part is cut like the default clip, on the exact frame, so `--join` goes with neither `--no-smart` nor `--re-encode`. When one part cannot be cut, nothing is written.
 

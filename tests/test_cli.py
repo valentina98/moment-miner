@@ -314,6 +314,40 @@ def test_the_clips_of_a_stopped_cut_are_no_footage(tmp_path, synthetic_video, mo
 
 
 @requires_ffmpeg
+def test_a_cut_stopped_when_a_clip_just_got_its_name_keeps_it_noted(tmp_path, synthetic_video,
+                                                                    monkeypatch):
+    from moment_miner import export
+
+    data_dir, folder, rename = _indexed(tmp_path, synthetic_video), synthetic_video.parent, os.rename
+
+    def stopped_right_after(part, out):
+        rename(part, out)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(export.os, "rename", stopped_right_after)
+        cut = _mm(data_dir, "cut", str(_project_of_three(synthetic_video)), "-o", str(folder), "--no-smart")
+    clips = list(folder.glob("test_video-*.mp4"))
+    assert cut.exit_code == 1 and len(clips) == 1
+    assert str(clips[0]) in Manifest(data_dir / "manifest.db").exported()
+
+
+@requires_ffmpeg
+def test_a_search_that_cannot_note_its_project_writes_it_and_says_so(tmp_path, synthetic_video,
+                                                                      monkeypatch):
+    import sqlite3
+
+    def full(*_):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    data_dir, out = _indexed(tmp_path, synthetic_video), tmp_path / "projects"
+    monkeypatch.setattr(Manifest, "add_project", full)
+    r = _mm(data_dir, "search", "pattern", "--backend", "mock", "-o", str(out))
+    assert r.exit_code == 0 and "cannot be noted in the data folder (database or disk is full)" in r.output
+    assert len(list(out.glob("*.llc"))) == 1
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("join, written", [((), 1), (("--join",), 0)])
 def test_a_clip_that_cannot_be_noted_is_not_written(tmp_path, synthetic_video, monkeypatch,
                                                     join, written):
@@ -1066,6 +1100,59 @@ def test_index_refuses_another_folder_at_the_place_of_the_first(mounted):
                 in refused.output)
     again = mounted.index("2025")
     assert again.exit_code == 0 and "'indexed': 0" in again.output
+
+
+@requires_ffmpeg
+def test_a_search_with_another_folder_names_the_one_of_the_index(mounted):
+    mounted.index("2025")
+    for command in (["search", "pattern"], ["serve"]):
+        refused = mounted.mm("2026", *command, "--backend", "mock")
+        assert refused.exit_code == 1
+        assert ("made from /footage/2025, and 2 of its video(s) are not in /footage/2026"
+                in refused.output and "export VIDEOS=/footage/2025" in refused.output)
+    assert mounted.mm("2025", "search", "pattern", "--backend", "mock").exit_code == 0
+    # The same videos in another folder are the same footage, and that is not checked again.
+    shutil.copytree(mounted.root / "2025", mounted.root / "moved")
+    again = mounted.mm("moved", "search", "pattern", "--backend", "mock", "-o", str(mounted.root / "out"))
+    assert again.exit_code == 0, again.output
+    assert Manifest(mounted.data / "manifest.db").footage_folder(str(mounted.root / "videos")) == "/footage/moved"
+
+
+@requires_ffmpeg
+def test_a_corrected_project_is_not_cut_from_the_same_name_in_another_folder(mounted):
+    """LosslessCut exports a project with the bare name of its video."""
+    import json5
+    out = mounted.root / "clips"
+    mounted.index("2025")
+    assert mounted.mm("2025", "search", "pattern", "--backend", "mock", "-o", str(out)).exit_code == 0
+    project = out / "cam-pattern.llc"
+    project.write_text(json.dumps({**json5.loads(project.read_text()), "mediaFileName": "cam.mp4"}))
+    refused = mounted.mm("2026", "cut", str(project), "-o", str(out), "--no-smart")
+    assert refused.exit_code == 1 and "name its footage folder with VIDEOS" in refused.output
+    assert mounted.mm("2025", "cut", str(project), "-o", str(out), "--no-smart").exit_code == 0
+
+
+@requires_ffmpeg
+def test_a_search_never_takes_the_project_of_another_video_for_its_own(tmp_path, synthetic_video):
+    """Cameras use the same names again in each folder: the second search gives
+    its project a number, and each one is cut from its own video."""
+    import json5
+    data_dir, out = tmp_path / "mm_data", tmp_path / "clips"
+    content = synthetic_video.read_bytes()
+    for trip in ("trip1", "trip2"):
+        (tmp_path / trip).mkdir()
+        (tmp_path / trip / "cam.mp4").write_bytes(content + trip.encode())
+        assert _mm(data_dir, "index", str(tmp_path / trip), "--backend", "mock", "--no-asr",
+                   "--no-estimate").exit_code == 0
+        _mm(data_dir, "search", "pattern", "--backend", "mock", "-o", str(out))
+    projects = [out / "cam-pattern.llc", out / "cam-pattern_2.llc"]
+    assert sorted(out.iterdir()) == projects
+    for project, trip in zip(projects, ("trip1", "trip2")):
+        saved = json5.loads(project.read_text())
+        assert saved["mediaFileName"] == f"../{trip}/cam.mp4"
+        project.write_text(json.dumps({**saved, "mediaFileName": "cam.mp4"}))
+        cut = _mm(data_dir, "cut", str(project), "-o", str(out / trip), "--no-smart")
+        assert cut.exit_code == 0 and f"<- {tmp_path / trip / 'cam.mp4'}" in cut.output
 
 
 @requires_ffmpeg

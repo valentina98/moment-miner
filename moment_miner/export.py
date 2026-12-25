@@ -2,6 +2,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 from collections import defaultdict
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
@@ -673,12 +674,14 @@ def shift_timecode(timecode: str, fps: float, seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}{';' if drop else ':'}{f:02d}"
 
 
-def write_llc_projects(hits: list[dict], out_dir: str | Path,
-                       query: str) -> tuple[list[str], list[str]]:
+def write_llc_projects(hits: list[dict], out_dir: str | Path, query: str,
+                       manifest=None) -> tuple[list[str], list[str]]:
     """One LosslessCut project per video, `<video>-<query>.llc`, its hits as
     cut segments, in rank order of the list given. The spans are written as
     given, so what LosslessCut shows is what `mm cut` cuts. Returns
     (written, taken): a project whose file already exists is skipped.
+    `manifest` notes which video each one is for, and a name that stands for
+    another video gets a number.
 
     LosslessCut resolves media as path.join(dirname(project), mediaFileName)
     with no sanitization, so mediaFileName is the relative path from out_dir
@@ -692,10 +695,19 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path,
     written: list[str] = []
     taken: list[str] = []
     for path, video_hits in by_video.items():
-        out = project_file(out_dir, f"{Path(path).stem}-{slug(query)}", lambda p: str(p) in written)
+        video_id = video_hits[0][1].get("video_id")
+        out = project_file(out_dir, f"{Path(path).stem}-{slug(query)}",
+                           lambda p: str(p) in written or manifest is not None and p.exists()
+                           and manifest.written_for(p) not in (None, video_id))
         if out.exists():
             taken.append(str(out))
             continue
+        if manifest is not None:
+            try:
+                manifest.add_project(out, video_id, path)
+            except sqlite3.Error as e:
+                click.echo(f"{on_host(out)} cannot be noted in the data folder ({e}): after an export from "
+                           "LosslessCut, `mm cut` finds its video only by the name", err=True)
         write_project(out, path, [
             {"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
             for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])])
@@ -768,30 +780,24 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float, str
     return video, segments
 
 
-def open_project(project: str | Path, find: Callable[[str | Path, str], str | None] | None = None
+def open_project(project: str | Path, find: Callable[[str | Path, str], str] | None = None
                   ) -> tuple[str, list[tuple[float, float, str]]]:
     """`read_project`, with the video checked and every segment's end known.
-    `find(project, video)` says which video a project means that names one in
-    its own folder, because LosslessCut exports a project with the video's bare
-    name."""
+    `find(project, video)` says which video a project means that names this one,
+    because LosslessCut exports a project with the video's bare name."""
     named, segments = read_project(project)
-    beside = os.path.dirname(on_host(named)) == os.path.dirname(on_host(project))
+    video = named
     try:
-        video = find(project, named) if find and beside else named
-    except OSError as e:
-        raise click.ClickException(
-            f"{on_host(project)}: its video {on_host(named)} cannot be read ({e})") from e
-    if not video or not os.path.isfile(video):
-        why = ("is another one than it was written for" if os.path.isfile(named)
-               else "is not there" + (", and the index has no single video of that name within "
-                                      "reach; plug in its drive, or export the project into the "
-                                      "folder of its video" if find and beside else ""))
-        raise click.ClickException(f"{on_host(project)}: its video {on_host(named)} {why}")
-    try:
+        if find:
+            video = find(project, named)
+        elif not os.path.isfile(video):
+            raise FileNotFoundError(f"its video {on_host(video)} is not there; plug in its drive")
         info = probe(video)
         duration = info["duration"] or last_packet(video) - info["start_time"]
         if duration == math.inf:
             raise RuntimeError("it does not say when its frames are shown")
+    except FileNotFoundError as e:
+        raise click.ClickException(f"{on_host(project)}: {e}") from e
     except Exception as e:
         raise click.ClickException(
             f"{on_host(project)}: its video {on_host(video)} cannot be read ({e})") from e
@@ -835,7 +841,8 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
 
 def join_project(project: str | Path, out_dir: str | Path, find=None,
                  note=None) -> tuple[str, str, list[tuple[float, float]]]:
-    """Write a project's segments as one video, `<project><ext>`, cut as
+    """Write a project's segments as one video, `<project><ext>`, or
+    `<project>-joined<ext>` when the source itself has that name, cut as
     `cut_project` cuts by default. They follow each other as in the source,
     and where two overlap, as widened search hits can, the moment is in it
     once. One segment that cannot be cut ends it, so a joined video never
@@ -847,7 +854,11 @@ def join_project(project: str | Path, out_dir: str | Path, find=None,
             raise click.ClickException(
                 f"{on_host(project)}: nothing to cut from {start:.3f} to {end:.3f} s")
     parts = merge_spans((start, end) for start, end, _ in segments)
-    out = str(output_folder(out_dir) / (Path(project).stem + Path(video).suffix))
+    name = Path(project).stem + Path(video).suffix
+    if name == Path(video).name:
+        # Beside its project it would stand for the source in the next cut.
+        name = f"{Path(project).stem}-joined{Path(video).suffix}"
+    out = str(output_folder(out_dir) / name)
     with _new_clip(out, note) as part:
         try:
             smart_cut(video, parts, part)

@@ -11,7 +11,7 @@ This page takes you from an empty Windows 10 or 11 computer to clips cut out of 
 | Free disk space | about 15 GB on drive C:, and room for the clips |
 | Internet | about 4 GB of downloads, once |
 | Time to install | about an hour with one restart, mostly waiting (estimate) |
-| Time to prepare your videos | two to four times their length on a laptop without a special graphics card, more when people speak in them; one hour of video needs two to five hours |
+| Time to prepare your videos | 1.3 to 2.5 times their length on a laptop without a special graphics card. When people speak in them, add about 1.2 times their length. One hour of video needs one and a half to four hours |
 
 ## Install, once
 
@@ -60,7 +60,7 @@ The last line downloads about 0.8 GB and takes about 15 minutes (measured on a b
 $env:VIDEOS = "C:\Users\Anna\My Videos"
 ```
 
-Nothing is printed. To copy a folder's path, hold Shift, right-click the folder in Explorer and choose *Copy as path*; it comes with its own quotes. For a first try, make a folder with copies of a few short videos: five minutes of video are ready in 10 to 20 minutes.
+Nothing is printed. To copy a folder's path, hold Shift, right-click the folder in Explorer and choose *Copy as path*; it comes with its own quotes. For a first try, make a folder with copies of a few short videos: five minutes of video are ready in 7 to 20 minutes.
 
 **8. Index the videos.** The program looks at every video in the folder once and remembers what is in it.
 
@@ -149,7 +149,7 @@ The place beside your video folder cannot be written, for example on a read-only
 
 ### `its video … is not there`, or `File … does not exist`
 
-The video or its project belongs to another folder than the one in `$env:VIDEOS`. Set `$env:VIDEOS` to that folder and search again. If you typed the path yourself, compare it with the `project:` line: capital letters count. If the folder is right and the message speaks of `no single video of that name`, another folder of yours holds a video of the same name: in LosslessCut, export the project into the folder of its video.
+The video or its project belongs to another folder than the one in `$env:VIDEOS`. Set `$env:VIDEOS` to that folder and search again. If you typed the path yourself, compare it with the `project:` line: capital letters count. If the folder is right and the message says that the project `holds only the video's name`, another folder of yours holds a video of the same name: in LosslessCut, export the project into the folder of its video.
 
 ### `'roll' is not recognized as an internal or external command`
 

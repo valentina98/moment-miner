@@ -70,7 +70,7 @@ For the others, and to see every option, open a shell in the container with `mak
 
 A paid command needs an API key, `--allow-paid` and a limit, `--paid-budget-usd`. The key is `ANTHROPIC_API_KEY` for the default model, `OPENAI_API_KEY` with `--model gpt-6-luna` (`--rerank-model gpt-6-luna` for a search), or `TYPESAFE_API_KEY` for `--ranker jev`. It says what it will buy and waits for a yes; `--yes` skips the question. `mm search --rerank` spends about $0.0005 with the default model and does not ask. For `make`, keys go into `.env`; copy `.env.example`.
 
-`make serve` answers on port 7700: `curl "localhost:7700/search?q=kong+vault&k=5"`. It asks for no password and listens to the whole network, so run it only where you trust everyone.
+`make serve` answers on port 7700: `curl "localhost:7700/search?q=kong+vault&k=5"`. `k` goes up to 100. It asks for no password and listens to the whole network, so run it only where you trust everyone.
 
 ## Profiles
 
@@ -135,7 +135,7 @@ How to write labels that give an honest score: [docs/labels.md](docs/labels.md).
 - A second look at the best hits by a vision model ([#88](https://github.com/valentina98/moment-miner/issues/88))
 - Half-price batches for GPT models ([#89](https://github.com/valentina98/moment-miner/issues/89)), and captions from Gemini ([#90](https://github.com/valentina98/moment-miner/issues/90))
 - Vertical videos in their own shape; today they are squashed to 16:9 ([#39](https://github.com/valentina98/moment-miner/issues/39))
-- Search by an example clip
+- Search by an example clip on its own; `--example` takes a LosslessCut project of an indexed video
 
 ## Tests
 

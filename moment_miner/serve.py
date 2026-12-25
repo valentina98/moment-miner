@@ -6,10 +6,12 @@ from urllib.parse import parse_qs, urlparse
 import click
 
 from .embeddings.base import EmbeddingBackend
+from .hostpaths import on_host
 from .search import search as run_search
 from .store import SegmentStore
 
 RESULT_FIELDS = ("path", "t0", "t1", "score", "captions")
+MAX_K = 100
 
 
 def make_server(
@@ -45,16 +47,21 @@ def make_server(
                 if not query:
                     self._json(400, {"error": "missing query parameter q"})
                     return
-                k = int(params.get("k", ["10"])[0])
+                k = params.get("k", ["10"])[0]
+                # One request holds the lock, and a large k reads the whole index.
+                if not (k.isdecimal() and len(k) <= 3 and 1 <= int(k) <= MAX_K):
+                    self._json(400, {"error": f"k must be a whole number from 1 to {MAX_K}"})
+                    return
                 try:
                     with lock:
-                        hits = run_search(query, backend, store, k=k, axes=axes)
+                        hits = run_search(query, backend, store, k=int(k), axes=axes)
                 except click.ClickException as e:  # nothing is indexed yet
                     self._json(503, {"error": e.message})
                     return
                 self._json(200, {
                     "query": query,
-                    "results": [{f: h.get(f) for f in RESULT_FIELDS} for h in hits],
+                    "results": [{**{f: h.get(f) for f in RESULT_FIELDS}, "path": on_host(h["path"])}
+                                for h in hits],
                 })
             else:
                 self._json(404, {"error": "not found"})

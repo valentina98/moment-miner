@@ -10,7 +10,7 @@ import sqlite3
 import time
 from statistics import mode
 from importlib.resources import files as pkg_files
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import click
@@ -521,6 +521,23 @@ def _check_footage_folder(manifest, data_dir, folder):
         return
 
 
+def _refuse_other_footage(manifest, data_dir):
+    """For what names indexed videos: with another folder at the place of theirs,
+    the files it names are not there or hold something else."""
+    for place, source in shared_places():
+        made_from = manifest.footage_folder(place)
+        if made_from in (None, source):
+            continue
+        if others := _not_there(manifest, data_dir, place):
+            raise click.ClickException(
+                f"this index was made from {made_from}, and {len(others)} of its video(s) are not "
+                f"in {source}. Name the first with VIDEOS: `export VIDEOS={made_from}`. If it was "
+                "moved, `make index` with its new place says what to do.")
+        # Moved with all its videos: the next search need not read them again.
+        with suppress(sqlite3.Error):
+            manifest.set_footage_folder(place, source)
+
+
 def _forget_missing(manifest, counts, data_dir, folder) -> set[str]:
     """Drop videos whose file is gone, unless every one under FOLDER is gone;
     then return them.
@@ -961,6 +978,8 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
                                         paid_budget_usd=paid_budget_usd, **CLIENT)
         except ValueError as e:
             raise click.BadParameter(str(e), param_hint="--rerank-model") from e
+    manifest = Manifest(data_dir / "manifest.db")
+    _refuse_other_footage(manifest, data_dir)
     # Examples are vectors of the index already, so no model has to load.
     be = None if examples else get_backend(backend)
     store = SegmentStore(data_dir, be.name if be else backend)
@@ -969,7 +988,6 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         from .export import open_project
 
         query = f"like {Path(examples[0]).stem}"
-        manifest = Manifest(data_dir / "manifest.db")
         for project in examples:
             video, segments = open_project(project, manifest.find_video)
             # By content, because cameras use the same file names again.
@@ -1014,7 +1032,6 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         if n := store.lacking(part):
             click.echo(f"left out: {n} segment(s) indexed before the index held {part!r}; "
                        "`mm index` on their footage adds it from the stored captions", err=True)
-    manifest = Manifest(data_dir / "manifest.db")
     for h in hits:
         row = manifest.video(h["path"])
         h["t0"] = max(0.0, h["t0"] - pad)
@@ -1038,7 +1055,8 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         return
     if output:
         guard.output(output)
-    written, taken = write_llc_projects(hits, output or _cut_dir(data_dir, slug(query)), query)
+    written, taken = write_llc_projects(
+        hits, output or _cut_dir(data_dir, slug(query)), query, manifest)
     for f in written:
         click.echo(f"project: {on_host(f)}", err=as_json)
     _end_run(taken=taken)
@@ -1055,7 +1073,8 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
                    "recoding and starts at the keyframe before (up to ~1 s early).")
 @click.option("--join", is_flag=True,
               help="Write one video per project, <project>.<ext>, that holds all its "
-                   "segments one after the other, instead of a clip for each.")
+                   "segments one after the other, instead of a clip for each. "
+                   "<project>-joined.<ext> when the source itself has that name.")
 @click.option("--re-encode", "re_encode", is_flag=True,
               help="Encode each whole clip again, exact at both ends. Every "
                    "setting below defaults to the source's own; timecode and "
@@ -1117,7 +1136,8 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             yield
         except BaseException:
             # A video that gets this name later is no clip of ours.
-            if new:
+            # It has its name already when the run was stopped right after.
+            if new and os.path.exists(written):
                 manifest.forget_export(clip)
             raise
 
@@ -1407,6 +1427,7 @@ def serve(data_dir, host, port, backend):
     from .embeddings import get_backend
     from .serve import make_server
 
+    _refuse_other_footage(Manifest(data_dir / "manifest.db"), data_dir)
     be = get_backend(backend)
     store = SegmentStore(data_dir, be.name)
     be.embed_text(["warmup"])
