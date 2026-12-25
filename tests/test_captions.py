@@ -168,7 +168,7 @@ def test_a_caption_is_kept_the_moment_it_is_bought(tmp_path):
     CaptionCache(tmp_path / "data").put("a:0.0", 0.0, 8.0, parse_axes("cached", GENERAL), "m")
     import sqlite3
     other = sqlite3.connect(str(tmp_path / "data" / "captions.db"))
-    assert other.execute("SELECT action FROM captions").fetchall() == [("cached",)]
+    assert ("action", "cached") in other.execute("SELECT axis, value FROM captions").fetchall()
     assert CaptionCache(tmp_path / "data").get({"id": "a:0.0", "t1": 8.0})["action"] == "cached"
     assert CaptionCache(tmp_path / "data").get({"id": "a:4.0", "t1": 12.0}) is None
 
@@ -206,6 +206,66 @@ def test_caption_sets_are_kept_apart(tmp_path):
     trial.put("a:0.0", 0.0, 8.0, parse_axes("two", GENERAL), "m")
     assert CaptionCache(tmp_path / "data").get({"id": "a:0.0", "t1": 8.0})["action"] == "one"
     assert trial.sets() == [("default", 1), ("trial", 1)]
+
+
+def test_a_caption_is_a_row_per_axis_and_per_thing_and_a_new_one_replaces_them_all(tmp_path):
+    cache = CaptionCache(tmp_path)
+
+    def rows():
+        return cache.conn.execute("SELECT axis, item, value FROM captions ORDER BY rowid").fetchall()
+
+    cache.put("a:0.0", 0.0, 8.0, parse_axes("climbing, a man, old fort, sunny, tower,rope, tower",
+                                            GENERAL), "m")
+    assert [tuple(r) for r in rows()] == [
+        ("action", 0, "climbing"), ("who", 0, "a man"), ("scene", 0, "old fort"),
+        ("light", 0, "sunny"), ("things", 0, "tower"), ("things", 1, "rope"), ("things", 2, "tower")]
+    assert cache.get({"id": "a:0.0", "t1": 8.0})["things"] == "tower, rope, tower"
+    cache.put("a:0.0", 0.0, 8.0, parse_axes("vault, a man, park, night, a kong, clean",
+                                            prompt_axes(load_prompt("parkour"))), "m")
+    assert [tuple(r) for r in rows()] == [
+        ("action", 0, "vault"), ("who", 0, "a man"), ("scene", 0, "park"),
+        ("light", 0, "night"), ("move", 0, "a kong, clean")]
+
+
+def test_captions_of_another_layout_are_refused_in_one_line(tmp_path):
+    from click.testing import CliRunner
+
+    from moment_miner.cli import main
+
+    with contextlib.closing(sqlite3.connect(tmp_path / "captions.db")) as db, db:
+        db.execute("CREATE TABLE captions (caption_set TEXT, id TEXT, video_id TEXT, action TEXT)")
+    for command in (["status"], ["index", str(tmp_path), "--backend", "mock"]):
+        result = CliRunner().invoke(main, ["--data-dir", str(tmp_path), *command])
+        assert result.exit_code == 1 and "captions.db: its table has no column `axis`" in result.output
+        assert "Error: " in result.output and isinstance(result.exception, SystemExit)
+
+
+def test_an_axis_no_longer_in_use_stays_out_of_search_until_it_is_deleted(tmp_path):
+    from click.testing import CliRunner
+
+    from moment_miner.captions import search_fields
+    from moment_miner.cli import main
+
+    cache, segment = CaptionCache(tmp_path), {"id": "a:0.0", "t1": 8.0}
+    axes = {**parse_axes("toast, a man, hall, indoors, table", GENERAL), "mood": "cheerful"}
+    for name in ("default", "trial"):
+        CaptionCache(tmp_path, name).put("a:0.0", 0.0, 8.0, axes, "m")
+    assert cache.get(segment) == axes
+    assert search_fields(axes) == ("toast, a man, hall, indoors, table", {"move": ""})
+    cache.export(tmp_path / "all.csv")
+    [row] = csv.DictReader((tmp_path / "all.csv").open())
+    assert row["mood"] == "cheerful" and "cheerful" not in row["caption"]
+
+    def drop(*args, answer=None):
+        return CliRunner().invoke(main, ["--data-dir", str(tmp_path), "caption-drop", *args],
+                                  input=answer)
+
+    in_use = drop("light", "--yes")
+    assert in_use.exit_code == 1 and "unused: mood" in in_use.output
+    assert drop("mood", answer="n\n").exit_code == 1 and "mood" in cache.get(segment)
+    assert "deleted: 'mood' from 2 caption(s)" in drop("mood", answer="y\n").output
+    del axes["mood"]
+    assert cache.get(segment) == CaptionCache(tmp_path, "trial").get(segment) == axes
 
 
 def test_an_exported_set_has_every_column_but_the_set(tmp_path):
@@ -1208,10 +1268,10 @@ def test_shipped_prompts_ask_the_general_core_word_for_word_then_their_own_axes(
         assert f"the {['four', 'five', 'six'][len(asked) - 4]} parts" in text, name
 
 
-def test_an_axis_the_prompt_does_not_ask_is_empty_and_left_out_of_the_text():
+def test_an_axis_the_prompt_does_not_ask_has_no_value():
     parkour = prompt_axes(load_prompt("parkour"))
     axes = parse_axes("jump over a wall, a man, skate park, sunny, kong vault", parkour)
-    assert axes["move"] == "kong vault" and axes["things"] == ""
+    assert axes["move"] == "kong vault" and "things" not in axes
     assert joined(axes) == "jump over a wall, a man, skate park, sunny, kong vault"
     assert fills_axes("jump over a wall, a man, skate park, sunny, none", parkour)
     assert not fills_axes("jump over a wall, a man, skate park, sunny", parkour)
@@ -1263,7 +1323,11 @@ def test_clip_level_axes_are_voted_over_the_clip(tmp_path):
         sc.put(f"vid:{i}.0", float(i), float(i) + 8,
                {"action": f"move {i}", "who": "one person",
                 "scene": scene, "light": light, "things": "bench"}, "mock")
+    # One whose prompt asked for no light gets the clip's too.
+    sc.put("vid:3.0", 3.0, 11.0, {"action": "move 3", "scene": "a park"}, "mock")
     sc.vote("vid")
+    assert sc.get({"id": "vid:3.0", "t1": 11.0}) == {
+        "action": "move 3", "scene": "a park", "light": "sunny"}
     assert [sc.get({"id": f"vid:{i}.0", "t1": i + 8.0})["light"] for i in range(3)] == ["sunny"] * 3
     # The window-level axes are untouched.
     assert [sc.get({"id": f"vid:{i}.0", "t1": i + 8.0})["action"] for i in range(3)] == [
@@ -1316,24 +1380,20 @@ def test_a_video_captioned_over_two_runs_is_voted_on_as_a_whole(tmp_path, synthe
 
 @requires_ffmpeg
 def test_only_the_default_set_feeds_search(tmp_path, synthetic_video):
-    from moment_miner.store import AxisStore
     from moment_miner.indexer import caption_indexed
 
     manifest, store = _indexed(tmp_path, synthetic_video)
     data = tmp_path / "data"
-    axis_store = AxisStore(data)
     caption_indexed(manifest, store, Recording(), synthetic_video.parent,
-                    data_dir=data, axis_store=axis_store, log=lambda *a: None)
-    axes_before = sorted(axis_store.all(), key=lambda r: r["id"])
+                    data_dir=data, log=lambda *a: None)
 
     counts = caption_indexed(manifest, store, Recording("backflip off a wall"),
                              synthetic_video.parent, data_dir=data, caption_set="trial",
-                             axis_store=axis_store, log=lambda *a: None)
+                             log=lambda *a: None)
 
     assert counts["captioned"] == 2
     assert all(r["action"] == "backflip off a wall" for r in CaptionCache(data, "trial").rows())
     assert len(_fts(store, "kong")) == 2 and _fts(store, "backflip") == []
-    assert sorted(axis_store.all(), key=lambda r: r["id"]) == axes_before
 
 
 class NamesTheMove(MockCaptionBackend):

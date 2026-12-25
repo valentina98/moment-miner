@@ -40,6 +40,7 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 | `mm shorten FOLDER` | write a project with only the parts worth keeping for each video, and list the videos that could go ([shortening](docs/shorten.md)) |
 | `mm caption-compare SET SET…` | show several caption sets side by side for judging |
 | `mm caption-export [SET]` | write a caption set as a CSV file |
+| `mm caption-drop AXIS` | delete a caption part that is no longer in use ([captions](docs/captions.md#where-captions-live)) |
 | `mm annotate FOLDER` | write down by hand which moment answers which query, for `mm eval` ([labels](docs/labels.md)) |
 | `mm eval` | score search against those labels |
 | `mm probe PROMPTS` | try your own prompts against the captions; paid with `--ranker jev` ([probe](docs/probe.md)) |

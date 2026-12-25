@@ -26,7 +26,7 @@ from .marks import (COLS, MAX_GRIDS, NOTHING_PROMPT, PROMPT, TILE_W, MarkStore, 
 from .marks import still_times as mark_times
 from .motion import moving_fraction
 from .probe import last_frame_end, probe
-from .store import AxisStore, SegmentStore
+from .store import SegmentStore
 
 DEFAULT_WIN = 8.0
 DEFAULT_STRIDE = 4.0
@@ -140,7 +140,6 @@ def index_pending(
     stride: float = DEFAULT_STRIDE,
     frames_per_window: int = DEFAULT_FRAMES_PER_WINDOW,
     captions: CaptionCache | None = None,
-    axis_store: AxisStore | None = None,
     folder=None,
     failed: dict[str, str] | None = None,
     max_duration: float | None = None,
@@ -242,7 +241,7 @@ def index_pending(
             if (now.st_size, now.st_mtime) != (row["size"], row["mtime"]):
                 raise RuntimeError("the file changed while it was read")
             if captions is not None:
-                _fill_captions(manifest, captions, axis_store, path, rows)
+                _fill_captions(manifest, captions, rows)
             manifest.forget_settings(path, backend.name)
             store.delete_path(path)
             store.add(rows)
@@ -269,8 +268,6 @@ def index_pending(
             counts["errors"] += 1
     if counts["segments"]:
         store.rebuild_fts()
-        if axis_store is not None:
-            axis_store.compact()
     return counts
 
 
@@ -326,60 +323,37 @@ def _take_caption(manifest: Manifest, row: dict, axes: dict) -> bool:
     return True
 
 
-def _fill_captions(manifest: Manifest, cache: CaptionCache, axis_store: AxisStore | None,
-                   path: str, rows: list[dict]) -> list[dict]:
-    """Put the stored captions of one video into its segments' rows and into
-    `axis_store`; returns the rows this changed, which are not written here."""
-    axis_rows, changed = [], []
-    for r in rows:
-        axes = cache.get(r)
-        if axes is None:
-            continue
-        if _take_caption(manifest, r, axes):
-            changed.append(r)
-        axis_rows.append({"id": r["id"], "path": path, "t0": r["t0"], "t1": r["t1"], **axes})
-    if axis_store is not None:
-        # Without a caption for these spans, the video's axes belong to the
-        # segments another model shows and stay.
-        axis_store.delete_path(path, keep_video=None if axis_rows else rows[0]["video_id"])
-        axis_store.add(axis_rows)
-    return changed
+def _fill_captions(manifest: Manifest, cache: CaptionCache, rows: list[dict]) -> list[dict]:
+    """Put the stored captions into their segments' rows; returns the rows this
+    changed, which are not written here."""
+    return [r for r in rows if (axes := cache.get(r)) is not None
+            and _take_caption(manifest, r, axes)]
 
 
 def refresh_segments(manifest: Manifest, store: SegmentStore, cache: CaptionCache | None,
-                     axis_store: AxisStore, folder) -> int:
+                     folder, first_speech=frozenset()) -> int:
     """Put the captions and the speech stored since into the segments of the
-    videos under `folder` that lack them, and their axes back into `axis_store`:
-    every embedding model shares the three, so a run with another one changes
-    them. Returns how many segments changed."""
+    videos under `folder` that lack them: every embedding model shares the two,
+    so a run with another one changes them. The videos in `first_speech` had no
+    speech before. Returns how many segments changed."""
     if not store.count():
         return 0
-    held = defaultdict(dict)
-    for a in axis_store.all():
-        held[a["path"]][a["id"], a["t1"]] = a
-    n, axes_changed = 0, False
-    for path, rows in _indexed_videos(manifest, store, folder, lambda *_: None,
-                                      copies=True).items():
-        changed = []
-        if cache is not None:
-            captioned = {(r["id"], r["t1"]) for r in rows if cache.get(r) is not None}
-            stale = bool(captioned) and captioned != set(held[path])
-            axes_changed |= stale
-            changed = _fill_captions(manifest, cache, axis_store if stale else None, path, rows)
+    n = 0
+    for rows in _indexed_videos(manifest, store, folder, lambda *_: None,
+                                copies=True).values():
+        changed = [] if cache is None else _fill_captions(manifest, cache, rows)
         for r in rows:
-            # A text stays when what follows the speech, or all of it when no
-            # speech is stored, may be a caption whose captions.db is gone.
+            # What follows the speech, or all of the text of a video without
+            # speech, may be a caption whose captions.db is gone: it stays.
             speech = manifest.transcript_between(r["video_id"], r["t0"], r["t1"])
             if not r["text"].startswith(speech):
-                caption, _ = search_fields(held[path].get((r["id"], r["t1"]), {}))
+                caption = r["text"] if r["video_id"] in first_speech else ""
                 r["text"] = f"{speech} {caption}".strip()
                 changed.append(r)
         store.set_texts(changed)
         n += len(changed)
     if n:
         store.rebuild_fts()
-    if axes_changed:
-        axis_store.compact()
     return n
 
 
@@ -428,7 +402,6 @@ def caption_indexed(
     folder,
     data_dir=None,
     caption_set: str = DEFAULT_SET,
-    axis_store: AxisStore | None = None,
     stills_per_second: float = DEFAULT_STILLS_PER_SECOND,
     force: bool = False,
     only_marked: bool = False,
@@ -583,12 +556,10 @@ def caption_indexed(
                 cache.vote(rows[0]["video_id"])
             # From the cache, because the vote changes what was bought.
             if feeds_search:
-                store.set_texts(_fill_captions(manifest, cache, axis_store, path, rows))
+                store.set_texts(_fill_captions(manifest, cache, rows))
     counts["unfilled"] = caption_backend.unfilled
     if feeds_search and (counts["captioned"] or counts["reused"]):
         store.rebuild_fts()
-        if axis_store is not None:
-            axis_store.compact()
     if refused:
         raise refused
     return counts
