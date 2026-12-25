@@ -363,7 +363,8 @@ def use_captions(manifest: Manifest, store: SegmentStore,
     changed = [r for r in rows if r["id"] in replaced and _take_caption(
         manifest, r, *cache.axes.search_fields(found.get(r["id"], {})))]
     store.set_texts(changed)
-    if changed:
+    # Without a change too: a run that was stopped may have written the texts only.
+    if segments:
         store.rebuild_fts()
     return len(found), len(rows), len(segments) - len(rows)
 
@@ -545,13 +546,13 @@ def caption_indexed(
     if to_buy or (batch and sent):
         caption_backend.preflight()
         cache.check_writable()
-        if force:
-            bought = {r["id"] for r in to_buy}
-            old = Counter(r["model"] for r in cache.rows() if r["id"] in bought)
-            if old:
-                log(f"--force replaces captions in set {caption_set!r}: "
-                    + ", ".join(f"{n} by {model}" for model, n in old.items())
-                    + "; --caption-set NAME keeps both")
+        # Without --force too: a video's last segment can have another end now.
+        bought = {r["id"] for r in to_buy}
+        old = Counter(r["model"] for r in cache.rows() if r["id"] in bought)
+        if old:
+            log(f"this replaces captions in set {caption_set!r}: "
+                + ", ".join(f"{n} by {model}" for model, n in old.items())
+                + "; --caption-set NAME keeps both")
         if confirm and to_buy:
             confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
     for b in drop_batch:
