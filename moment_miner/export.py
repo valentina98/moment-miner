@@ -4,7 +4,7 @@ import os
 import re
 from collections import defaultdict
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -77,6 +77,7 @@ def export_clip(
     smart: bool = True,
     prefix: str = "",
     encode: Encode | None = None,
+    note: Callable | None = None,
 ) -> tuple[str, float, float]:
     """Cut [start, end] of `path` into a clip, exactly; no margin is added.
     Returns (out, actual_start, actual_end).
@@ -96,6 +97,8 @@ def export_clip(
 
     `encode` re-encodes the whole clip instead, exactly at both ends; a
     ProRes clip is written as `.mov`, since MP4 cannot hold ProRes.
+
+    `note` is entered for the clip, see `_new_clip`.
     """
     source, codec = None, None
     if encode:
@@ -110,7 +113,7 @@ def export_clip(
         out = str(Path(out) / clip_name(path, start, end, prefix))
         if codec == "prores":
             out = str(Path(out).with_suffix(".mov"))
-    with _new_clip(out) as part:
+    with _new_clip(out, note) as part:
         if encode:
             _reencode(path, start, end, part, encode, source, codec)
         elif smart:
@@ -121,19 +124,24 @@ def export_clip(
 
 
 @contextmanager
-def _new_clip(out: str):
+def _new_clip(out: str, note: Callable | None = None):
     """The hidden name to write the clip `out` under, renamed once complete, so
     a crash, a kill or Ctrl+C never leaves a truncated clip that looks like a
-    result. An existing file is never replaced: NameTaken."""
+    result. An existing file is never replaced: NameTaken.
+
+    `note(part, out)` is a context the clip gets its name in, so none is ever
+    there that was not noted, and `note` can take back what it noted when the
+    clip does not appear."""
     if Path(out).exists():
         raise NameTaken(out)
     writable(out)
     part = str(Path(out).with_name(PARTIAL + Path(out).name))
     try:
         yield part
-        if Path(out).exists():
-            raise NameTaken(out)
-        os.rename(part, out)
+        with note(part, out) if note else nullcontext():
+            if Path(out).exists():
+                raise NameTaken(out)
+            os.rename(part, out)
     finally:
         if os.path.exists(part):
             os.remove(part)
@@ -583,12 +591,13 @@ def _open_project(project: str | Path, find: Callable[[str | Path, str], str | N
 
 
 def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
-                encode: Encode | None = None, find=None):
+                encode: Encode | None = None, find=None, note=None):
     """Cut every segment of a project into `out_dir`, exactly as it is.
 
     A segment whose name ends in a rank (`kong vault? #2`) gets it in front,
     `02_<video>-<from>-<to><ext>`, so a folder sorts best match first. A
     taken name or a failed cut is recorded and the next segment still runs.
+    `note` is entered for each clip, see `_new_clip`.
     Returns (written, taken, failed): written as (clip, video, start, end).
     """
     video, segments = _open_project(project, find)
@@ -601,7 +610,7 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
             if end <= start:
                 raise ValueError(f"nothing to cut from {start:.3f} to {end:.3f} s")
             out, a0, a1 = export_clip(video, start, end, str(target), smart=smart,
-                                      prefix=prefix, encode=encode)
+                                      prefix=prefix, encode=encode, note=note)
             written.append((out, video, a0, a1))
         except NameTaken as e:
             taken.append(e.path)
@@ -612,13 +621,14 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
     return written, taken, failed
 
 
-def join_project(project: str | Path, out_dir: str | Path,
-                 find=None) -> tuple[str, str, list[tuple[float, float]]]:
+def join_project(project: str | Path, out_dir: str | Path, find=None,
+                 note=None) -> tuple[str, str, list[tuple[float, float]]]:
     """Write a project's segments as one video, `<project><ext>`, cut as
     `cut_project` cuts by default. They follow each other as in the source,
     and where two overlap, as widened search hits can, the moment is in it
     once. One segment that cannot be cut ends it, so a joined video never
-    lacks a part. Returns (file, video, the parts it holds)."""
+    lacks a part. `note` is entered for the video, see `_new_clip`. Returns
+    (file, video, the parts it holds)."""
     video, segments = _open_project(project, find)
     for start, end, _ in segments:
         if end <= start:
@@ -626,7 +636,7 @@ def join_project(project: str | Path, out_dir: str | Path,
                 f"{on_host(project)}: nothing to cut from {start:.3f} to {end:.3f} s")
     parts = merge_spans((start, end) for start, end, _ in segments)
     out = str(output_folder(out_dir) / (Path(project).stem + Path(video).suffix))
-    with _new_clip(out) as part:
+    with _new_clip(out, note) as part:
         try:
             smart_cut(video, parts, part)
         except Exception as e:

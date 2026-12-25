@@ -10,6 +10,7 @@ import sqlite3
 import time
 from statistics import mode
 from importlib.resources import files as pkg_files
+from contextlib import contextmanager
 from pathlib import Path
 
 import click
@@ -1022,21 +1023,39 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
         raise click.ClickException(
             f"nothing was cut: the clips cannot be noted in {on_host(data_dir / 'manifest.db')} "
             f"({e}), and a later `mm index` would take them for footage") from e
+
+    @contextmanager
+    def note(written, clip):
+        try:
+            manifest.add_own(written)
+            new = manifest.add_export(clip)
+        except (OSError, sqlite3.Error) as e:
+            raise guard.WriteRefused(
+                f"stopped: {on_host(clip)} cannot be noted in {on_host(data_dir / 'manifest.db')} "
+                f"({e}), and a later `mm index` would take it for footage. The clips before it "
+                "are written.") from e
+        try:
+            yield
+        except BaseException:
+            # A video that gets this name later is no clip of ours.
+            if new:
+                manifest.forget_export(clip)
+            raise
+
     taken, failed = [], []
     for project in projects:
         out_dir = output or _cut_dir(data_dir, Path(project).stem)
         try:
             if join:
-                out, video, parts = join_project(project, out_dir, manifest.find_video)
-                manifest.add_export(out)
-                manifest.add_own(out)
+                out, video, parts = join_project(project, out_dir, manifest.find_video, note)
                 manifest.add_cut(video)
                 manifest.add_shorter_files(project, video, [(out, parts)])
                 click.echo(f"{on_host(out)}  <- {on_host(video)} {len(parts)} part(s), "
                            f"{fmt_ts(sum(b - a for a, b in parts))}")
                 continue
             written, project_taken, project_failed = cut_project(
-                project, out_dir, smart=smart, encode=encode, find=manifest.find_video)
+                project, out_dir, smart=smart, encode=encode, find=manifest.find_video,
+                note=note)
         except guard.WriteRefused:
             raise
         except NameTaken as e:
@@ -1046,8 +1065,6 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             failed.append(e.message)
             continue
         for out, video, a0, a1 in written:
-            manifest.add_export(out)
-            manifest.add_own(out)
             manifest.add_cut(video)
             click.echo(f"{on_host(out)}  <- {on_host(video)} {fmt_ts(a0)} - {fmt_ts(a1)}")
         # Only the default cut holds the project's exact parts in full quality.

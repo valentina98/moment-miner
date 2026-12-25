@@ -93,7 +93,7 @@ Everything goes to the data folder, `~/.mm_data` unless `mm --data-dir` (`DATA=`
 | projects, clips, pages and the list of `mm shorten` | `cuts/<name>_<timestamp>/`, or the folder of `-o` |
 
 - An existing file is never replaced. A name that is taken is skipped and listed at the end.
-- `mm index` leaves out the clips the tool cut. Leave out others with `--skip PATTERN`, written as in `.gitignore`, on every run or in a profile. The patterns for LosslessCut's own exports are `*-??.??.??.*-??.??.??.*` and `*-merged-[0-9]*`.
+- `mm index` leaves out the clips the tool cut, also those of an `mm cut` that was stopped. Leave out others with `--skip PATTERN`, written as in `.gitignore`, on every run or in a profile. The patterns for LosslessCut's own exports are `*-??.??.??.*-??.??.??.*` and `*-merged-[0-9]*`.
 - A deleted index costs a new index run. A deleted `captions.db` costs the captions again.
 - The models are kept in `~/.cache/moment-miner`, outside the data folder.
 
