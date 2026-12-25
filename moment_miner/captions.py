@@ -309,6 +309,10 @@ def resolve_api_key(env=None, *, allow_paid: bool = False,
             f"this model spends money on {name}, so it needs --allow-paid "
             "AND a --paid-budget-usd above 0 (got "
             f"allow_paid={allow_paid!r}, paid_budget_usd={paid_budget_usd!r}).")
+    if re.search(r"[^!-~]|[\"'`]", key):
+        raise MissingCaptionCredentials(
+            f"{name} holds a space, a line break, a quotation mark or another character that no "
+            "key has. Copy the key again, without anything around it.")
     return key
 
 
