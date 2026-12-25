@@ -907,6 +907,8 @@ def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_
         if alongside.unsure:
             left_out.append(f"no more captions were bought: {alongside.stopped}")
         elif lacking() or (batch and alongside.batches.rows()):
+            if paid:
+                paid.started = time.time()  # the indexing is no part of what captions take
             try:
                 result = caption_indexed(
                     Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend),

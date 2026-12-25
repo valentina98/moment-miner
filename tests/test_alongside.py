@@ -281,6 +281,26 @@ def test_waiting_for_captions_does_not_make_the_index_look_slow(archive, tmp_pat
     assert measured["segments"] == 8 and measured["seconds"] < took - 6
 
 
+def test_the_time_of_the_indexing_is_not_taken_for_that_of_the_captions(
+        archive, tmp_path, monkeypatch):
+    from moment_miner import cli
+
+    index = ["--data-dir", str(tmp_path / "data"), "index", str(archive), "--backend", "mock"]
+    calibrate._store(tmp_path / "data", "mock", calibrate._speed(100, 100.0))
+    assert CliRunner().invoke(main, [*index, "--no-asr"]).exit_code == 0
+    # As when speech is added to videos indexed earlier, for a thousand seconds.
+    later = [0]
+    monkeypatch.setattr(time, "time", lambda real=time.time: real() + sum(later))
+    monkeypatch.setattr(cli, "_index", lambda *a, real=cli._index, **k: (
+        real(*a, **k), later.append(1000))[0])
+    added = []
+    monkeypatch.setattr(calibrate, "add_paid", lambda *a, **run: added.append(run))
+    with _api(monkeypatch, _bought(CAPTION)):
+        assert _both(monkeypatch, tmp_path, archive).exit_code == 0
+    [run] = added
+    assert run["timed_stills"] == 56 and run["seconds"] < 500
+
+
 # --- in batches -----------------------------------------------------------
 
 def test_batches_are_sent_during_the_run_and_fetched_at_its_end(
