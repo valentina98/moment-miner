@@ -53,8 +53,10 @@ _PRORES_PROFILES = {"Proxy": 0, "LT": 1, "Standard": 2, "HQ": 3, "4444": 4, "444
 # the time of a frame with 3 or 6 digits, and rounding to 3 moves it this far.
 ROUNDED_S = 0.0005
 
-# The type of an H.264 frame that nothing after it reaches behind.
+# The type of an H.264 frame that nothing after it reaches behind, and those of
+# HEVC.
 IDR = 5
+HEVC_IDR = (19, 20)
 
 
 @dataclass(frozen=True)
@@ -244,11 +246,29 @@ def _mark_open_gops(container, start: float, end: float) -> None:
             gop = int(np.searchsorted(shown, t, side="right")) - 1
             if shown[gop] > end:
                 break
-            if gop > 0 and gop not in seen:
+            if gop >= 0 and gop not in seen:
                 seen.add(gop)
                 nal = get_h264_nal_unit_type(b"".join(map(bytes, annexb.filter(packet))))
                 container.gop_start_nal_types[gop] = nal
                 container.gop_has_rasl[gop] = nal != IDR and t > shown[gop]
+
+
+def _starts_clean(container, start: float, end: float) -> bool:
+    """Whether no GOP between `start` and `end` needs the one before it, as in
+    the files of most cameras."""
+    clean = {"h264": (IDR,), "hevc": HEVC_IDR}.get(container.video_stream.codec_context.name, ())
+    shown = [float(t) for t in container.gop_start_times_pts_s]
+    first = max(0, int(np.searchsorted(shown, start, side="right")) - 1)
+    return all(nal in clean
+               for nal, t in zip(container.gop_start_nal_types[first:], shown[first:]) if t < end)
+
+
+def _frames(path: str) -> int:
+    import av
+
+    with av.open(path) as video:
+        video.streams.video[0].thread_type = "AUTO"
+        return sum(1 for _ in video.decode(video=0))
 
 
 class _NoPackets:
@@ -326,15 +346,19 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
     try:
         source_codec = container.video_stream.codec_context.name
         only_keyframes = len(container.video_keyframe_indices) == len(container.video_frame_times)
+        frames = 0
         asked, spans = spans, [(exact(start), exact(end)) for start, end in spans]
         for (start, end), (a, b) in zip(spans, asked):
             # smartcut writes such a part without a picture and reports nothing.
             first, last = np.searchsorted(container.video_frame_times, [
                 start + container.start_time, end + container.start_time])
+            if end >= container.duration:  # smartcut then takes all that is left
+                last = len(container.video_frame_times)
             if first == last:
                 raise RuntimeError(f"no picture between {a:.3f} and {b:.3f} s")
-        _mark_open_gops(container, float(spans[0][0] + container.start_time),
-                        float(spans[-1][1] + container.start_time))
+            frames += int(last - first)
+        whole = [float(t + container.start_time) for t in (spans[0][0], spans[-1][1])]
+        _mark_open_gops(container, *whole)
         audio = [AudioExportSettings(codec="passthru")] * len(container.audio_tracks)
         try:
             failure = _smart_cut(
@@ -347,6 +371,11 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
                 log_level="error",
                 external_generator_factories=[keep_date],
             )
+            # smartcut loses frames of some rare kinds, such as MPEG-2 with open
+            # GOPs, and reports nothing. Counting decodes the whole clip.
+            if failure is None and not only_keyframes and not _starts_clean(container, *whole):
+                if (got := _frames(out)) != frames:
+                    failure = RuntimeError(f"{got} of {frames} frames came out")
         except Exception as exc:   # it returns some and raises others
             failure = exc
     finally:

@@ -505,3 +505,37 @@ def test_a_cut_that_smartcut_cannot_do_names_the_way_out(tmp_path):
     assert list(tmp_path.iterdir()) == [video]
     out, _, _ = export_clip(str(video), 0.52, 1.0, str(tmp_path / "clip.mov"), encode=Encode(codec="prores"))
     assert _closest(_frames(out), _frames(video)) == list(range(13, 25))
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name, start, options", [
+    ("dvd.ts", 2.48, ["-c:v", "mpeg2video", "-q:v", "2", "-g", "15", "-bf", "2"]),
+    ("refresh.mp4", 2.48, ["-c:v", "libx264", "-g", "30", "-bf", "0",
+                           "-x264-params", "intra-refresh=1"]),
+    ("short.mkv", 0, ["-c:v", "libx265", "-x265-params",
+                      "keyint=4:min-keyint=4:bframes=3:log-level=error"]),
+])
+def test_a_cut_with_missing_or_extra_frames_is_refused(tmp_path, name, start, options):
+    video = _made(tmp_path, name, *options)
+    with pytest.raises(RuntimeError, match="of 30 frames came out; try single clips with --re-encode"):
+        export_clip(str(video), start, start + 1.2, str(tmp_path / f"clip{video.suffix}"))
+    assert list(tmp_path.iterdir()) == [video]
+
+
+@requires_ffmpeg
+def test_a_cut_to_the_end_keeps_a_frame_shown_at_the_very_end(tmp_path):
+    """In AVI with B-frames the times of all frames are one frame late."""
+    video = _made(tmp_path, "old.avi", "-c:v", "mpeg4", "-bf", "2")
+    out, _, _ = export_clip(str(video), 0, 12, str(tmp_path / "clip.avi"))
+    assert len(_frames(out)) == 300
+
+
+@requires_ffmpeg
+def test_a_clip_of_a_file_that_starts_clean_is_not_decoded_again(tmp_path, monkeypatch):
+    def decoded(_):
+        raise AssertionError
+
+    monkeypatch.setattr("moment_miner.export._frames", decoded)
+    video = _made(tmp_path, "camera.mp4", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-bf", "3")
+    out, _, _ = export_clip(str(video), 0, 4.48, str(tmp_path / "clip.mp4"))
+    assert len(_frames(out)) == 112
