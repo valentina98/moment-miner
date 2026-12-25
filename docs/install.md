@@ -30,9 +30,11 @@ The GPU is found by itself.
 
 It needs `ffmpeg` and `ffprobe` on the machine, version 6.1, the one the image has, or newer.
 
+The `torch` line is for a machine without a GPU.
+
 ```bash
 python -m venv venv && . venv/bin/activate
-pip install torch --index-url https://download.pytorch.org/whl/cpu   # without a GPU
+pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-dev.txt
 pytest
 ```
