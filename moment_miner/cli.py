@@ -635,8 +635,8 @@ def _frame_size(ctx, param, value):
               help="Which index to caption. The embedding model is not loaded.")
 @click.option("--caption-set", default="default", show_default=True, callback=_set_name,
               help="Keep this pass's captions under NAME in the cache, e.g. to "
-                   "compare two prompts with `mm caption-compare default NAME`. "
-                   "Search reads only the default set.")
+                   "compare two prompts or models with `mm caption-compare "
+                   "default NAME`. Search reads one set; `mm caption-use` says which.")
 @click.option("--caption-prompt", default="general", show_default=True,
               help="Caption prompt: a name (listed below, or from the axes.yaml in "
                    "the data folder) or a file path.")
@@ -675,7 +675,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
     --caption-set leaves it as it was. Captions are cached in the data
     folder, so a segment is never bought twice.
     """
-    from .captions import BATCH_SHARE, get_caption_backend, model_price
+    from .captions import BATCH_SHARE, CaptionCache, get_caption_backend, model_price
     from .indexer import caption_indexed
 
     if batch and not model.startswith("claude-"):
@@ -705,7 +705,9 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             force=force, only_marked=only_marked, batch=batch, drop_batch=drop_batch,
             index_lock=index_lock, log=click.echo,
             confirm=paid and (lambda stills: paid.confirm(
-                f"{len(stills)} captions by {model} from {sum(stills)} stills", stills)),
+                f"{len(stills)} captions by {model} from {sum(stills)} stills"
+                + ("" if caption_set == CaptionCache(data_dir).search_set
+                   else f" for set {caption_set!r}, which search does not read"), stills)),
             answered=paid and paid.answered,
         )
     except click.Abort:
@@ -719,8 +721,9 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             paid.record()
     click.echo(f"done: {result}")
     click.echo(f"spent: ${caption_backend.spent_usd:.4f}")
-    if caption_set != "default":
-        click.echo(f"set {caption_set!r} is kept in the cache only; search reads 'default'")
+    if caption_set != (searched := CaptionCache(data_dir).search_set):
+        click.echo(f"set {caption_set!r} is kept in the cache only; search reads {searched!r} "
+                   f"until `mm caption-use {caption_set}`")
     failed = []
     if result["without_caption"]:
         failed.append(f"{result['without_caption']} segment(s) got no caption: the same command"
@@ -870,17 +873,91 @@ def caption_export(data_dir, caption_set, output):
     click.echo(f"wrote {on_host(path)} ({cache.export(path)} captions)")
 
 
-@main.command("caption-drop")
-@click.argument("axis")
-@click.option("--yes", is_flag=True, help="Delete without asking.")
+@main.command("caption-use")
+@click.argument("caption_set", callback=_set_name)
 @click.pass_obj
-def caption_drop(data_dir, axis, yes):
-    """Delete AXIS, a caption part no longer in use, from every caption set,
-    after asking.
+def caption_use(data_dir, caption_set):
+    """Let search read the captions of CAPTION_SET, and no others, from now on.
 
-    No search reads it, but it was paid for, so nothing else deletes it."""
+    Buys and deletes nothing: the set read before stays, and the same command
+    with its name goes back to it. `mm status` lists the sets. `mm eval` and
+    `mm probe` read what search reads."""
+    from .captions import DEFAULT_SET
+    from .indexer import use_captions
+
+    _alone(data_dir, "index")
+    cache = _caption_set(data_dir, caption_set, may_be_empty=caption_set == DEFAULT_SET)
+    if caption_set == cache.search_set and not cache.coming_set:
+        click.echo(f"search reads set {caption_set!r} already")
+        return
+    try:
+        cache.announce()
+        manifest = Manifest(data_dir / "manifest.db")
+        for backend in SegmentStore.backends(data_dir):
+            captioned, n, waiting = use_captions(manifest, SegmentStore(data_dir, backend), cache)
+            click.echo(f"index {backend!r}: {captioned} of {n} segments have a caption in set "
+                       f"{caption_set!r}" + (f"; {waiting} of changed videos keep their old text "
+                                             "until `mm index`" if waiting else ""))
+        cache.let_search_read()
+    except (RuntimeError, sqlite3.Error) as e:
+        raise click.ClickException(f"{e}; run the same command again") from e
+    click.echo(f"search reads set {caption_set!r}")
+
+
+def _caption_set(data_dir, caption_set, may_be_empty=False):
     from .captions import CaptionCache
 
+    cache = CaptionCache(data_dir, caption_set)
+    sets = [name for name, _ in cache.sets()]
+    if caption_set not in sets and not may_be_empty:
+        raise click.ClickException(f"no captions in set {caption_set!r}; there are: "
+                                   f"{', '.join(sets) or 'none'}")
+    return cache
+
+
+@main.command("caption-drop")
+@click.argument("axis", required=False)
+@click.option("--caption-set", default=None, callback=lambda c, p, v: v and _set_name(c, p, v),
+              help="Delete this whole set of captions instead, for example those "
+                   "of a model that turned out worse.")
+@click.option("--yes", is_flag=True, help="Delete without asking.")
+@click.pass_obj
+def caption_drop(data_dir, axis, caption_set, yes):
+    """Delete AXIS, a caption part no longer in use, from every caption set,
+    or one whole --caption-set that search does not read, after asking.
+
+    Captions were paid for, so nothing else deletes them."""
+    from .batches import Batches
+    from .captions import CaptionCache
+
+    if bool(axis) == bool(caption_set):
+        raise click.UsageError("say what to delete: either AXIS or --caption-set NAME")
+    if caption_set:
+        _alone(data_dir, "paid")
+        _alone(data_dir, "index")
+        cache = _caption_set(data_dir, caption_set)
+        if caption_set == cache.search_set:
+            raise click.ClickException(f"search reads set {caption_set!r}; `mm caption-use` with "
+                                       "another set first")
+        if cache.coming_set:
+            raise click.ClickException(f"`mm caption-use {cache.coming_set}` was stopped before "
+                                       "its end, so search finds captions of two sets; run it "
+                                       f"again, or `mm caption-use {cache.search_set}`")
+        if sent := Batches(cache).on_the_way():
+            raise click.ClickException(
+                f"{len(sent)} captions of set {caption_set!r} are on the way and will be paid for: "
+                "`mm caption --batch` with this --caption-set fetches them, --drop-batch gives "
+                "them up")
+        what = (f"set {caption_set!r}: {dict(cache.sets())[caption_set]} caption(s) by "
+                f"{', '.join(cache.models())}")
+        if not yes:
+            click.confirm(f"Delete {what}? Only buying them again brings them back.", abort=True)
+        try:
+            cache.drop_set()
+        except (RuntimeError, sqlite3.Error) as e:
+            raise click.ClickException(f"nothing was deleted: {e}") from e
+        click.echo(f"deleted: {what}")
+        return
     cache = CaptionCache(data_dir)
     unused = cache.unused_axes()
     if axis not in unused:
@@ -1471,8 +1548,14 @@ def status(data_dir, show_errors):
     if speechless:
         click.echo(f"indexed without speech: {len(speechless)} of the done videos")
     if (data_dir / CAPTIONS_DB).exists():
-        for name, n in CaptionCache(data_dir).sets():
-            click.echo(f"captions: {n} in set {name!r}")
+        cache = CaptionCache(data_dir)
+        for name, n in cache.sets():
+            by = ", ".join(CaptionCache(data_dir, name).models())
+            click.echo(f"captions: {n} in set {name!r} by {by}"
+                       + (", read by search" if name == cache.search_set else ""))
+        if cache.coming_set:
+            click.echo(f"`mm caption-use {cache.coming_set}` has not finished: search finds "
+                       "captions of two sets. Run it again if it was stopped.")
     if show_errors:
         for row in manifest.errors():
             click.echo(f"  {on_host(row['path'])}: {row['error']}")
@@ -1581,10 +1664,10 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
 
     Spends only with `--ranker jev`: one request per prompt and segment.
     """
-    from .captions import DEFAULT_SET, CaptionCache
+    from .captions import CaptionCache
     from .rankers import get_ranker
 
-    cache = CaptionCache(data_dir, caption_set or DEFAULT_SET)
+    cache = CaptionCache(data_dir, caption_set)
     if axis not in ("caption", *cache.axes.defined):
         raise click.BadParameter(f"{axis!r} is none of caption, {', '.join(cache.axes.defined)}",
                                  param_hint="--axis")
@@ -1603,8 +1686,8 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
     if not rows:
         raise click.ClickException(
             f"no captions in set {caption_set!r}; `mm status` lists the sets" if caption_set
-            else "no captions for the segments in the index — run `mm caption` first, "
-                 "or pass --captions")
+            else f"no captions for the segments in the index — run `mm caption{cache.option}` "
+                 "first, or pass --captions")
     # A segment id is a hash, which answers nothing on its own. The index
     # knows which file it came from, so a hit names a video you can open.
     names = {s["id"]: Path(s["path"]).name for s in segments}

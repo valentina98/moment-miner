@@ -46,7 +46,8 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 | `mm best VIDEO` | keep only the best part of one video ([shortening](docs/shorten.md#only-the-best-part-of-one-video)) |
 | `mm caption-compare SET SET…` | show several caption sets side by side for judging |
 | `mm caption-export [SET]` | write a caption set as a CSV file |
-| `mm caption-drop AXIS` | delete a caption part that is no longer in use ([captions](docs/captions.md#where-captions-live)) |
+| `mm caption-use SET` | let search read another caption set, for example a second model's ([captions](docs/captions.md#captions-of-two-models)) |
+| `mm caption-drop AXIS` | delete a caption part that is no longer in use ([captions](docs/captions.md#where-captions-live)), or a whole set with `--caption-set` |
 | `mm annotate FOLDER` | write down by hand which moment answers which query, for `mm eval` ([labels](docs/labels.md)) |
 | `mm eval` | score search against those labels |
 | `mm probe PROMPTS` | try your own prompts against the captions; paid with `--ranker jev` ([probe](docs/probe.md)) |

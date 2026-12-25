@@ -8,7 +8,7 @@
 make probe VIDEOS=footage/src PROMPTS=prompts.txt RANKER=laya K=3
 ```
 
-`PROMPTS` is one prompt per line, relative to the repo rather than to `VIDEOS`, which often points at an external drive. It reads the captions that search reads: the `default` set, for the segments in the index. `ARGS="--captions NAME"` reads a whole caption set instead, one written with `mm caption --caption-set NAME` (`mm status` lists them).
+`PROMPTS` is one prompt per line, relative to the repo rather than to `VIDEOS`, which often points at an external drive. It reads the captions that search reads, for the segments in the index. `ARGS="--captions NAME"` reads a whole caption set instead, one written with `mm caption --caption-set NAME` (`mm status` lists them).
 
 ```
 Pull-ups

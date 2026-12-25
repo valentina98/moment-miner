@@ -12,7 +12,7 @@ Footage without speech leaves that column empty, so the text half of the fusion 
 
 ## Where captions live
 
-`<data-dir>/captions.db`, one SQLite table for every video, with one row per part of a caption (its axes, [below](#what-the-label-carries-and-how-to-change-it)). A caption is found by its caption set and segment id. The segment id starts with a fingerprint of the video's content, so a video reached through another mount or after a rename finds its captions. Each caption is committed the moment it is bought, so a pass that stops midway, however it stops, keeps all it paid for. A **caption set** is a name: `mm caption` writes `default` unless `--caption-set NAME` names another, e.g. to try a prompt. Search reads only `default`: any other set stays in the cache and leaves the searchable text as it was; `mm caption-compare`, `mm probe --captions` and `mm caption-export` take set names, and `mm status` lists them.
+`<data-dir>/captions.db`, one SQLite table for every video, with one row per part of a caption (its axes, [below](#what-the-label-carries-and-how-to-change-it)). A caption is found by its caption set and segment id. The segment id starts with a fingerprint of the video's content, so a video reached through another mount or after a rename finds its captions. Each caption is committed the moment it is bought, so a pass that stops midway, however it stops, keeps all it paid for. A **caption set** is a name: `mm caption` writes `default` unless `--caption-set NAME` names another, e.g. to try a prompt or [a second model](#captions-of-two-models). Search reads one set, `default` until `mm caption-use` names another; the others stay in the cache and leave the searchable text as it was. `mm caption-compare`, `mm probe --captions` and `mm caption-export` take set names, and `mm status` lists them.
 
 They are separate files on purpose. **Captions are machine-written indexed content; labels are human-checked ground truth.** Scoring captions against labels written by the same model measures agreement, not accuracy, so a caption is never also the label it is scored against.
 
@@ -69,7 +69,7 @@ An axis a prompt does not ask has no value. A reply that misses an asked axis is
 
 **What the index already measures exactly does not belong in a label.** Static-vs-moving, frame rate, duration and date are numbers, held in each segment's `motion` value and the probe metadata; a caption guessing "static shot" duplicates a measurement and spends words doing it. Those are filters — the label is for what only a reader of the frames can say.
 
-**To re-evaluate the axes:** write down the queries the new task actually types, before looking at any caption; name the axis each one searches on, since an axis no caption names is a search that cannot work however good the ranker is; then change the axes and re-caption into a separate `--caption-set`, so search keeps reading `default` while the two are compared; once the new prompt wins, caption `default` with it (`--force`). Each axis costs two to four words, and a longer label dilutes every term in it. Caption sets written by different prompts are different instruments — re-run a comparison rather than reading across.
+**To re-evaluate the axes:** write down the queries the new task actually types, before looking at any caption; name the axis each one searches on, since an axis no caption names is a search that cannot work however good the ranker is; then change the axes and re-caption into a separate `--caption-set`, so search keeps reading `default` while the two are compared; once the new prompt wins, `mm caption-use` makes search read its set. Each axis costs two to four words, and a longer label dilutes every term in it. Caption sets written by different prompts are different instruments — re-run a comparison rather than reading across.
 
 ## The API key
 
@@ -110,7 +110,7 @@ make search Q="kong vault" ARGS="--rerank --rerank-model gpt-6-luna --allow-paid
 - **The key is one for OpenAI's API**, from [platform.openai.com](https://platform.openai.com/api-keys). A ChatGPT or Codex login does not work here.
 - **The budget and the question before a run are the same.** `gpt-6-luna` costs per token what Haiku 5.5 does in a request of up to 100,000 tokens, and less in a longer one, as `mm mark` sends for a long video; `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6.3-astra` cost more ([prices](https://developers.openai.com/api/docs/pricing), read 2026-12-25).
 - **How good the captions and marks are, and how many tokens a picture takes, is not measured.** The prompts were written and tested with Claude. Start with a small budget; a run that ends normally says what it spent.
-- **To compare with Claude captions you already have,** keep the new ones apart with `--caption-set gpt` and look at both with `mm caption-compare default gpt`. Without Claude captions leave `--caption-set` out, because search reads only the default set.
+- **To compare with Claude captions you already have,** keep the new ones apart with `--caption-set gpt`: see [captions of two models](#captions-of-two-models).
 - **`--batch` works only with Claude models.**
 - OpenAI [keeps what the API is sent for up to 30 days](https://developers.openai.com/api/docs/guides/your-data) to look for abuse, and does not train on it unless you agree. `mm` asks it not to store the pictures and answers beyond that.
 
@@ -171,6 +171,23 @@ The reply must be a list of parts with one best part, or, to the second question
 `mm caption --only-marked` then leaves out the segments marked not important, counted as `not_important`; despite the flag's name, a segment without a mark is captioned, because nobody judged it, and the run says how many videos have none. A cached caption is still written into its row. With `--force` as well, only the segments not marked not important are bought again. Both are off by default. `mm shorten` reads the marks too ([shortening](shorten.md)).
 
 **What is measured, and what is not.** The question and the grid were measured with Claude Haiku 5.5 on four parkour videos with 48 cuts made by hand: see [shortening](shorten.md#the-shorter-version). With the `parkour` profile, one answer for each of 17 local videos named parts to leave out in 6 of them, 144 of 1,130 s together, and none of the 12 labelled moments lost anything. That leaves 21 of 267 segments without a caption, and `mm eval` gave the same result with these labels (recall@10 0.92, MRR 0.59); a larger test is missing. `claude-haiku-4-5` is on the API's standard image tier, which shrinks each 2,574x1,440 grid to 1,456x815 before the model sees it; Claude 4.7 and later models see the grid whole. The test on the four videos used the wording without a profile. A full grid is 4,784 image tokens, about 59 a second of video; check 1c estimated the pass at about $3 per 100 h of footage at Haiku 5.5's API prices. Haiku 5.5 bills a prompt over 100,000 tokens, here a video longer than about 27 minutes, at five times that price: $0.14 instead of $0.03 for the 81 minutes one request can hold.
+
+## Captions of two models
+
+```bash
+mm caption FOLDER --model claude-sonnet-5-6 --caption-set sonnet --allow-paid --paid-budget-usd 20
+mm caption-compare default sonnet
+mm caption-use sonnet
+mm caption-use default
+mm caption-drop --caption-set sonnet
+```
+
+The second model's captions stay beside the first ones, in a set of their own. `mm caption-use sonnet` makes search read them, `mm caption-use default` goes back, and neither costs anything. `mm eval` and `mm probe` read what search reads, so the labels can say which model's captions find more.
+
+- **Search reads one set at a time.** A segment without a caption in that set is found by its picture and speech only; `mm caption-use` says how many have one, and how many segments of changed videos keep their old text until `mm index`. When it is stopped before its end, search finds captions of both sets; `mm status` says so, and the same command finishes it.
+- **New footage needs the set's name again:** `mm caption` without `--caption-set` writes `default`, also while search reads another set, and says so.
+- **Only `--force` replaces captions, and it says whose.** Without it, a segment that has a caption in the set is left alone, whichever model wrote it.
+- **`mm caption-drop --caption-set sonnet` deletes a set** after showing how many captions it holds and which model wrote them. It refuses the set that search reads, and one with captions still [on their way](#the-api-key).
 
 ## Comparing caption sets
 
