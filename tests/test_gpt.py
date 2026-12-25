@@ -58,6 +58,7 @@ def test_a_caption_is_asked_for_with_every_still_and_not_kept_by_openai():
     [request] = asked
     assert request["model"] == "gpt-6-luna" and request["store"] is False
     assert request["prompt_cache_options"] == {"mode": "explicit"}  # a write to the cache costs more
+    assert request["service_tier"] == "default"  # the project's own can cost twice as much
     [message] = request["input"]
     *stills, text = message["content"]
     assert [s["type"] for s in stills] == ["input_image"] * 2
@@ -84,7 +85,9 @@ def test_a_caption_costs_its_tokens(monkeypatch):
     (_error(400, "invalid_image"), False, "refused"),
     (_answer("", "incomplete", "max_output_tokens"), False, "cut off at 8392 tokens"),
     (_answer("", "incomplete", "content_filter"), False, "no answer .content_filter."),
-    (_refusal(), False, "no answer .refused."),
+    (_refusal(), False, "no answer .a refusal"),
+    ((200, dict(_answer("", "failed")[1], error={"code": "server_error", "message": "overloaded"})),
+     False, "no answer .overloaded."),
     ((200, dict(_answer("", "failed")[1], output=[], usage=None)), False, "no answer .failed."),
 ])
 def test_only_an_error_every_request_would_get_stops_a_run(monkeypatch, reply, stops, message):
