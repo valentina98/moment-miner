@@ -24,6 +24,7 @@ from collections import defaultdict
 from datetime import date
 from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 
 import click
 import numpy as np
@@ -93,9 +94,10 @@ OPENAI_OUT_OF_FUNDS = ("credit_balance_exhausted", "insufficient_quota",
                        "api_key_spend_limit_exceeded", "organization_usage_limit_exceeded")
 # Dollars per million input and output tokens, read 2026-12-22 from
 # https://platform.claude.com/docs/en/about-claude/pricing and 2026-12-25 from
-# https://developers.openai.com/api/docs/pricing
+# https://developers.openai.com/api/docs/pricing and
+# https://ai.google.dev/gemini-api/docs/pricing
 # A model missing here is refused: its spending could not be held to a budget.
-# revisit: Anthropic or OpenAI changes a price or releases a model
+# revisit: Anthropic, OpenAI or Google changes a price or releases a model
 PRICES = {
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-haiku-4-5": (1, 5),
@@ -117,6 +119,11 @@ PRICES = {
     "gpt-6.1-terra": (1, 5),
     "gpt-6.2-sol": (2, 10),
     "gpt-6.3-astra": (8, 40),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-3.8-flash": (1.50, 7.50),  # from 2027-01-01, until then half
+    "gemini-helium": (1.50, 7.50),
+    "gemini-4-carbon": (4, 20),
 }
 # What a request costs, reply included, when its prompt is over a length:
 # that length in tokens, then the two prices.
@@ -302,8 +309,8 @@ def resolve_api_key(env=None, *, allow_paid: bool = False,
         raise MissingCaptionCredentials(
             f"no {name}: put it in .env for `make` and `mm.cmd`, otherwise export it. Only the paid "
             "commands need it; indexing and a plain search do not. A Claude model needs "
-            "ANTHROPIC_API_KEY, a GPT model OPENAI_API_KEY; --model (--rerank-model for a "
-            "search) picks the model, such as gpt-6-luna.")
+            "ANTHROPIC_API_KEY, a GPT model OPENAI_API_KEY, a Gemini model GEMINI_API_KEY; "
+            "--model (--rerank-model for a search) picks the model, such as gpt-6-luna.")
     if not spending_allowed(allow_paid, paid_budget_usd):
         raise MissingCaptionCredentials(
             f"this model spends money on {name}, so it needs --allow-paid "
@@ -322,7 +329,9 @@ class HostedCaptionBackend(CaptionBackend):
     key_name: str
     package: str
     client_class: str
-    out_of_funds: tuple[str, ...]
+    base_url: str | None = None  # None: the package's own
+    out_of_funds: tuple[str, ...] = ()
+    bad_key: tuple[str, ...] = ()  # what an error says when its status does not
 
     @abstractmethod
     def _message(self, images, text: str) -> list[dict]:
@@ -359,7 +368,8 @@ class HostedCaptionBackend(CaptionBackend):
             key = resolve_api_key(self._env, allow_paid=self._allow_paid,
                                   paid_budget_usd=self._paid_budget_usd, name=self.key_name)
             self._client = getattr(import_module(self.package), self.client_class)(
-                api_key=key, timeout=self._timeout, max_retries=self._retries)
+                api_key=key, base_url=self.base_url, timeout=self._timeout,
+                max_retries=self._retries)
         return self._client
 
     def preflight(self) -> None:
@@ -381,14 +391,16 @@ class HostedCaptionBackend(CaptionBackend):
         api = import_module(self.package)
         try:
             yield
-        except (api.AuthenticationError, api.PermissionDeniedError) as e:
-            raise MissingCaptionCredentials(
-                f"the API refused {self.key_name} ({e}). Fix the key and run the "
-                "command again; captions and marks bought so far are kept, and --force "
-                "would buy them again.") from e
         except api.APIStatusError as e:
             # The body holds both the message and, on a monthly cap, the code.
-            if e.status_code != 402 and not any(s in str(e.body) for s in self.out_of_funds):
+            said = str(e.body)
+            if (isinstance(e, (api.AuthenticationError, api.PermissionDeniedError))
+                    or any(s in said for s in self.bad_key)):
+                raise MissingCaptionCredentials(
+                    f"the API refused {self.key_name} ({e}). Fix the key and run the "
+                    "command again; captions and marks bought so far are kept, and --force "
+                    "would buy them again.") from e
+            if e.status_code != 402 and not any(s in said for s in self.out_of_funds):
                 raise
             raise MissingCaptionCredentials(
                 f"the API credits or a spend limit ran out ({e}). Run the command again "
@@ -487,6 +499,47 @@ class GptCaptionBackend(HostedCaptionBackend):
     def _count(self, usage, model: str, share: float = 1.0) -> None:
         if usage is not None:  # None: the answer failed
             super()._count(usage, model, share)
+
+
+class GeminiCaptionBackend(HostedCaptionBackend):
+    """Hosted Gemini, through the address Google keeps for OpenAI's package.
+
+    shortcut: it has no setting for how many tokens a still counts as, 1,120 by
+    default where the least is 280; Google's own package, google-genai, has one."""
+
+    key_name = "GEMINI_API_KEY"
+    package = "openai"
+    client_class = "OpenAI"
+    base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    bad_key = ("valid API key",)  # a 400, as for a wrong request
+
+    def _message(self, images, text: str) -> list[dict]:
+        return [*({"type": "image_url",
+                   "image_url": {"url": f"data:image/jpeg;base64,{_encode(im)}"}} for im in images),
+                {"type": "text", "text": text}]
+
+    def _send(self, content: list[dict], max_tokens: int):
+        return self.client.chat.completions.create(
+            model=self.model, max_completion_tokens=max_tokens,
+            messages=[{"role": "user", "content": content}])
+
+    def _reply(self, response) -> str | None:
+        if not response.choices:
+            raise RuntimeError("the model gave no answer (refused)")
+        [choice] = response.choices
+        if choice.finish_reason == "length":
+            return None
+        if choice.finish_reason == "stop" and (text := (choice.message.content or "").strip()):
+            return text
+        raise RuntimeError(f"the model gave no answer ({choice.finish_reason})")
+
+    def _count(self, usage, model: str, share: float = 1.0) -> None:
+        # From the total, because thinking is billed as output and Google does not
+        # say whether completion_tokens holds it.
+        if usage is not None:
+            super()._count(SimpleNamespace(
+                input_tokens=usage.prompt_tokens,
+                output_tokens=usage.total_tokens - usage.prompt_tokens), model, share)
 
 
 class ClaudeCaptionBackend(HostedCaptionBackend):
@@ -599,9 +652,12 @@ def get_caption_backend(name: str, **kwargs) -> CaptionBackend:
         return ClaudeCaptionBackend(name, **kwargs)
     if name.startswith("gpt-"):
         return GptCaptionBackend(name, **kwargs)
+    if name.startswith("gemini-"):
+        return GeminiCaptionBackend(name, **kwargs)
     raise ValueError(
         f"unknown caption backend: {name!r} (use a Claude model id such as "
-        "claude-haiku-5-5, a GPT model id such as gpt-6-luna, or 'mock')"
+        "claude-haiku-5-5, a GPT one such as gpt-6-luna, a Gemini one such as "
+        "gemini-3.5-flash-lite, or 'mock')"
     )
 
 

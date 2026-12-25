@@ -95,7 +95,7 @@ def test_the_client_gets_the_key_and_a_timeout(monkeypatch):
         types.SimpleNamespace(Anthropic=FakeAnthropic),
     )
     ClaudeCaptionBackend("claude-haiku-5-5", env=KEY, **PAID).client
-    assert captured == {"api_key": "sk-test", "timeout": 60.0, "max_retries": 2}
+    assert captured == {"api_key": "sk-test", "base_url": None, "timeout": 60.0, "max_retries": 2}
 
 
 # --- captioning -----------------------------------------------------------
@@ -143,7 +143,7 @@ def test_backend_selection():
     assert isinstance(get_caption_backend("mock"), MockCaptionBackend)
     assert get_caption_backend("claude-haiku-4-5").name == "claude-haiku-4-5"
     with pytest.raises(ValueError, match="unknown caption backend"):
-        get_caption_backend("gemini-2.5-flash")
+        get_caption_backend("llama-4")
 
 
 # --- the caption cache in the data folder ----------------------------------

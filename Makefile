@@ -80,6 +80,7 @@ RUN = $(RUN_NO_KEYS) \
 	$(if $(wildcard .env),--env-file .env,) \
 	-e ANTHROPIC_API_KEY \
 	-e OPENAI_API_KEY \
+	-e GEMINI_API_KEY \
 	-e TYPESAFE_API_KEY
 
 .PHONY: image dev-image test calibrate index caption mark shorten best search cut annotate eval status models prune probe serve shell
