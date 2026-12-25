@@ -614,7 +614,8 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
         if source_codec == "h264" and container.av_container.format.name == "avi":
             raise RuntimeError("smart cut failed: an AVI does not say when its H.264 frames "
                                "are shown; try single clips with --re-encode")
-        if source_codec == "h264" and container.video_stream.codec_context.pix_fmt.startswith("gbrp"):
+        color = container.video_stream.codec_context.pix_fmt or ""
+        if source_codec == "h264" and color.startswith("gbrp"):
             raise RuntimeError("smart cut failed: it cannot encode RGB color; try single clips "
                                "with --no-smart, which keeps it, or with --re-encode")
         _mend(container)
