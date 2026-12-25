@@ -202,7 +202,7 @@ def test_an_h265_video_of_whole_interlaced_frames_is_cut(tmp_path):
          "-vf", "interlace=scan=tff", "-c:v", "libx265", "-x265-params", "log-level=none:keyint=50",
          str(source)], check=True)
     assert interlaced(str(source), 0, 1) and not interlaced(str(source), 0, 1, frames_only=True)
-    [clip] = export_clip(str(source), 0.7, 2.2, str(tmp_path), encode=Encode())
+    clip, _, _ = export_clip(str(source), 0.7, 2.2, str(tmp_path), encode=Encode())
     assert probe(clip)["height"] == 240
 
 
