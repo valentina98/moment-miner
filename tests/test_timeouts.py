@@ -131,6 +131,24 @@ def test_a_call_that_stops_writing_is_killed(tmp_path, monkeypatch):
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("encode", [False, True])
+def test_a_clip_that_runs_out_of_memory_says_so_and_leaves_nothing(
+        tmp_path, synthetic_video, monkeypatch, encode):
+    from moment_miner import export
+
+    fake = tmp_path / "ffmpeg"
+    fake.write_text('#!/bin/sh\nfor a; do last=$a; done\nprintf partial > "$last"\nkill -9 $$\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(export, "ffmpeg_exe", lambda: str(fake))
+    clips = tmp_path / "clips"
+    clips.mkdir()
+    with pytest.raises(ffbin.FFmpegKilled, match="memory runs out"):
+        export.export_clip(str(synthetic_video), 1.0, 3.0, str(clips / "clip.mp4"), smart=False,
+                           encode=export.Encode() if encode else None)
+    assert not list(clips.iterdir())
+
+
+@requires_ffmpeg
 def test_a_killed_stream_copy_leaves_no_partial_clip(tmp_path, synthetic_video, monkeypatch):
     from moment_miner import export
 

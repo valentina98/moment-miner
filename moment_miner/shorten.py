@@ -66,7 +66,7 @@ def fault_of(file: str, expected: float, n_parts: int, held: float = 0.0) -> str
                  "-map", "0:a?", "-enc_time_base", "demux", "-progress", str(progress),
                  "-f", "null", "-"],
                 progress, text=True)
-        except ffbin.FFmpegTimeout as e:
+        except (ffbin.FFmpegTimeout, ffbin.FFmpegKilled) as e:
             return f"does not play to its end ({e})"
         reached = [int(line.partition("=")[2]) / 1e6 for line in progress.read_text().splitlines()
                    if line.startswith("out_time_us=") and line[12:].isdigit()]
