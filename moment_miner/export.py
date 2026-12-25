@@ -264,7 +264,9 @@ def _complete_cutter(cutter) -> None:
 
     With B-frames, the first frames it copies are decoded at the times of frames
     before the clip. Behind a frame that was held for a minute that is a minute
-    before the start, and the file counts it into its length.
+    before the start, and the file counts it into its length. So it does with a
+    frame's duration, which in the source is the time until the next is decoded,
+    not shown.
 
     More than two minutes before the GOP it looks for, it seeks to 30 s before
     it. Where no keyframe lies in between, that is the same place again, and it
@@ -320,6 +322,9 @@ def _complete_cutter(cutter) -> None:
         frame = round(one_frame(self) / self.out_time_base)
         for p in packets:
             p.duration = p.duration or frame
+        shown = sorted(packets, key=lambda p: p.pts)
+        for p, following in zip(shown, shown[1:]):
+            p.duration = max(1, min(p.duration, following.pts - p.pts))
         return packets
 
     def decoded_close_to_the_start(self, s):
