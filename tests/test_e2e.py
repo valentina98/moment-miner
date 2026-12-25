@@ -17,7 +17,7 @@ from moment_miner.probe import last_frame_end, probe
 from moment_miner.search import search
 from moment_miner.store import SegmentStore
 
-from .conftest import requires_ffmpeg, with_unknown_sound
+from .conftest import requires_ffmpeg, with_unreadable_sound
 
 
 def test_windows_step_forward_and_the_last_one_ends_at_the_video_end():
@@ -254,7 +254,7 @@ def test_a_first_sound_track_without_a_decoder_never_reaches_whisper(tmp_path, m
     monkeypatch.setattr(moment_miner.asr, "transcribe", lambda path, **_: heard.append(path) or [])
     (tmp_path / "archive").mkdir()
     for track in (0, 1):
-        with_unknown_sound(fast_video, track).rename(tmp_path / "archive" / f"{track}.mp4")
+        with_unreadable_sound(fast_video, track).rename(tmp_path / "archive" / f"{track}.mp4")
     manifest, store = Manifest(tmp_path / "mm.db"), SegmentStore(tmp_path / "data", "mock")
     manifest.scan(tmp_path / "archive")
     result = index_pending(manifest, store, MockBackend(), log=lambda *_: None)

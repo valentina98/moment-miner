@@ -1317,11 +1317,13 @@ def _end_run(taken: list[str] = (), failed: list[str] = ()) -> None:
 
 
 def _say_lost_sound(video: str) -> None:
-    from .probe import probe
+    from .probe import unreadable_sound
 
-    if lost := len(probe(video)["unknown_sound"]):
-        click.echo(f"left out: {lost} sound track(s) of {on_host(video)} in a format ffmpeg "
-                   "cannot read, such as an iPhone's spatial sound; the video itself keeps them")
+    # The clips are written, so a drive that drops out now must not end the run.
+    with suppress(Exception):
+        if lost := len(unreadable_sound(video)):
+            click.echo(f"left out: {lost} sound track(s) of {on_host(video)} in a format ffmpeg "
+                       "cannot read, such as an iPhone's spatial sound; the original still has them")
 
 
 def _new_file(folder: Path, name: str) -> Path:

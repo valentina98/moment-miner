@@ -313,12 +313,12 @@ class _Instead:
 
 
 def _open_known(path: str, *args, **kwargs):
-    """A video for smartcut 1.7 without the sound tracks that ffmpeg cannot read,
-    such as an iPhone's spatial sound: it asks each one for its decoder."""
+    """A video for smartcut 1.7, which asks every sound track for its decoder,
+    without those that ffmpeg cannot read, such as an iPhone's spatial sound."""
     import av
 
     video = av.open(path, *args, **kwargs)
-    known = [s for s in video.streams.audio if s.codec_context]
+    known = [s for s in video.streams.audio if s.codec_context is not None]
     return _Instead(video, streams=_Instead(video.streams, audio=known))
 
 

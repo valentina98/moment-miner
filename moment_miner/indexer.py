@@ -30,7 +30,7 @@ from .marks import (COLS, DULL_S, MAX_GRIDS, NOTHING_PROMPT, PROMPT, TILE_W, Mar
                     ask, kept_numbers, read_parts, spans_of)
 from .marks import still_times as mark_times
 from .motion import moving_fraction
-from .probe import last_frame_end, probe
+from .probe import last_frame_end, probe, unreadable_sound
 from .store import SegmentStore
 from .timefmt import fmt_ts
 
@@ -298,7 +298,7 @@ def _add_transcript(manifest: Manifest, row, info: dict, asr_model: str,
 
         # faster-whisper reads the first track, and one without a decoder ends
         # the whole process.
-        if 0 in info["unknown_sound"]:
+        if 0 in unreadable_sound(row["path"]):
             raise RuntimeError("its first sound track is in a format ffmpeg cannot read")
         lines = transcribe(row["path"], model_size=asr_model, language=language)
     manifest.add_transcript(row["id"], lines)

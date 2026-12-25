@@ -21,8 +21,7 @@ def probe(path: str) -> dict:
     v = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
     if v is None:
         raise ValueError(f"no video stream: {path}")
-    sound = [s for s in info["streams"] if s["codec_type"] == "audio"]
-    a = next(iter(sound), None)
+    a = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
     # Cameras keep the start timecode on a data track (Canon's tmcd), others
     # on the video stream or the file.
     timecode = next((t["timecode"] for t in [*(s.get("tags") or {} for s in info["streams"]),
@@ -48,15 +47,23 @@ def probe(path: str) -> dict:
         "bit_rate": int(v["bit_rate"]) if v.get("bit_rate") else None,
         "timecode": timecode,
         "has_audio": a is not None,
-        # Which of the sound tracks ffmpeg cannot read, counted from 0, such as
-        # the spatial sound an iPhone stores beside the stereo track.
-        "unknown_sound": [i for i, s in enumerate(sound) if "codec_name" not in s],
         "pix_fmt": v.get("pix_fmt"),
         "fps": _ratio(v.get("r_frame_rate")),
         "audio_codec": (a or {}).get("codec_name"),
         "audio_rate": (a or {}).get("sample_rate"),
         "audio_channels": (a or {}).get("channels"),
     }
+
+
+def unreadable_sound(path: str) -> list[int]:
+    """Which sound tracks have no decoder, counted from 0, such as the spatial
+    sound an iPhone stores beside the stereo track. Asked of PyAV, because
+    smartcut and faster-whisper read with it: ffprobe also names formats that
+    nothing here can decode."""
+    import av
+
+    with av.open(path, metadata_errors="ignore") as video:
+        return [i for i, s in enumerate(video.streams.audio) if s.codec_context is None]
 
 
 def _duration_tag(stream: dict) -> float | None:

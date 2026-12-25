@@ -55,7 +55,6 @@ def fault_of(file: str, expected: float, n_parts: int, held: float = 0.0) -> str
         return f"cannot be opened ({e})"
     frame = 1 / info["fps"] if info["fps"] else 0
     allowed = n_parts * max(FRAME_S, frame)
-    unread = [arg for i in info["unknown_sound"] for arg in ("-map", f"-0:a:{i}")]
     with tempfile.TemporaryDirectory() as d:
         # ffmpeg reports how far it is into a file, which also shows a hang.
         # The file's own time base, because in a coarser one two frames of a
@@ -64,7 +63,7 @@ def fault_of(file: str, expected: float, n_parts: int, held: float = 0.0) -> str
         try:
             result = ffbin.run_while_growing(
                 [ffmpeg_exe(), "-v", "error", "-xerror", "-i", file, "-map", "0:v:0",
-                 "-map", "0:a?", *unread, "-enc_time_base", "demux", "-progress", str(progress),
+                 "-map", "0:a?", "-enc_time_base", "demux", "-progress", str(progress),
                  "-f", "null", "-"],
                 progress, text=True)
         except ffbin.FFmpegTimeout as e:

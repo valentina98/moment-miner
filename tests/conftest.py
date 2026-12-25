@@ -41,16 +41,16 @@ def fast_video(tmp_path):
     return out
 
 
-def with_unknown_sound(video, track):
+def with_unreadable_sound(video, track, codec=b"apac"):
     """`video` with a second sound track, and `track` (0 or 1) in the format of
-    an iPhone's spatial sound, which ffmpeg cannot read."""
+    an iPhone's spatial sound or in another that has no decoder."""
     out = video.with_name(f"iphone-{track}.mp4")
     subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-map", "0:v", "-map", "0:a",
                     "-map", "0:a", "-c", "copy", str(out)], check=True, capture_output=True)
     data = bytearray(out.read_bytes())
     name = [m.end() - 4 for m in re.finditer(rb"stsd.{12}mp4a", data, re.S)][track]
     settings = data.index(b"esds", name)
-    data[name:name + 4], data[settings:settings + 4] = b"apac", b"dapa"
+    data[name:name + 4], data[settings:settings + 4] = codec, b"free"
     out.write_bytes(data)
     return out
 
