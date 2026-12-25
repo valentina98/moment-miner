@@ -31,7 +31,7 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 Hidden files and folders, whose names start with a dot, are left out without a word, and so are deleted videos in the recycle bin of a drive. One that was indexed before leaves the index, and the run names it. Links to folders are not followed.
 
-**A video that you rename or move is not indexed again.** `mm index` on the folder where it is now recognizes it by its content and keeps what every model stored for it, its speech and its marks. Index that folder before you run `mm prune` or index the old one: both drop what is stored of a video that is gone. A copy is indexed like any other video as long as `mm index` can still see the first one.
+**A video that you rename or move is not indexed again.** `mm index` on the folder where it is now recognizes it by its content and keeps what every model stored for it, its speech and its marks. Index that folder before you run `mm prune` or index the old one: both drop what is stored of a video that is gone. A copy is indexed like any other video as long as `mm index` can still see the first one. Two moves are not recognized: when another video now has the old name, as after swapping two names, and when a video goes back to a folder where it was indexed before.
 
 **Captions are paid for once.** They are stored apart from the index, by the content of the video, so a video that you rename or move keeps them, and so does one that you index again.
 
