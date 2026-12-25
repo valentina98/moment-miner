@@ -112,7 +112,7 @@ def has_picture(path: str) -> bool:
 
 def may_lack_its_end(path: str) -> bool:
     """Whether the file looks like an interrupted copy: it ends in zeros, or an MP4,
-    MOV, MKV or WebM is shorter than its parts say. Reads a few bytes of it."""
+    MOV, MKV or WebM is shorter than its headers say. Reads a few bytes of it."""
     size, at = os.path.getsize(path), 0
     with open(path, "rb") as f:
         f.seek(max(0, size - 4096))

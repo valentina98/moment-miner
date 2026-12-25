@@ -149,7 +149,7 @@ def export_clip(
 
 
 def _check_there(path: str, end: float) -> None:
-    """Refuse a part up to `end` that an interrupted copy lacks. Camera files list
+    """Refuse a part up to `end` that an interrupted copy lacks. Canon files list
     all their frames in front, so the copy opens as if it was whole, and the clip
     would show the last picture there is until its end."""
     if not may_lack_its_end(path):
