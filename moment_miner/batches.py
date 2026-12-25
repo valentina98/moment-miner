@@ -49,6 +49,7 @@ class Batches:
         self.bought: set[str] = set()
         self.failed: set[str] = set()
         self.no_frames: set[str] = set()
+        self._added_up_at = None
 
     def on_the_way(self, without: tuple[str, ...] = ()) -> dict[str, float]:
         """The segments whose captions are bought but not here yet: `t1` by id,
@@ -163,9 +164,17 @@ class Batches:
     def _left(self) -> float:
         """What the budget still holds once everything on its way is paid for,
         and what this run sent and can no longer read."""
+        # Asked with every caption while tens of thousands can be on their way,
+        # so they are added up only after this run or another one wrote.
+        written = (self.conn.execute("PRAGMA data_version").fetchone()[0], self.conn.total_changes)
+        if written != self._added_up_at:
+            self._added_up_at = written
+            self._most_usd = dict(self.conn.execute(
+                "SELECT batch, SUM(most_usd) FROM batched WHERE caption_set = ? GROUP BY batch",
+                (self.cache.caption_set,)).fetchall())
         return self.backend.left_usd() - sum(
-            r["most_usd"] for r in self.rows()
-            if r["batch"] not in self.lost or r["batch"] in self.sent_now)
+            usd for batch, usd in self._most_usd.items()
+            if batch not in self.lost or batch in self.sent_now)
 
     def _send_batch(self, chunk: list[tuple]) -> None:
         batch = self.backend.send_batch(

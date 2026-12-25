@@ -84,10 +84,6 @@ CREATE TABLE IF NOT EXISTS exported_videos (
 );
 """
 
-# Whose video each project is that the tool wrote for one video.
-_PROJECTS = ("SELECT project, video_id FROM shorter_versions "
-             "UNION ALL SELECT project, video_id FROM best_projects")
-
 # Every one of these feeds the segment geometry, and segment ids are
 # `{video_id}:{t0}`, so changing any of them shifts every id a video would
 # produce while its old rows stay in the table answering queries.
@@ -216,15 +212,13 @@ class Manifest:
         itself. The one `mm shorten` or `mm best` wrote the project for, also
         when another video of that name lies there. For any other project the
         file there, else the only indexed video of that name."""
-        known = self.conn.execute(
-            f"SELECT video_id FROM ({_PROJECTS}) WHERE project = ?",
-            (on_host(Path(project).resolve()),)).fetchone()
-        if os.path.isfile(beside) and (not known or fingerprint(beside) == known["video_id"]):
+        known = self.shortened(project)
+        if os.path.isfile(beside) and (not known or fingerprint(beside) == known):
             return beside
         rows = [r for r in self.conn.execute("SELECT id, path FROM videos ORDER BY path")
                 if Path(r["path"]).name == Path(beside).name and Path(r["path"]).is_file()]
         if known:
-            rows = [r for r in rows if r["id"] == known["video_id"]]
+            rows = [r for r in rows if r["id"] == known]
         return rows[0]["path"] if len({r["id"] for r in rows}) == 1 else None
 
     def shorter_versions(self, video_id: str) -> list[dict]:
@@ -243,10 +237,13 @@ class Manifest:
         return [r["project"] for r in self.conn.execute(
             "SELECT project FROM best_projects WHERE video_id = ?", (video_id,))]
 
-    def projects_of_others(self, video_id: str) -> list[str]:
-        """The projects `mm shorten` and `mm best` wrote for any other video."""
-        return [r["project"] for r in self.conn.execute(
-            f"SELECT project FROM ({_PROJECTS}) WHERE video_id != ?", (video_id,))]
+    def shortened(self, project: str | Path) -> str | None:
+        """The id of the video `mm shorten` or `mm best` wrote `project` for."""
+        row = self.conn.execute(
+            "SELECT video_id FROM (SELECT project, video_id FROM shorter_versions"
+            " UNION ALL SELECT project, video_id FROM best_projects) WHERE project = ?",
+            (on_host(Path(project).resolve()),)).fetchone()
+        return row and row["video_id"]
 
     def exported(self) -> list[str]:
         return [r["path"] for r in self.conn.execute("SELECT path FROM exports")]

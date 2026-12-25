@@ -3,7 +3,7 @@ import math
 import os
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -449,7 +449,7 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path,
     written: list[str] = []
     taken: list[str] = []
     for path, video_hits in by_video.items():
-        out = project_file(out_dir, f"{Path(path).stem}-{slug(query)}", written)
+        out = project_file(out_dir, f"{Path(path).stem}-{slug(query)}", lambda p: str(p) in written)
         if out.exists():
             taken.append(str(out))
             continue
@@ -460,12 +460,12 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path,
     return written, taken
 
 
-def project_file(out_dir: str | Path, name: str, others: Iterable[str]) -> Path:
-    """`<name>.llc` in `out_dir`, numbered past the projects of `others`."""
+def project_file(out_dir: str | Path, name: str, taken: Callable[[Path], bool]) -> Path:
+    """`<name>.llc` in `out_dir`, numbered past the names that are `taken`."""
     target_dir = output_folder(out_dir)
     out = target_dir / f"{name}.llc"
     n = 1
-    while str(out) in others:
+    while taken(out):
         n += 1
         out = target_dir / f"{name}_{n}.llc"
     return out

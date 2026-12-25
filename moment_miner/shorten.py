@@ -242,6 +242,15 @@ def _file_fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
     return None
 
 
+def _project_of(manifest: Manifest, video, out_dir: str | Path, name: str) -> Path:
+    """Numbered past the names that earlier runs gave other videos, and those of
+    projects that are gone: what was cut from them stays known."""
+    gone = {r["project"] for r in manifest.shorter_versions(video["id"])
+            if r["files"] and not os.path.isfile(in_container(r["project"]))}
+    return project_file(out_dir, name, lambda p: on_host(p) in gone
+                        or manifest.shortened(p) not in (None, video["id"]))
+
+
 def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: str | Path,
             labelled: dict[str, Spans] | None = None, protect: Iterable[str] = (),
             list_originals: bool = False, log=print) -> dict:
@@ -318,14 +327,9 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
                     + ", ".join(f["file"] for f in waiting["files"]))
             result["waiting"] += 1
         else:
-            # Numbered past the names that earlier runs gave other videos, and those
-            # of projects that are gone: what was cut from them stays known.
-            others = [in_container(p) for p in manifest.projects_of_others(video["id"])]
-            others += [p for r in earlier if r["files"]
-                       and not os.path.isfile(p := in_container(r["project"]))]
             # `make` takes no path that holds a space.
-            name = f"{Path(path).stem}-short".replace(" ", "_")
-            project = project_file(out_dir, name, others)
+            project = _project_of(manifest, video, out_dir,
+                                  f"{Path(path).stem}-short".replace(" ", "_"))
             if project.exists():
                 if on_host(project) in {r["project"] for r in earlier}:
                     log(f"{on_host(project)} is from before the last `mm mark`: move it away "
@@ -364,8 +368,7 @@ def best_of(manifest: Manifest, marks: MarkStore, file: str | Path, out_dir: str
     if why := _why_not_judged(video, marks):
         raise RuntimeError(f"{host}: {why}")
     a, b = best_part(marks.of(video["id"]), video["duration"])
-    project = project_file(out_dir, f"{Path(path).stem}-best".replace(" ", "_"),
-                           [in_container(p) for p in manifest.projects_of_others(video["id"])])
+    project = _project_of(manifest, video, out_dir, f"{Path(path).stem}-best".replace(" ", "_"))
     if project.exists():
         raise FileExistsError(f"not written, the name was taken: {on_host(project)}")
     manifest.add_best(project, video["id"])
