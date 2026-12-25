@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 
 from .conftest import requires_ffmpeg
-from moment_miner.captions import CaptionCache, ClaudeCaptionBackend, MockCaptionBackend
+from moment_miner.captions import (CaptionCache, ClaudeCaptionBackend, MockCaptionBackend,
+                                   ModelRefused)
 from moment_miner.marks import (COLS, THINKING_ROOM, TILE_H, TILE_W, Mark, MarkStore, best_part, grids,
                                 kept_numbers, read_parts, worth_keeping)
 
@@ -300,6 +301,8 @@ def test_requests_that_keep_failing_end_the_run(tmp_path, synthetic_video):
         def ask(self, images, text, max_tokens):
             if (reply := super().ask(images, text, max_tokens)) == "down":
                 raise RuntimeError("overloaded")
+            if reply == "refused":
+                raise ModelRefused("the model refused")
             return reply
 
     for n in range(12):
@@ -320,8 +323,9 @@ def test_requests_that_keep_failing_end_the_run(tmp_path, synthetic_video):
         run("best 1-2", "down")
     assert len(backend.asked) == 11
     # The API answers, so no run is stopped before the videos that come after.
-    counts = run("I cannot tell.")
-    assert (counts["reused"], counts["errors"]) == (1, 11)
+    for reply in ("I cannot tell.", "refused"):
+        counts = run(reply)
+        assert (counts["reused"], counts["errors"]) == (1, 11)
     with pytest.raises(RuntimeError, match="starts again at the first video"):
         run("down", force=True)
 

@@ -209,6 +209,20 @@ def test_a_failed_or_incomplete_caption_is_asked_for_once_more(
 
 
 @requires_ffmpeg
+def test_a_refusal_in_a_batch_is_asked_for_once_more_and_not_stored(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    stopped = _succeeded("kong vault, one")
+    stopped["message"]["stop_reason"] = "refusal"
+    api.answer = lambda n: [_succeeded("Sorry, I can't help with that."), _succeeded(CAPTION),
+                            stopped][n]
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 1 and len(api.sent) == 3
+    assert "1 caption(s) not made: the model refused" in result.output
+    assert "'captioned': 1, 'reused': 0, 'errors': 1, 'unfilled': 0" in result.output
+
+
+@requires_ffmpeg
 def test_a_caption_that_fails_twice_is_an_error_and_the_next_run_buys_it(
         tmp_path, synthetic_video, monkeypatch, api):
     _indexed(tmp_path, synthetic_video)
