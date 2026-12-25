@@ -12,9 +12,9 @@ from moment_miner.cli import main
 from moment_miner.export import Encode, cut_project, export_clip, join_project, smart_cut
 from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
 from moment_miner.manifest import Manifest
-from moment_miner.probe import keyframe_after, keyframe_before, probe
+from moment_miner.probe import keyframe_after, keyframe_before, probe, unreadable_sound
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, with_unreadable_sound
 
 # fast_video is 10 s @ 50 fps with -g 25: keyframes on every 0.5 s, one
 # frame is 0.02 s. The 15 fps fixture is too coarse to catch small errors —
@@ -37,8 +37,7 @@ def _digest(data: bytes) -> str:
 
 def _stream_kinds(path: str) -> list[str]:
     out = subprocess.run(
-        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "stream=codec_type", "-of", "csv=p=0", path],
+        [ffprobe_exe(), "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path],
         capture_output=True, text=True, check=True,
     ).stdout
     return out.split()
@@ -112,6 +111,28 @@ def test_smart_cut_video_only_source(tmp_path, silent_video):
     assert abs(a0 - 1.0) < 1e-6 and abs(a1 - 2.0) < 1e-6
     assert _stream_kinds(str(out)) == ["video"]
     assert not probe(str(out))["has_audio"]
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("track, codec, way, frames", [
+    (0, b"apac", None, [60, 45]), (1, b"apac", None, [60, 45]), (1, b"ac-4", None, [60, 45]),
+    (1, b"apac", "--join", [105]), (1, b"apac", "--re-encode", [60, 45]),
+    (1, b"apac", "--no-smart", [65, 50])])
+def test_a_clip_leaves_out_only_the_sound_that_cannot_be_read(
+        tmp_path, fast_video, track, codec, way, frames):
+    """ffprobe has a name for AC-4, and still nothing decodes it."""
+    video = with_unreadable_sound(fast_video, track, codec)
+    assert unreadable_sound(str(video)) == [track]
+    project = _project(video, (1.1, 2.3), (4.1, 5.0))
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "cut", str(project),
+                                       "-o", str(tmp_path / "out"), *[way] * bool(way)])
+    assert result.exit_code == 0, result.output
+    assert result.output.count("left out of the clips: 1 sound track(s)") == 1
+    clips = sorted((tmp_path / "out").iterdir())
+    assert [len(_frames(str(c))) for c in clips] == frames
+    for clip in clips:
+        assert _stream_kinds(str(clip)) == ["video", "audio"]
+        assert probe(str(clip))["audio_codec"] == "aac"
 
 
 @requires_ffmpeg
@@ -317,6 +338,7 @@ def test_a_stream_copy_without_a_picture_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(export, "probe", lambda _: {
         "start_time": 0.0, "b_frames": False, "container": "mpegts"})
     monkeypatch.setattr(export, "keyframe_before", lambda *_: 0.0)
+    monkeypatch.setattr(export, "unreadable_sound", lambda _: [])
     with pytest.raises(RuntimeError, match=r"no picture between 0\.000 and 2\.000 s"):
         export_clip(str(tmp_path / "a.ts"), 1.0, 2.0, str(tmp_path / "clip.ts"), smart=False)
     assert list(tmp_path.iterdir()) == []

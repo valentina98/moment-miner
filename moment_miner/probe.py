@@ -55,6 +55,19 @@ def probe(path: str) -> dict:
     }
 
 
+def unreadable_sound(path: str) -> list[int]:
+    """Which sound tracks have no decoder, counted from 0, such as the spatial
+    sound an iPhone stores beside the stereo track. Asked of PyAV, because
+    smartcut and faster-whisper read with it: ffprobe also names formats that
+    nothing here can decode. None without PyAV, which those two bring."""
+    try:
+        import av
+    except ImportError:
+        return []
+    with av.open(path, metadata_errors="ignore") as video:
+        return [i for i, s in enumerate(video.streams.audio) if s.codec_context is None]
+
+
 def _duration_tag(stream: dict) -> float | None:
     """A stream's length as Matroska keeps it, in a tag ("00:00:20.000000000")
     that can carry a language, as in `DURATION-eng`."""
