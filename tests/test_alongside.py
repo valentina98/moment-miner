@@ -361,6 +361,10 @@ def test_a_profile_for_the_two_commands_holds_for_both_at_once(archive, tmp_path
         "--profile", "mine"])
     assert result.exit_code == 0, result.output
     assert [s[0] for s in seen.shapes] == [4] * 5
+    _own(tmp_path / "data", "marked", "caption:\n  only-marked: true\n")
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), BOTH, str(archive),
+                                       "--profile", "marked"])
+    assert result.exit_code == 2 and "captions every segment" in result.output
     # A yes to indexing again is none to the spending.
     monkeypatch.undo()
     with _api(monkeypatch, _bought(CAPTION)) as asked:

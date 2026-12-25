@@ -2162,6 +2162,10 @@ def _profile(ctx, param, value):
             profile = load_profile(name, ctx.obj)
             sections = {cmd: _profile_section(ctx, cmd, keys) for cmd, keys in profile.items()}
             if one:
+                if ctx.info_name in SECTIONS and sections.get("caption", {}).get("only_marked"):
+                    raise ValueError(
+                        f"`mm {ctx.info_name}` captions every segment, but profile {name!r} has "
+                        "`only-marked: true`: run `mm index`, `mm mark` and `mm caption` instead")
                 for cmd in SECTIONS.get(ctx.info_name, ()):
                     # A yes to one of them is none to all that this one does.
                     defaults.update({k: v for k, v in sections.get(cmd, {}).items() if k != "yes"})
