@@ -111,16 +111,18 @@ def has_picture(path: str) -> bool:
 
 
 def may_lack_its_end(path: str) -> bool:
-    """Whether the file looks like an interrupted copy: it ends in zeros, or an MP4,
-    MOV, MKV or WebM is shorter than its headers say. Reads a few bytes of it."""
+    """Whether an MP4, MOV, MKV or WebM looks like an interrupted copy: it ends in zeros,
+    or is shorter than its headers say. Reads a few bytes of it."""
     size, at = os.path.getsize(path), 0
     with open(path, "rb") as f:
+        head = f.read(8)
+        mkv = head[:4] == b"\x1aE\xdf\xa3"
+        if not mkv and head[4:] not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
+            return False
         f.seek(max(0, size - 4096))
         if not any(f.read()):
             return True
-        f.seek(0)
-        head = f.read(8)
-        if head[:4] == b"\x1aE\xdf\xa3":  # MKV, WebM: a header, then one part with the rest
+        if mkv:  # a header, then one part with the rest
             for _ in range(2):
                 f.seek(at + 4)
                 field = f.read(8).ljust(8, b"\0")
@@ -130,8 +132,6 @@ def may_lack_its_end(path: str) -> bool:
                     return False
                 at += 4 + n + length
             return at > size
-        if head[4:] not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
-            return False
         while at + 16 <= size:
             f.seek(at)
             length, _, long_length = struct.unpack(">I4sQ", f.read(16))
