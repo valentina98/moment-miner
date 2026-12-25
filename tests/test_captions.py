@@ -757,7 +757,7 @@ def test_the_estimate_counts_the_stills_and_the_replies_at_the_price_of_their_le
     assert estimate([2000] * 10) == (
         "estimate: X: about $0.62 and 167 min, by what earlier runs here used\n")
     assert estimate([2000] * 10, budget=0.25).endswith(
-        "that is over --paid-budget-usd 0.25: the run stops there, about 40% of the way\n")
+        "that is over --paid-budget-usd 0.25: buying stops there, about 40% of the way\n")
     assert estimate([10] * 1000, share=0.5, takes="mostly within an hour") == (
         "estimate: X: about $0.28, mostly within an hour, by what earlier runs here used\n")
 

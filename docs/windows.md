@@ -216,6 +216,12 @@ notepad .env
 .\mm.cmd caption --allow-paid --paid-budget-usd 1
 ```
 
+For new videos, one command does step 8 and this step together, in less time than one after the other:
+
+```powershell
+.\mm.cmd index-and-caption --allow-paid --paid-budget-usd 1
+```
+
 Never send the file `.env` to anyone: whoever has the key can spend your credit.
 
 ## Optional: videos that lie on their side
