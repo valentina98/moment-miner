@@ -46,6 +46,12 @@ def test_search_endpoint(server):
     assert body["results"][0]["captions"] == [{"t0": 4.0, "t1": 12.0, "text": "kong vault"}]
 
 
+def test_search_endpoint_names_the_video_as_the_user_knows_it(server, monkeypatch):
+    monkeypatch.setenv("MM_HOST_PATHS", "/x=/home/me/Videos")
+    _, body = _get(f"{server}/search?q=kong%20vault")
+    assert body["results"][0]["path"] == "/home/me/Videos/v1.mp4"
+
+
 def test_search_requires_query(server):
     with pytest.raises(urllib.error.HTTPError) as e:
         _get(f"{server}/search")

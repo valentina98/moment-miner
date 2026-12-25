@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlparse
 import click
 
 from .embeddings.base import EmbeddingBackend
+from .hostpaths import on_host
 from .search import search as run_search
 from .store import SegmentStore
 
@@ -59,7 +60,8 @@ def make_server(
                     return
                 self._json(200, {
                     "query": query,
-                    "results": [{f: h.get(f) for f in RESULT_FIELDS} for h in hits],
+                    "results": [{**{f: h.get(f) for f in RESULT_FIELDS}, "path": on_host(h["path"])}
+                                for h in hits],
                 })
             else:
                 self._json(404, {"error": "not found"})
