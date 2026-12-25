@@ -14,6 +14,8 @@ TIMEOUT_S = 300.0
 # Seconds that a second of video may take to decode: three times what 4K at 50
 # frames a second took on two cores of a busy laptop, each frame a keyframe.
 DECODE_RATE = 30.0
+# Never longer than this, because a dead drive takes as long to be noticed.
+DECODE_LIMIT_S = 3600.0
 # ffmpeg reads its input for commands, and that input holds the answers to our
 # own questions, or the list a shell loop goes through.
 NO_INPUT = subprocess.DEVNULL
@@ -56,7 +58,7 @@ def check_not_killed(cmd: str, returncode: int) -> None:
 def run(cmd: list[str], decodes_s: float = 0.0, **kwargs) -> subprocess.CompletedProcess:
     """subprocess.run with TIMEOUT_S, and DECODE_RATE more for each second of video
     that it decodes; the hung process is killed, not left behind."""
-    limit = TIMEOUT_S + DECODE_RATE * decodes_s
+    limit = min(TIMEOUT_S + DECODE_RATE * decodes_s, DECODE_LIMIT_S)
     try:
         return subprocess.run(cmd, timeout=limit, stdin=NO_INPUT, **kwargs)
     except subprocess.TimeoutExpired:
