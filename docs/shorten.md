@@ -10,6 +10,8 @@ mm cut short/*-short*.llc -o short  # a clip of each part that is left
 mm shorten FOLDER -o short --list-originals  # only if you want to free space: the videos that could go
 ```
 
+With an OpenAI key, add `--model gpt-6-luna` to `mm mark`.
+
 `mm mark` asks a model once per video in which parts nothing is going on ([captions](captions.md#captioning-only-the-segments-worth-it)). `--footage` and `--keep`, or a profile, tell it what to look for in your footage. `mm shorten` only reads the stored answers, so you can run it as often as you like.
 
 With `make`, use the same `VIDEOS` and `OUT` each time, and cut one project after the other:

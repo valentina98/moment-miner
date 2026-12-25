@@ -97,17 +97,18 @@ The prices are a table in `moment_miner/captions.py` (`PRICES`). A model that is
 
 ## GPT models
 
-With an OpenAI key, name a GPT model: `--model gpt-6-luna` for `mm caption` and `mm mark`, `--rerank-model gpt-6-luna` for `mm search --rerank`. For `make`, write the key into `.env` on a line of its own, `OPENAI_API_KEY=sk-...`:
+With an OpenAI key, name a GPT model: `--model gpt-6-luna` for `mm caption` and `mm mark`, `--rerank-model gpt-6-luna` for `mm search --rerank`. For `make`, write the key into `.env` on a line of its own, `OPENAI_API_KEY=sk-...`, and export `VIDEOS` as in the [README](../README.md):
 
 ```bash
-make caption VIDEOS=~/Videos ARGS="--model gpt-6-luna --allow-paid --paid-budget-usd 1"
-make mark VIDEOS=~/Videos ARGS="--model gpt-6-luna --allow-paid --paid-budget-usd 1"
+make caption ARGS="--model gpt-6-luna --allow-paid --paid-budget-usd 1"
+make mark ARGS="--model gpt-6-luna --allow-paid --paid-budget-usd 1"
 make search Q="kong vault" ARGS="--rerank --rerank-model gpt-6-luna --allow-paid --paid-budget-usd 0.01"
 ```
 
 - **The key is one for OpenAI's API**, from [platform.openai.com](https://platform.openai.com/api-keys). A ChatGPT or Codex login does not work here.
 - **The budget, the question before a run and the errors are the same.** `gpt-6-luna` costs per token what Haiku 5.5 does; `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6.3-astra` cost more ([prices](https://developers.openai.com/api/docs/pricing), read 2026-12-25).
-- **How good the captions and marks are is not measured.** The prompts were written and tested with Claude. To compare, keep the GPT captions apart with `--caption-set gpt` and look at both with `mm caption-compare default gpt`. Search reads only the default set.
+- **How good the captions and marks are, and how many tokens a picture takes, is not measured.** The prompts were written and tested with Claude. Start with a small budget; every run says at its end what it spent.
+- **To compare with Claude captions you already have,** keep the new ones apart with `--caption-set gpt` and look at both with `mm caption-compare default gpt`. Without Claude captions leave `--caption-set` out, because search reads only the default set.
 - **`--batch` works only with Claude models.**
 - OpenAI [keeps what the API is sent for up to 30 days](https://developers.openai.com/api/docs/guides/your-data) to look for abuse, and does not train on it unless you agree. `mm` asks it not to store the answers beyond that.
 
