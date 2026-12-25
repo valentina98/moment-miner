@@ -15,7 +15,8 @@ from moment_miner.export import (Encode, cut_here, cut_project, export_clip, joi
                                  smart_cut)
 from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
 from moment_miner.manifest import Manifest
-from moment_miner.probe import keyframe_after, keyframe_before, probe, unreadable_sound
+from moment_miner.probe import (keyframe_after, keyframe_before, may_lack_its_end, probe,
+                                unreadable_sound)
 
 from .conftest import requires_ffmpeg, with_unreadable_sound
 
@@ -235,6 +236,7 @@ def test_a_cut_that_stops_midway_leaves_no_file(tmp_path, monkeypatch, stop):
         raise stop
 
     monkeypatch.setattr(export, "smart_cut", half_written)
+    monkeypatch.setattr(export, "may_lack_its_end", lambda _: False)
     with pytest.raises(type(stop)):
         export_clip(str(tmp_path / "src.mp4"), 1.0, 2.0, str(tmp_path / "clip.mp4"))
     assert list(tmp_path.iterdir()) == []
@@ -439,6 +441,7 @@ def test_a_stream_copy_without_a_picture_is_refused(tmp_path, monkeypatch):
         "start_time": 0.0, "b_frames": False, "container": "mpegts"})
     monkeypatch.setattr(export, "keyframe_before", lambda *_: 0.0)
     monkeypatch.setattr(export, "unreadable_sound", lambda _: [])
+    monkeypatch.setattr(export, "may_lack_its_end", lambda _: False)
     with pytest.raises(RuntimeError, match=r"no picture between 0\.000 and 2\.000 s"):
         export_clip(str(tmp_path / "a.ts"), 1.0, 2.0, str(tmp_path / "clip.ts"), smart=False)
     assert list(tmp_path.iterdir()) == []
@@ -922,3 +925,45 @@ def test_a_clip_of_a_file_that_starts_clean_is_not_decoded_again(tmp_path, monke
     video = _made(tmp_path, "camera.mp4", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-bf", "3")
     out, _, _ = export_clip(str(video), 0, 4.48, str(tmp_path / "clip.mp4"))
     assert len(_frames(out)) == 112
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name, options, filled", [
+    ("a.mp4", ["-movflags", "+faststart"], False), ("a.mp4", ["-movflags", "+faststart"], True),
+    ("a.mkv", [], False)])
+def test_a_part_that_an_interrupted_copy_lacks_is_refused(tmp_path, name, options, filled):
+    video = _made(tmp_path, name, "-c:v", "libx264", "-preset", "ultrafast", "-bf", "3", "-g", "25", *options)
+    whole = video.read_bytes()
+    assert not may_lack_its_end(str(video))
+    there = len(whole) * 55 // 100
+    video.write_bytes(whole[:there] + bytes(len(whole) - there if filled else 0))
+    for i, how in enumerate(({}, {"encode": Encode()}, {"smart": False})):
+        export_clip(str(video), 1.4, 2.6, str(tmp_path / f"{i}{name}"), **how)
+        for start, end in ((4.4, 8.0), (6.8, 7.0), (10.4, 11.6)):
+            with pytest.raises(RuntimeError, match="the end of the video's file is missing"):
+                export_clip(str(video), start, end, str(tmp_path / f"lacks{name}"), **how)
+    with pytest.raises(ClickException, match="the end of the video's file is missing"):
+        join_project(_project(video, (1.4, 2.6), (10.4, 11.6)), tmp_path / "out")
+    assert not (tmp_path / f"lacks{name}").exists() and list((tmp_path / "out").iterdir()) == []
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name, options, says_its_length", [
+    ("a.mkv", ["-c:v", "libx264", "-preset", "ultrafast"], True),
+    ("a.webm", ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-live", "1"], False)])
+def test_a_part_that_an_interrupted_copy_has_is_cut(tmp_path, name, options, says_its_length):
+    """Also while a picture is held, here from 3 to 6 s."""
+    video = _made(tmp_path, name, *options, "-g", "25",
+                  "-vf", "select='not(between(t,3.02,6))'", "-fps_mode", "vfr")
+    assert bool(probe(str(video))["video_duration"]) is says_its_length
+    video.write_bytes(video.read_bytes()[:-9000] + bytes(9000))
+    assert may_lack_its_end(str(video))
+    for start, end in ((1.4, 2.6), (2.4, 4.6), (6.4, 7.6)):
+        export_clip(str(video), start, end, str(tmp_path / f"{start}{name}"), smart=False)
+
+
+def test_a_long_header_does_not_make_a_whole_mkv_look_incomplete(tmp_path):
+    header = b"\x1aE\xdf\xa3" + bytes([0x40, 80]) + b"h" * 80
+    for body, lacks in ((b"b" * 200, False), (b"b" * 199, True)):
+        (tmp_path / "a.mkv").write_bytes(header + b"\x18S\x80g" + bytes([0x40, 200]) + body)
+        assert may_lack_its_end(str(tmp_path / "a.mkv")) is lacks

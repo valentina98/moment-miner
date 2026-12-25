@@ -6,6 +6,8 @@
 
 A clip is named `<video>-<from>-<to>`, as LosslessCut names it, with the rank of the hit in front: `02_2M4A8050-00.01.12.345-00.01.20.678.MP4`. So a folder sorts best match first. A clip that fails, a clip whose name is taken or a project that cannot be read does not stop the rest.
 
+**A part in the missing end of a half-copied video is refused:** copy the video again. Damage in the middle of a video can go unnoticed ([#268](https://github.com/valentina98/moment-miner/issues/268)).
+
 ## Which cut to use
 
 | | Start and end | What is encoded again |
