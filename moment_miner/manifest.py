@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS partly_read (
 CREATE TABLE IF NOT EXISTS exports (
     path TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS footage_folders (
+    place TEXT PRIMARY KEY,
+    folder TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cut_videos (
     video_id TEXT PRIMARY KEY
 );
@@ -116,6 +120,18 @@ def fingerprint(path: str, chunk: int = 1 << 20) -> str:
             f.seek(max(chunk, st.st_size - chunk))
             h.update(f.read(chunk))
     return h.hexdigest()[:16]
+
+
+def is_another_file(video: sqlite3.Row) -> bool:
+    """Whether the file at a video's path is not the one the index knows, by its
+    content: a copy can have another time. Not known of one that cannot be read."""
+    path = video["path"]
+    try:
+        st = os.stat(path)
+        return st.st_size != video["size"] or (
+            st.st_mtime != video["mtime"] and fingerprint(path) != video["id"])
+    except OSError:
+        return False
 
 
 def checksum(path: str) -> str:
@@ -256,6 +272,18 @@ class Manifest:
         with self.conn:
             self.conn.execute("UPDATE shorter_files SET checked = ? WHERE project = ? AND file = ?",
                               (state, project, file))
+
+    def footage_folder(self, place: str) -> str | None:
+        """The host folder that the container path `place` stood for in the last
+        `mm index`."""
+        row = self.conn.execute("SELECT folder FROM footage_folders WHERE place = ?",
+                                (place,)).fetchone()
+        return row and row["folder"]
+
+    def set_footage_folder(self, place: str, folder: str) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO footage_folders VALUES (?, ?)",
+                              (place, folder))
 
     def scan(self, folder: str | Path, skip: Iterable[str] = ()) -> dict:
         """Register new/changed videos under folder. Returns counts.

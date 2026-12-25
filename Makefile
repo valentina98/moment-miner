@@ -150,7 +150,8 @@ models: image
 	$(RUN) $(IMAGE) models $(PROFILE_OPT) $(ARGS)
 
 # Asks before removing (-i for the answer); ARGS=--yes removes without asking. VIDEOS
-# must be the folder the index was built from, or every video looks missing.
+# must be the folder the index was built from, wherever it is now, or every video looks
+# missing.
 prune: image
 	$(RUN_NO_KEYS) -i $(IMAGE) prune $(ARGS)
 

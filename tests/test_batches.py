@@ -1,6 +1,7 @@
 import contextlib
 import http.server
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -384,7 +385,10 @@ def test_a_video_that_cannot_be_read_leaves_the_others_their_captions(
         tmp_path, synthetic_video, monkeypatch, api):
     _add_first_video(synthetic_video)
     _indexed(tmp_path, synthetic_video)
-    synthetic_video.write_bytes(b"not a video")
+    # Damaged on the disk, which changes neither its size nor its time.
+    st = synthetic_video.stat()
+    synthetic_video.write_bytes(bytes(st.st_size))
+    os.utime(synthetic_video, ns=(st.st_atime_ns, st.st_mtime_ns))
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert "test_video.mp4: 00:00:00: ERROR:" in result.output
     assert "'captioned': 1" in result.output and "'errors': 2" in result.output

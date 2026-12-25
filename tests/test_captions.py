@@ -966,6 +966,9 @@ def test_mm_caption_takes_one_video(tmp_path, synthetic_video, portrait_video):
     ("the copy here is gone", set()),
     ("the holder waits", set()),
     ("the file here changed into the copy", {"here/a.mp4"}),
+    ("the file here is another one", set()),
+    ("both named, the holder is gone", {"here/a.mp4"}),
+    ("both named, the holder is another file", {"here/a.mp4"}),
 ])
 def test_the_segments_of_a_copy_elsewhere_are_read_from_a_file_that_fits_them(tmp_path, case, found):
     from moment_miner.indexer import _indexed_videos, index_settings
@@ -997,11 +1000,22 @@ def test_the_segments_of_a_copy_elsewhere_are_read_from_a_file_that_fits_them(tm
         here.unlink()
     if case == "the holder waits":
         manifest.forget_settings(str(holder), "mock")
+    if case == "the file here is another one":
+        here.write_text("another")
+    if case == "both named, the holder is gone":
+        holder.unlink()
+    if case == "both named, the holder is another file":
+        holder.write_text("another")
 
     store = types.SimpleNamespace(segments=lambda: [dict(r) for r in stored])
-    videos = _indexed_videos(manifest, store, here.parent, lambda *_: None, may_be_empty=True)
+    folder = tmp_path if case.startswith("both named") else here.parent
+    logged = []
+    videos = _indexed_videos(manifest, store, folder, logged.append, may_be_empty=True)
     assert {str(Path(p).relative_to(tmp_path)) for p in videos} == found
     assert all(r["video_id"] == manifest.video(str(holder))["id"] for v in videos.values() for r in v)
+    if "another" in case:
+        named = holder if case.startswith("both named") else here
+        assert logged == [f"{named}: waits for `mm index`, left out"]
 
 
 @requires_ffmpeg

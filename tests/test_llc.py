@@ -6,7 +6,7 @@ import pytest
 
 from moment_miner import export
 from moment_miner.export import NameTaken, cut_project, read_project, write_llc_projects
-from moment_miner.hostpaths import in_container, on_host
+from moment_miner.hostpaths import in_container, on_host, shared_places
 
 
 def test_write_llc_one_project_per_video_hits_in_time_order(tmp_path):
@@ -241,3 +241,11 @@ def test_a_mounted_folder_may_have_a_semicolon_or_an_equals_sign(monkeypatch):
     monkeypatch.setenv("MM_HOST_PATHS", "/videos=D:/Rome; a=b;/data/cuts=D:/Moments")
     assert in_container("D:/Rome; a=b/x.mp4") == "/videos/x.mp4"
     assert on_host("/data/cuts/x.llc") == "D:/Moments/x.llc"
+
+
+def test_only_a_place_that_can_change_its_folder_is_shared(monkeypatch):
+    monkeypatch.setenv("MM_HOST_PATHS", "/videos=/footage/2025;/data=/home/me/.mm_data")
+    assert shared_places() == [("/videos", "/footage/2025"), ("/data", "/home/me/.mm_data")]
+    # mm.cmd puts D:/Holiday at /videos/D/Holiday, whatever folder is open.
+    monkeypatch.setenv("MM_HOST_PATHS", "/videos/C=C:/;/videos/D=D:/;/data/cuts=D:/Moments")
+    assert shared_places() == []

@@ -24,7 +24,7 @@ from .ffbin import FFmpegTimeout
 from .frames import FRAME_H, FRAME_W, extract_stills, extract_windows
 from .guard import WriteRefused
 from .hostpaths import on_host
-from .manifest import Manifest
+from .manifest import Manifest, is_another_file
 from .marks import (COLS, DULL_S, MAX_GRIDS, NOTHING_PROMPT, PROMPT, TILE_W, Mark, MarkStore,
                     ask, kept_numbers, read_parts, spans_of)
 from .marks import still_times as mark_times
@@ -379,16 +379,25 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log,
     named = Path(folder)
     one_video = not named.is_dir()
     target = str(named.parent.resolve() / named.name if one_video else named.resolve()).rstrip(os.sep)
+    # The files are compared too: no `mm index` may have run since one changed, or
+    # since `make` was given another folder, and cameras repeat names.
+    fits, changed = {}, set()
+    for path in manifest.paths(folder):
+        video = manifest.video(path)
+        if is_another_file(video):
+            changed.add(path)
+        elif video["status"] == "done" and os.path.exists(path):
+            fits[path] = video["id"]
     # Identical files share the segments, held under the path indexed last. The
     # stills come from the file here, because the other folder may not be mounted.
-    copies = {v["id"]: p for p in manifest.paths(folder)
-              if (v := manifest.video(p))["status"] == "done" and os.path.exists(p)}
+    copies = {video_id: path for path, video_id in fits.items()}
     holder = functools.lru_cache(None)(manifest.video)
-    by_path, waiting = defaultdict(list), set()
+    by_path, waiting = defaultdict(list), set(changed)
     for r in store.segments():
         path = r["path"]
-        if path != target and not path.startswith(target + os.sep):
-            path = copies.get(r["video_id"])
+        if path not in fits:
+            here = path == target or path.startswith(target + os.sep)
+            path = copies.get(r["video_id"], path if here else None)
             if path is None:
                 continue
         # A video waiting for `mm index` still has the rows of its last indexing,
@@ -396,7 +405,8 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log,
         # would pay for captions of the wrong frames. It can wait for this model
         # alone, when another one has indexed the changed file.
         video = holder(r["path"])
-        if video and (video["status"] != "done" or video["id"] != r["video_id"]):
+        if video and (video["status"] != "done" or video["id"] != r["video_id"]
+                      or path in changed):
             waiting.add(r["path"])
         else:
             r["path"] = path
