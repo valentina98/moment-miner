@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -471,6 +472,75 @@ def test_one_decode_pass_returns_the_same_pixels_as_per_span_seeks(tmp_path):
         want = extract_frames(str(out), t0, t1, n=8)
         assert got[(t0, t1)] is not None
         assert np.array_equal(got[(t0, t1)], want), f"span {t0}-{t1} changed"
+
+
+def _video_with_b_frames(path, b_frames, rate=50):
+    """Three seconds; between two frames that others need lie `b_frames` that none needs."""
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=duration=3:size=320x180:rate={rate}",
+         "-c:v", "libx264", "-preset", "ultrafast", "-bf", str(b_frames),
+         "-x264-params", "b-adapt=0:b-pyramid=none:scenecut=0", str(path)],
+        check=True, capture_output=True)
+    return str(path)
+
+
+@requires_ffmpeg
+def test_a_large_video_is_read_without_the_frames_no_other_needs(tmp_path, monkeypatch):
+    """The pictures are at most a fifth of a second from where they were."""
+    video = _video_with_b_frames(tmp_path / "v.mp4", 2)
+    assert frames._needed_only(video, 1.0) == [], "a small one is decoded quickly"
+    frames._longest_hole.cache_clear()
+    monkeypatch.setattr(frames, "MANY_PIXELS", 0)
+    assert frames._needed_only(video, 1.0) == ["-skip_frame", "noref"]
+    assert frames._needed_only(video, 0.1) == []
+
+    def read():
+        [(_, _, windowed)] = extract_windows(video, [(0.0, 3.0)], n=3, win=3.0)
+        return [windowed, extract_frames(video, 0.5, 2.5, n=2),
+                frames.extract_stills(video, [0.5, 1.5, 2.5], 456)]
+
+    quick = read()
+    monkeypatch.setattr(frames, "_needed_only", lambda path, every: [])
+    for got, want in zip(quick, read()):
+        assert got.shape == want.shape and len(got) >= 2
+        assert np.abs(got.astype(int) - want).mean() < 3
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("b_frames, rate", [
+    (0, 50),   # Every frame is needed.
+    (11, 50),  # Without them the picture would stand still for 0.24 s.
+    (2, 2),    # A slide show: each frame is on screen for long.
+])
+def test_every_frame_is_read_where_leaving_some_out_saves_nothing_or_costs_too_much(
+        tmp_path, monkeypatch, b_frames, rate):
+    monkeypatch.setattr(frames, "MANY_PIXELS", 0)
+    assert frames._needed_only(_video_with_b_frames(tmp_path / "v.mp4", b_frames, rate), 1.0) == []
+
+
+def test_a_failed_look_at_the_first_frames_leaves_the_video_readable(monkeypatch):
+    for error in (FFmpegTimeout("hung"), RuntimeError("ffprobe not found")):
+        frames._longest_hole.cache_clear()
+
+        def fails(*args, **kwargs):
+            raise error
+
+        monkeypatch.setattr(ffbin, "run", fails)
+        assert frames._needed_only("v.mp4", 1.0) == []
+
+
+@pytest.mark.parametrize("b_frames, needed, skips", [
+    (1, 20, True),
+    (1, 21, False),  # Under a third of the 30 frames falls away.
+    (0, 20, False),  # An unneeded frame that is no B-frame can be the last one.
+])
+def test_frames_are_left_out_where_enough_b_frames_are_unneeded(monkeypatch, b_frames, needed, skips):
+    stream = {"width": 3840, "height": 2160, "avg_frame_rate": "50/1", "has_b_frames": b_frames}
+    seen = [{"best_effort_timestamp_time": f"{i * 0.03:.2f}"} for i in range(needed)]
+    monkeypatch.setattr(ffbin, "run", lambda cmd, **_: subprocess.CompletedProcess(
+        cmd, 0, json.dumps({"streams": [stream], "frames": seen})))
+    frames._longest_hole.cache_clear()
+    assert bool(frames._needed_only("v.mp4", 1.0)) == skips
 
 
 @requires_ffmpeg

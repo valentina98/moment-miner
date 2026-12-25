@@ -1,3 +1,6 @@
+import functools
+import json
+import math
 import subprocess
 import threading
 import time
@@ -5,13 +8,59 @@ import time
 import numpy as np
 
 from . import ffbin
-from .ffbin import ffmpeg_exe
+from .ffbin import ffmpeg_exe, ffprobe_exe
 
 # Keep the short side at or above the embedding processor's input: SigLIP2-256
 # resizes to a flat 256x256 with no crop, so a 180-row raster is upsampled 1.42x
 # and the vertical detail the encoder sees is invented. 16:9 is the source aspect,
 # and rawvideo piping requires known dimensions.
 FRAME_W, FRAME_H = 456, 256
+
+# Pixels a second above which leaving out frames saves more than looking for
+# them costs: 4K, but not 1080p at 60 frames a second.
+MANY_PIXELS = 1920 * 1080 * 90
+LOOK_FRAMES = 30
+
+
+@functools.lru_cache(maxsize=256)
+def _longest_hole(path: str) -> float:
+    """The seconds that `path` goes without a picture when only the frames are
+    decoded that other frames need; infinite where that saves little or cannot
+    be told, because every frame can be decoded instead.
+
+    shortcut: judged by the first frames. An encoder that writes longer rows of
+    unneeded ones later on moves the pictures there by as much; look in a second
+    place when such a video turns up."""
+    try:
+        # A number of frames and not seconds: some files, AVI for one, have no
+        # times on their packets, and ffprobe would read those to the end.
+        info = json.loads(ffbin.run(
+            [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-skip_frame", "noref",
+             "-read_intervals", f"%+#{LOOK_FRAMES}", "-show_entries",
+             "stream=width,height,avg_frame_rate,has_b_frames"
+             ":frame=best_effort_timestamp_time",
+             "-of", "json", path], capture_output=True, text=True, check=True).stdout)
+        [stream] = info["streams"]
+        frames, seconds = map(int, stream["avg_frame_rate"].split("/"))
+        rate = frames / seconds
+        times = sorted(float(f["best_effort_timestamp_time"]) for f in info["frames"])
+        # A B-frame lies between two needed frames. An unneeded one of another
+        # kind can be the last of a video, whose end would then be missing.
+        if (stream["width"] * stream["height"] * rate <= MANY_PIXELS
+                or len(times) > LOOK_FRAMES * 2 / 3 or not stream["has_b_frames"]):
+            return math.inf
+        return max(b - a for a, b in zip(times, [*times[1:], times[0] + LOOK_FRAMES / rate]))
+    except (subprocess.CalledProcessError, RuntimeError, ValueError, LookupError,
+            ZeroDivisionError):
+        return math.inf
+
+
+def _needed_only(path: str, every: float) -> list[str]:
+    """The options with which ffmpeg decodes only the frames that others need,
+    for a picture each `every` seconds; none where a picture could move by more
+    than a fifth of that. A camera's 4K at 50 frames a second decodes 2.4 times
+    as fast, because two of its three frames are needed by no other."""
+    return ["-skip_frame", "noref"] if _longest_hole(path) <= every / 5 else []
 
 
 def extract_frames(
@@ -21,7 +70,8 @@ def extract_frames(
     """Uniformly sample up to n RGB frames from [t0, t1] → (k, h, w, 3) uint8."""
     dur = max(t1 - t0, 0.1)
     proc = ffbin.run(
-        [ffmpeg_exe(), "-v", "error", "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}",
+        [ffmpeg_exe(), "-v", "error", *_needed_only(path, dur / n),
+         "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}",
          "-i", path, "-vf", f"fps={n / dur:.6f},scale={w}:{h}",
          "-frames:v", str(n), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         capture_output=True, check=True,
@@ -42,9 +92,10 @@ def extract_stills(path: str, times, max_side: int) -> np.ndarray:
     be less than len(times).
     """
     out = []
+    needed_only = _needed_only(path, min((b - a for a, b in zip(times, times[1:])), default=1.0))
     for t in times:
         proc = ffbin.run(
-            [ffmpeg_exe(), "-v", "error", "-ss", f"{t:.3f}", "-i", path,
+            [ffmpeg_exe(), "-v", "error", *needed_only, "-ss", f"{t:.3f}", "-i", path,
              "-vf", f"scale='min(iw,{max_side})':'min(ih,{max_side})'"
                     ":force_original_aspect_ratio=decrease",
              # rgb24 keeps the PPM at 8 bits a channel; from 10-bit video
@@ -60,7 +111,7 @@ def extract_stills(path: str, times, max_side: int) -> np.ndarray:
     return np.stack(out) if out else np.empty((0, 0, 0, 3), np.uint8)
 
 
-def _stream_frames(path: str, fps: float, w: int, h: int):
+def _stream_frames(path: str, fps: float, w: int, h: int, options=()):
     """Yield (h, w, 3) frames from one sequential decode of the whole file.
 
     A whole-file decode has no fixed length, so it is held to ffbin.TIMEOUT_S
@@ -68,7 +119,7 @@ def _stream_frames(path: str, fps: float, w: int, h: int):
     embedding a window between frames is not a stall.
     """
     proc = subprocess.Popen(
-        [ffmpeg_exe(), "-v", "error", "-i", path,
+        [ffmpeg_exe(), "-v", "error", *options, "-i", path,
          "-vf", f"fps={fps:.6f},scale={w}:{h}",
          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         stdin=ffbin.NO_INPUT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -148,7 +199,8 @@ def extract_windows(
     if seq:
         pending = dict(seq)
         buf: list[np.ndarray] = []
-        for i, frame in enumerate(_stream_frames(path, rate, w, h)):
+        for i, frame in enumerate(
+                _stream_frames(path, rate, w, h, _needed_only(path, 1 / rate))):
             buf.append(frame)
             if len(buf) > n:
                 buf.pop(0)
