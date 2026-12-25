@@ -85,15 +85,15 @@ def test_only_an_error_every_request_would_get_stops_a_run(monkeypatch, reply, s
     assert isinstance(e.value, MissingCaptionCredentials) == stops
 
 
-@pytest.mark.parametrize("usage", [
-    None, {}, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-    {"prompt_tokens": 9000, "completion_tokens": 30, "total_tokens": 0}])
-def test_a_reply_without_token_counts_is_paid_for_in_full(monkeypatch, usage):
+@pytest.mark.parametrize("usage, sent", [
+    (None, 3360), ({}, 3360), ({"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}, 3360),
+    ({"prompt_tokens": 9000, "completion_tokens": 30, "total_tokens": 0}, 9000)])
+def test_a_reply_without_token_counts_is_paid_for_in_full(monkeypatch, usage, sent):
     be = get_caption_backend(MODEL, env=KEY, **PAID)
     status, body = _answer(CAPTION)
     with _api(monkeypatch, (status, {**body, "usage": usage})):
-        assert be.caption(frames(1), 1.0)["who"] == "one person"
-    assert be.spent_usd == pytest.approx(be.max_tokens * 2.50 / 1e6)
+        assert be.caption(frames(2), 1.0)["who"] == "one person"
+    assert be.spent_usd == pytest.approx((sent * 0.30 + be.max_tokens * 2.50) / 1e6)
 
 
 def test_a_missing_key_names_the_key_of_the_model():

@@ -122,8 +122,9 @@ PRICES = {
     "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-3.8-flash": (1.50, 7.50),  # from 2027-01-01, until then half
-    "gemini-helium": (1.50, 7.50),
-    "gemini-4-carbon": (4, 20),
+    # 1.25 times the input price: what writing to the cache costs from 2027-01-12.
+    "gemini-helium": (1.875, 7.50),
+    "gemini-4-carbon": (5, 20),
 }
 # What a request costs, reply included, when its prompt is over a length:
 # that length in tokens, then the two prices.
@@ -570,8 +571,10 @@ class GeminiCaptionBackend(HostedCaptionBackend):
             raise
         usage = response.usage
         if not (usage and usage.prompt_tokens and (usage.total_tokens or 0) >= usage.prompt_tokens):
-            # As after a timeout, so that a run without counts still ends at the budget.
-            response.usage = SimpleNamespace(prompt_tokens=0, total_tokens=max_tokens)
+            # About the most it can have cost, so that a run without counts still ends at the
+            # budget: 1,120 tokens a still, and a reply of full length.
+            sent = (usage and usage.prompt_tokens) or 1120 * len(content)
+            response.usage = SimpleNamespace(prompt_tokens=sent, total_tokens=sent + max_tokens)
         return response
 
     def _reply(self, response) -> str | None:
