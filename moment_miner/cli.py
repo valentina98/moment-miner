@@ -951,6 +951,16 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
     if examples and reranks:
         raise click.UsageError("--rerank compares captions with the words of a search; "
                                "with --example use --no-rerank")
+    if reranks:
+        from .captions import THINKING_ROOM, get_caption_backend, model_price
+        from .rerank import CLIENT
+        from .rerank import rerank as run_rerank
+
+        try:
+            model = get_caption_backend(rerank_model, allow_paid=allow_paid,
+                                        paid_budget_usd=paid_budget_usd, **CLIENT)
+        except ValueError as e:
+            raise click.BadParameter(str(e), param_hint="--rerank-model") from e
     # Examples are vectors of the index already, so no model has to load.
     be = None if examples else get_backend(backend)
     store = SegmentStore(data_dir, be.name if be else backend)
@@ -976,20 +986,13 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
             shown += spans
 
     def rerank(query, hits):
-        from .captions import THINKING_ROOM, get_caption_backend, model_price
-        from .rerank import CLIENT
-        from .rerank import rerank as run_rerank
-
         try:
-            model = get_caption_backend(rerank_model, allow_paid=allow_paid,
-                                        paid_budget_usd=paid_budget_usd, **CLIENT)
-        except ValueError as e:
-            raise click.BadParameter(str(e), param_hint="--rerank-model") from e
-        _, per_output = model_price(rerank_model) or (0, 0)
-        most = THINKING_ROOM * per_output / 1e6
-        try:
-            if paid_budget_usd is not None and most > paid_budget_usd:
-                raise RuntimeError(f"one answer of {rerank_model} can cost ${most:.2g}, over "
+            model.preflight()
+            _, per_output = model_price(rerank_model) or (0, 0)
+            # Rounded up, so that the amount named here is enough as a limit.
+            most = math.ceil(THINKING_ROOM * per_output / 100) / 1e4
+            if most and most > paid_budget_usd:
+                raise RuntimeError(f"one answer of {rerank_model} can cost ${most:g}, over "
                                    f"--paid-budget-usd {paid_budget_usd:g}")
             reranked = run_rerank(query, hits, model)
         except Exception as e:
