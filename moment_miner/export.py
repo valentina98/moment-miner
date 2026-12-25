@@ -73,8 +73,8 @@ IDR = 5
 CLEAN = {"h264": (IDR,), "hevc": (19, 20)}
 # H.265 stores each half of an interlaced frame as a picture of its own. ffmpeg
 # decodes these without joining them, and x265 is not told that they are halves.
-H265_FIELDS = ("this interlaced H.265 video would come out at half its height; cut it with "
-               "--no-smart, which starts at the keyframe before")
+H265_FIELDS = ("this interlaced H.265 video would come out at half its height; cut single clips "
+               "with --no-smart, which starts at the keyframe before")
 
 
 @dataclass(frozen=True)
