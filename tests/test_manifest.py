@@ -408,3 +408,21 @@ def test_a_video_gone_between_the_listing_and_the_reading_is_not_missing_yet(tmp
             patch.setattr(manifest.os, "stat", _failing(os.stat, path, error))
             counts = m.scan(Path(path).parent)
         assert counts["missing"] == [] and list(counts["unreadable"]) == [path]
+
+
+def test_a_name_two_videos_share_stands_for_neither_while_one_is_unplugged(tmp_path):
+    """A project that LosslessCut exported holds only the name, and cameras use
+    the same names again on each card."""
+    m = Manifest(tmp_path / "mm.db")
+    for trip, content in (("trip1", b"1"), ("trip2", b"2"), ("copy of trip1", b"1")):
+        (tmp_path / trip).mkdir()
+        _fake_video(tmp_path / trip / "C0001.MP4", content * 4096)
+    m.scan(tmp_path / "trip1")
+    m.scan(tmp_path / "copy of trip1")
+    (tmp_path / "copy of trip1").rename(tmp_path / "unplugged copy")
+    exported = str(tmp_path / "C0001.MP4")
+    assert m.find_video("p.llc", exported) == str(tmp_path / "trip1" / "C0001.MP4")
+    m.scan(tmp_path / "trip2")
+    assert m.find_video("p.llc", exported) is None
+    (tmp_path / "trip1").rename(tmp_path / "unplugged")
+    assert m.find_video("p.llc", exported) is None

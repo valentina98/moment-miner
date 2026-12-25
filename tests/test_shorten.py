@@ -620,7 +620,11 @@ def test_a_project_exported_from_losslesscut_still_finds_its_video(world):
     other = world.out / "test_video-flip.llc"
     _llc(other, world.video.name, (1.0, 2.0))
     assert "is not there" in world.mm("cut", other, "-o", world.out, code=1)
+    # Nor while the index holds one that is out of reach.
     twin.unlink()
+    assert "export the project into the folder of its video" in world.mm(
+        "cut", other, "-o", world.out, code=1)
+    world.mm("prune", "--yes")
     assert f"<- {world.video} 00:00:01" in world.mm("cut", other, "-o", world.out)
 
     # A project that names a folder means the video in that folder.

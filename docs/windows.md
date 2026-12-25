@@ -149,7 +149,7 @@ The place beside your video folder cannot be written, for example on a read-only
 
 ### `its video … is not there`, or `File … does not exist`
 
-The video or its project belongs to another folder than the one in `$env:VIDEOS`. Set `$env:VIDEOS` to that folder and search again. If you typed the path yourself, compare it with the `project:` line: capital letters count.
+The video or its project belongs to another folder than the one in `$env:VIDEOS`. Set `$env:VIDEOS` to that folder and search again. If you typed the path yourself, compare it with the `project:` line: capital letters count. If the folder is right and the message speaks of `no single video of that name`, another folder of yours holds a video of the same name: in LosslessCut, export the project into the folder of its video.
 
 ### `'roll' is not recognized as an internal or external command`
 
