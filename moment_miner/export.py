@@ -19,7 +19,7 @@ from .guard import WriteRefused, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
 from .probe import (frames_around, has_picture, interlaced, keyframe_before, last_packet,
-                    picture_span, probe, seek_delay)
+                    picture_span, probe, seek_delay, unreadable_sound)
 
 
 class NameTaken(click.ClickException):
@@ -166,12 +166,18 @@ def _new_clip(out: str, note: Callable | None = None):
             os.remove(part)
 
 
+def _without_unreadable(path: str) -> list[str]:
+    """ffmpeg's options to leave out the sound tracks that it cannot read. It cannot
+    write one to MP4 or MKV, and a copy in a MOV lacks the settings of its format."""
+    return [arg for i in unreadable_sound(path) for arg in ("-map", f"-0:a:{i}")]
+
+
 def _stream_copy(path: str, start: float, end: float, out: str) -> None:
     """Copy [start, end] of `path`, where `start` is a keyframe's time."""
     # A seek to just before the keyframe goes to the one before it, and ffmpeg
     # seeks 3/23 s early in a file with B-frames. MP4 and MOV are excepted from
     # that, and MPEG-TS, which has no index, needs it to land ahead of the keyframe.
-    source = probe(path)
+    source, unreadable = probe(path), _without_unreadable(path)
     early = 0.0
     if source["b_frames"] and source["container"] in ("matroska,webm", "flv"):
         early = 3 / 23
@@ -189,7 +195,7 @@ def _stream_copy(path: str, start: float, end: float, out: str) -> None:
     for mapping in (["-map", "0", "-ignore_unknown"], ["-map", "0:v", "-map", "0:a?"]):
         result = ffbin.run_while_growing(
             [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{seek:.6f}", "-i", path,
-             "-t", f"{length:.6f}", *mapping, "-c", "copy",
+             "-t", f"{length:.6f}", *mapping, *unreadable, "-c", "copy",
              "-avoid_negative_ts", "make_zero", out],
             out, text=True,
         )
@@ -589,7 +595,8 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     cmd += ["-ss", f"{seek:.6f}"] if seek else []
     cmd += ["-i", path, "-ss", f"{max(0.0, start + offset - ROUNDED_S):.6f}",
             "-t", f"{end - start:.6f}", "-map", "0:v:0"]
-    cmd += ["-map", "0:a?", "-c:a", "copy"] if encode.audio else ["-an"]
+    cmd += (["-map", "0:a?", *_without_unreadable(path), "-c:a", "copy"] if encode.audio
+            else ["-an"])
     cmd += ["-c:v", ENCODERS[codec]]
     if encode.audio and source["audio_codec"] in _NO_SOUND_IN.get(Path(out).suffix.lower(), ()):
         cmd += ["-c:a", "pcm_s24le"]

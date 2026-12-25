@@ -1167,7 +1167,7 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
         for out, video, a0, a1 in written:
             manifest.add_cut(video)
             click.echo(f"{on_host(out)}  <- {on_host(video)} {fmt_ts(a0)} - {fmt_ts(a1)}")
-        if written and smart and not encode:
+        if written and not no_audio:
             _say_lost_sound(written[0][1])
         # Only the default cut holds the project's exact parts in full quality.
         if written and smart and not (encode or project_taken or project_failed):
@@ -1322,8 +1322,8 @@ def _say_lost_sound(video: str) -> None:
     # The clips are written, so a drive that drops out now must not end the run.
     with suppress(Exception):
         if lost := len(unreadable_sound(video)):
-            click.echo(f"left out: {lost} sound track(s) of {on_host(video)} in a format ffmpeg "
-                       "cannot read, such as an iPhone's spatial sound; the original still has them")
+            click.echo(f"left out of the clips: {lost} sound track(s) of {on_host(video)}, in a "
+                       "format ffmpeg cannot read, such as an iPhone's spatial sound")
 
 
 def _new_file(folder: Path, name: str) -> Path:

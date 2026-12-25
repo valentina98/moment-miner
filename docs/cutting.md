@@ -24,6 +24,8 @@ A screen recording can show one frame for minutes, until something changes. A cl
 
 After every default or `--re-encode` cut, `mm cut` checks that the picture begins and ends when it should. A clip that fails is not kept, and an error is shown. To check a cut, compare its frames with the source. A clip can be several frames out and still have the right length.
 
+An iPhone can store spatial sound as a second track beside the stereo one, in a format that ffmpeg cannot read. Every cut leaves that track out, and `mm cut` says so.
+
 `--no-smart` is the fastest and changes no byte of the picture. Use it when an extra second at the start does not matter.
 
 ## One video instead of clips: `--join`
@@ -32,7 +34,7 @@ After every default or `--re-encode` cut, `mm cut` checks that the picture begin
 
 The parts follow each other as in the source, whatever their order in the project, and where two overlap the moment is in the video once. Every part is cut like the default clip, on the exact frame, so `--join` goes with neither `--no-smart` nor `--re-encode`. When one part cannot be cut, nothing is written.
 
-Picture, sound, rotation and recording date are kept. The rest of what a camera stores beside them, such as the timecode or a phone's location, is not, also in the default clips. An iPhone can store spatial sound as a second track beside the stereo one, in a format that ffmpeg cannot read. The default clips and `--join` leave that track out, and `mm cut` says so.
+Picture, sound, rotation and recording date are kept. The rest of what a camera stores beside them, such as the timecode or a phone's location, is not, also in the default clips.
 
 ## Changing the clip: `--re-encode`
 

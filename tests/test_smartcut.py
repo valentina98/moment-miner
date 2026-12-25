@@ -114,19 +114,22 @@ def test_smart_cut_video_only_source(tmp_path, silent_video):
 
 
 @requires_ffmpeg
-@pytest.mark.parametrize("track, codec, join", [
-    (0, b"apac", False), (1, b"apac", False), (1, b"apac", True), (1, b"ac-4", False)])
-def test_a_clip_leaves_out_only_the_sound_that_cannot_be_read(tmp_path, fast_video, track, codec, join):
+@pytest.mark.parametrize("track, codec, way, frames", [
+    (0, b"apac", None, [60, 45]), (1, b"apac", None, [60, 45]), (1, b"ac-4", None, [60, 45]),
+    (1, b"apac", "--join", [105]), (1, b"apac", "--re-encode", [60, 45]),
+    (1, b"apac", "--no-smart", [65, 50])])
+def test_a_clip_leaves_out_only_the_sound_that_cannot_be_read(
+        tmp_path, fast_video, track, codec, way, frames):
     """ffprobe has a name for AC-4, and still nothing decodes it."""
     video = with_unreadable_sound(fast_video, track, codec)
     assert unreadable_sound(str(video)) == [track]
     project = _project(video, (1.1, 2.3), (4.1, 5.0))
     result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "cut", str(project),
-                                       "-o", str(tmp_path / "out"), *["--join"] * join])
+                                       "-o", str(tmp_path / "out"), *[way] * bool(way)])
     assert result.exit_code == 0, result.output
-    assert result.output.count("left out: 1 sound track(s)") == 1
+    assert result.output.count("left out of the clips: 1 sound track(s)") == 1
     clips = sorted((tmp_path / "out").iterdir())
-    assert [len(_frames(str(c))) for c in clips] == ([105] if join else [60, 45])
+    assert [len(_frames(str(c))) for c in clips] == frames
     for clip in clips:
         assert _stream_kinds(str(clip)) == ["video", "audio"]
         assert probe(str(clip))["audio_codec"] == "aac"
@@ -335,6 +338,7 @@ def test_a_stream_copy_without_a_picture_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(export, "probe", lambda _: {
         "start_time": 0.0, "b_frames": False, "container": "mpegts"})
     monkeypatch.setattr(export, "keyframe_before", lambda *_: 0.0)
+    monkeypatch.setattr(export, "unreadable_sound", lambda _: [])
     with pytest.raises(RuntimeError, match=r"no picture between 0\.000 and 2\.000 s"):
         export_clip(str(tmp_path / "a.ts"), 1.0, 2.0, str(tmp_path / "clip.ts"), smart=False)
     assert list(tmp_path.iterdir()) == []
