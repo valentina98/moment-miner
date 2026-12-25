@@ -66,12 +66,13 @@ def test_thinking_is_paid_for_as_output(monkeypatch):
 
 
 @pytest.mark.parametrize("reply, stops, message", [
-    (_error(400, "Please pass a valid API key."), True, "refused GEMINI_API_KEY"),
+    (_error(400, "Please pass a valid API key."), True, "refused GEMINI_API_KEY .*valid API key"),
     (_error(400, "API key expired. Please renew the API key."), True, "refused GEMINI_API_KEY"),
     (_error(403, "Your project has been denied access."), True, "refused GEMINI_API_KEY"),
     (_error(402, "Your prepayment credits are depleted."), True, "ran out"),
-    (_error(429, "You exceeded your current quota."), False, "429"),
-    (_error(400, "Unable to process input image."), False, "400"),
+    (_error(429, "You exceeded your current quota.\n* Limit: 20"), False, "429 - You .* quota. . Limit"),
+    (_error(400, "Unable to process input image."), False, "400 - Unable to process"),
+    ((503, "no list"), False, "503"),
     (_answer("", "length"), False, "cut off at 8392 tokens"),
     (_answer("", "content_filter"), False, "no answer .content_filter."),
     (_answer(""), False, "no answer .stop."),
@@ -82,6 +83,17 @@ def test_only_an_error_every_request_would_get_stops_a_run(monkeypatch, reply, s
     with _api(monkeypatch, reply), pytest.raises(Exception, match=message) as e:
         be.caption(frames(1), 1.0)
     assert isinstance(e.value, MissingCaptionCredentials) == stops
+
+
+@pytest.mark.parametrize("usage", [
+    None, {}, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    {"prompt_tokens": 9000, "completion_tokens": 30, "total_tokens": 0}])
+def test_a_reply_without_token_counts_is_paid_for_in_full(monkeypatch, usage):
+    be = get_caption_backend(MODEL, env=KEY, **PAID)
+    status, body = _answer(CAPTION)
+    with _api(monkeypatch, (status, {**body, "usage": usage})):
+        assert be.caption(frames(1), 1.0)["who"] == "one person"
+    assert be.spent_usd == pytest.approx(be.max_tokens * 2.50 / 1e6)
 
 
 def test_a_missing_key_names_the_key_of_the_model():

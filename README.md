@@ -71,7 +71,7 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 
 For the others, and to see every option, open a shell in the container with `make shell`. There the footage is in `/videos` and the command is `mm --data-dir /data`, for example `mm --data-dir /data search --help`.
 
-A paid command needs an API key, `--allow-paid` and a limit, `--paid-budget-usd`. The key is `ANTHROPIC_API_KEY` for the default model, `OPENAI_API_KEY` with `--model gpt-6-luna` (`--rerank-model gpt-6-luna` for a search), `GEMINI_API_KEY` with `--model gemini-3.5-flash-lite`, or `TYPESAFE_API_KEY` for `--ranker jev`. It says what it will buy and waits for a yes; `--yes` skips the question. `mm search --rerank` spends about $0.0005 with the default model and does not ask. For `make`, keys go into `.env`; copy `.env.example`.
+A paid command needs an API key, `--allow-paid` and a limit, `--paid-budget-usd`. The key is `ANTHROPIC_API_KEY` for the default model, `OPENAI_API_KEY` with `--model gpt-6-luna`, `GEMINI_API_KEY` with `--model gemini-3.5-flash-lite`, or `TYPESAFE_API_KEY` for `--ranker jev`; a search takes `--rerank-model` instead of `--model`. It says what it will buy and waits for a yes; `--yes` skips the question. `mm search --rerank` spends about $0.0005 with the default model and does not ask. For `make`, keys go into `.env`; copy `.env.example`.
 
 `make serve` answers on port 7700: `curl "localhost:7700/search?q=kong+vault&k=5"`. `k` goes up to 100. It asks for no password and listens to the whole network, so run it only where you trust everyone.
 

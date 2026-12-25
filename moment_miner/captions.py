@@ -557,9 +557,22 @@ class GeminiCaptionBackend(HostedCaptionBackend):
                 {"type": "text", "text": text}]
 
     def _send(self, content: list[dict], max_tokens: int):
-        return self.client.chat.completions.create(
-            model=self.model, max_completion_tokens=max_tokens,
-            messages=[{"role": "user", "content": content}])
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model, max_completion_tokens=max_tokens,
+                messages=[{"role": "user", "content": content}])
+        except import_module(self.package).APIStatusError as e:
+            # The package takes the reason from an object, and Google sends a list.
+            match e.body:
+                case [{"error": {"message": str(reason)}}, *_]:
+                    raise type(e)(f"{e} - {' '.join(reason.split())}",
+                                  response=e.response, body=e.body) from e
+            raise
+        usage = response.usage
+        if not (usage and usage.prompt_tokens and (usage.total_tokens or 0) >= usage.prompt_tokens):
+            # As after a timeout, so that a run without counts still ends at the budget.
+            response.usage = SimpleNamespace(prompt_tokens=0, total_tokens=max_tokens)
+        return response
 
     def _reply(self, response) -> str | None:
         if not response.choices:
@@ -574,10 +587,9 @@ class GeminiCaptionBackend(HostedCaptionBackend):
     def _count(self, usage, model: str, share: float = 1.0) -> None:
         # From the total, because thinking is billed as output and Google does not
         # say whether completion_tokens holds it.
-        if usage is not None:
-            super()._count(SimpleNamespace(
-                input_tokens=usage.prompt_tokens,
-                output_tokens=usage.total_tokens - usage.prompt_tokens), model, share)
+        super()._count(SimpleNamespace(
+            input_tokens=usage.prompt_tokens,
+            output_tokens=usage.total_tokens - usage.prompt_tokens), model, share)
 
 
 class ClaudeCaptionBackend(HostedCaptionBackend):
