@@ -74,6 +74,13 @@ def test_jev_sends_nothing_without_a_key(tmp_path, jev, monkeypatch):
     assert jev == []
 
 
+def test_jev_does_not_show_a_key_with_a_stray_character(tmp_path, jev, monkeypatch):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "sk-se\ncret")
+    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1")
+    assert result.exit_code == 1 and "Error: TYPESAFE_API_KEY holds a space" in result.output
+    assert "cret" not in result.output and jev == []
+
+
 @pytest.mark.parametrize("options", [[], ["--allow-paid"], ["--paid-budget-usd", "1"],
                                      ["--allow-paid", "--paid-budget-usd", "0"]])
 def test_jev_sends_nothing_without_leave_and_a_budget(tmp_path, jev, options):

@@ -104,6 +104,13 @@ def test_a_missing_key_names_the_key_of_the_model():
         get_caption_backend("claude-haiku-5-5", env=KEY, **PAID).preflight()
 
 
+@pytest.mark.parametrize("key", ["sk-se\ncret", "sk-se cret", "\u201csk-secret\u201d", '"sk-secret"'])
+def test_a_key_with_a_stray_character_is_named_and_not_shown(key):
+    with pytest.raises(MissingCaptionCredentials, match="^OPENAI_API_KEY holds") as e:
+        GptCaptionBackend("gpt-6-luna", env={"OPENAI_API_KEY": key}, **PAID).preflight()
+    assert "cret" not in str(e.value)
+
+
 def test_a_long_prompt_and_a_dated_model_have_their_price():
     assert model_price("gpt-6-luna", 272_000) == (0.10, 0.50)
     assert model_price("gpt-6-luna-2026-09-22", 272_001) == (0.20, 0.75)
