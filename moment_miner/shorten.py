@@ -253,7 +253,7 @@ def _project_of(manifest: Manifest, video, out_dir: str | Path, name: str) -> Pa
     gone = {r["project"] for r in manifest.shorter_versions(video["id"])
             if r["files"] and not os.path.isfile(in_container(r["project"]))}
     return project_file(out_dir, name, lambda p: on_host(p) in gone
-                        or manifest.shortened(p) not in (None, video["id"]))
+                        or manifest.written_for(p) not in (None, video["id"]))
 
 
 def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: str | Path,
