@@ -127,6 +127,74 @@ def test_given_settings_replace_the_sources(tmp_path, stamped_video):
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("sound", ["pcm_s16le", "libmp3lame", "pcm_u8", "pcm_mulaw", "pcm_alaw",
+                                   "adpcm_ms", "adpcm_ima_wav"])
+def test_an_h265_clip_of_an_avi_is_an_mp4(tmp_path, sound):
+    """ffmpeg writes H.265 into an AVI too, but nothing can read it there."""
+    source = tmp_path / "old.avi"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=3",
+         "-f", "lavfi", "-i", "sine=duration=3", "-c:v", "mpeg4", "-c:a", sound, str(source)],
+        check=True)
+    out = export_clip(str(source), 1.0, 2.0, str(tmp_path), encode=Encode(codec="h265"))[0]
+    assert out.endswith(".mp4") and len(_frames(out)) == 25 and probe(out)["has_audio"]
+
+
+def _marks(path) -> set[str]:
+    """How the frames say they are stored: "0,0" is progressive, "1,1" has the
+    upper field first and "1,0" the lower one."""
+    lines = subprocess.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "frame=interlaced_frame,top_field_first", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True, check=True).stdout.split()
+    return {line.rstrip(",") for line in lines}  # ffprobe adds a comma to some
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name, field, gop, mark", [("camcorder.mp4", "tff", "25", "1,1"),
+                                                    ("recording.ts", "bff", "250", "1,0")])
+def test_an_interlaced_video_stays_interlaced_or_is_deinterlaced(tmp_path, name, field, gop, mark):
+    """A player shows both fields at once, as comb lines, where a frame made of
+    two says that it is progressive."""
+    source = tmp_path / name
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=50:duration=6",
+         "-vf", f"interlace=scan={field}:lowpass=0", "-c:v", "libx264", "-flags", "+ildct+ilme",
+         "-g", gop, str(source)], check=True)
+    assert _marks(source) == {mark}
+    pytest.importorskip("smartcut")
+    for way, kept, how in [("default", True, {}), ("again", True, {"encode": Encode()}),
+                           ("prores", True, {"encode": Encode(codec="prores")}),
+                           ("hevc", False, {"encode": Encode(codec="h265")}),
+                           ("small", False, {"encode": Encode(size=(160, 120))}),
+                           ("rate", False, {"encode": Encode(fps=50)})]:
+        out = tmp_path / way
+        out.mkdir()
+        clip = export_clip(str(source), 1.52, 4.32, str(out), **how)[0]
+        assert _marks(clip) == {mark if kept else "0,0"}, way
+        if way not in ("small", "rate"):
+            frames, whole = _frames(clip), _frames(source)
+            assert len(frames) == 70, way
+            assert _closest(frames[0], whole) == 38 and _closest(frames[-1], whole) == 107, way
+
+
+@requires_ffmpeg
+def test_a_prores_clip_keeps_the_colours_of_the_two_halves_apart(tmp_path):
+    """Its pixel format has more lines of colour than the camera's."""
+    source = tmp_path / "camcorder.mp4"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i",
+         "color=red:size=320x240:rate=50:duration=2,drawbox=color=blue:t=fill:enable='mod(n,2)',"
+         "interlace=scan=tff:lowpass=0", "-c:v", "libx264", "-crf", "5", "-pix_fmt", "yuv420p",
+         "-flags", "+ildct+ilme", str(source)], check=True)
+    clip = export_clip(str(source), 0.4, 1.2, str(tmp_path), encode=Encode(codec="prores"))[0]
+    raw = subprocess.run([ffmpeg_exe(), "-v", "error", "-i", clip, "-frames:v", "1", "-pix_fmt",
+                          "yuv422p", "-f", "rawvideo", "-"], check=True, capture_output=True).stdout
+    lines = np.frombuffer(raw, np.uint8)[320 * 240:][:160 * 240].reshape(240, 160).mean(axis=1)
+    assert np.minimum(abs(lines - 90), abs(lines - 240)).max() < 5  # red or blue, nothing between
+
+
+@requires_ffmpeg
 def test_prores_is_written_as_mov(tmp_path, fast_video):
     out, _, _ = export_clip(str(fast_video), 1.0, 1.5, str(tmp_path), encode=Encode(codec="prores"))
     assert out.endswith(".mov") and probe(out)["codec"] == "prores"

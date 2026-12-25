@@ -41,10 +41,12 @@ Use it for a clip that has to be smaller or in another format. Every setting you
 | Option | What it sets |
 |---|---|
 | `--size 1920x1080` | the frame size |
-| `--codec h264`, `h265` or `prores` | `h264` for phones and the web, `h265` for smaller files, `prores` for editing (written as `.mov`); a clip from a WebM file needs one of them, and `h264` and `h265` make it an `.mp4` |
+| `--codec h264`, `h265` or `prores` | `h264` for phones and the web, `h265` for smaller files, `prores` for editing (written as `.mov`); a clip from a WebM file needs one of them, and `h264` and `h265` make it an `.mp4`, as `h265` does with a clip from an AVI |
 | `--crf 18` | constant quality in place of the source's bitrate; lower is better and bigger, 18 looks lossless |
 | `--fps 25` | the frame rate |
 | `--no-audio` | no sound |
+
+A clip from an interlaced video, as older camcorders and TV record, stays interlaced. With `--codec h265`, `--size` or `--fps` it is deinterlaced, because the two halves of a frame would be mixed or shown in the wrong order.
 
 A smaller frame alone does not make a smaller file, because the bitrate stays: add `--crf`. Timecode and creation time are kept. It is slow: 1.8 seconds of 4K took 40 seconds on a laptop CPU.
 
