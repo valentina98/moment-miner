@@ -296,6 +296,10 @@ def _add_transcript(manifest: Manifest, row, info: dict, asr_model: str,
     if info["has_audio"]:
         from .asr import transcribe
 
+        # faster-whisper reads the first track, and one without a decoder ends
+        # the whole process.
+        if 0 in info["unknown_sound"]:
+            raise RuntimeError("its first sound track is in a format ffmpeg cannot read")
         lines = transcribe(row["path"], model_size=asr_model, language=language)
     manifest.add_transcript(row["id"], lines)
     return len(lines)

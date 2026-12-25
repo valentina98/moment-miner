@@ -1151,6 +1151,7 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
                 manifest.add_shorter_files(project, video, [(out, parts)])
                 click.echo(f"{on_host(out)}  <- {on_host(video)} {len(parts)} part(s), "
                            f"{fmt_ts(sum(b - a for a, b in parts))}")
+                _say_lost_sound(video)
                 continue
             written, project_taken, project_failed = cut_project(
                 project, out_dir, smart=smart, encode=encode, find=manifest.find_video,
@@ -1166,6 +1167,8 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
         for out, video, a0, a1 in written:
             manifest.add_cut(video)
             click.echo(f"{on_host(out)}  <- {on_host(video)} {fmt_ts(a0)} - {fmt_ts(a1)}")
+        if written and smart and not encode:
+            _say_lost_sound(written[0][1])
         # Only the default cut holds the project's exact parts in full quality.
         if written and smart and not (encode or project_taken or project_failed):
             manifest.add_shorter_files(project, written[0][1],
@@ -1311,6 +1314,14 @@ def _end_run(taken: list[str] = (), failed: list[str] = ()) -> None:
     if lines:
         raise click.ClickException(
             f"{len(lines)} file(s) not written:\n  " + "\n  ".join(lines))
+
+
+def _say_lost_sound(video: str) -> None:
+    from .probe import probe
+
+    if lost := len(probe(video)["unknown_sound"]):
+        click.echo(f"left out: {lost} sound track(s) of {on_host(video)} in a format ffmpeg "
+                   "cannot read, such as an iPhone's spatial sound; the video itself keeps them")
 
 
 def _new_file(folder: Path, name: str) -> Path:

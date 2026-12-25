@@ -15,7 +15,7 @@ from moment_miner.manifest import Manifest
 from moment_miner.marks import Mark, MarkStore
 from moment_miner.shorten import Protected, fault_of, lacks
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, with_unknown_sound
 
 SETTINGS = {"win": 8.0, "stride": 4.0, "frames_per_window": 8, "frame_w": 456, "frame_h": 256,
             "backend": "mock"}
@@ -172,6 +172,13 @@ def test_a_video_that_names_all_its_frames_but_holds_half_of_them_is_no_shorter_
     hole = tmp_path / "hole.mp4"
     hole.write_bytes(data[:len(data) // 2] + bytes(64) + data[len(data) // 2 + 64:])
     assert "does not play without errors" in fault_of(str(hole), 10.0, 1)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("track", [0, 1])
+def test_sound_that_ffmpeg_cannot_read_does_not_make_a_file_broken(synthetic_video, track):
+    """LosslessCut copies every track of an iPhone recording into the joined file."""
+    assert fault_of(str(with_unknown_sound(synthetic_video, track)), 10.0, 1) is None
 
 
 @requires_ffmpeg

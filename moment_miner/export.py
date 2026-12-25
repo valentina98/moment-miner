@@ -302,6 +302,26 @@ def _complete_cutter(cutter) -> None:
     cutter._completed = True
 
 
+class _Instead:
+    """`of`, with some of its attributes replaced."""
+
+    def __init__(self, of, **replaced):
+        self.__dict__.update(replaced, of=of)
+
+    def __getattr__(self, name):
+        return getattr(self.of, name)
+
+
+def _open_known(path: str, *args, **kwargs):
+    """A video for smartcut 1.7 without the sound tracks that ffmpeg cannot read,
+    such as an iPhone's spatial sound: it asks each one for its decoder."""
+    import av
+
+    video = av.open(path, *args, **kwargs)
+    known = [s for s in video.streams.audio if s.codec_context]
+    return _Instead(video, streams=_Instead(video.streams, audio=known))
+
+
 def _mend(container) -> None:
     """Two kinds of file that smartcut 1.7 reads wrong.
 
@@ -431,14 +451,16 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str) -> None:
                                         VideoCutter, VideoExportMode,
                                         VideoExportQuality, VideoSettings,
                                         smart_cut as _smart_cut)
-        from smartcut.media_container import MediaContainer
+        from smartcut import media_container
     except ImportError as exc:  # pragma: no cover - depends on install extras
         raise RuntimeError(
             "smart cut needs the 'smartcut' extra: pip install -e '.[smartcut]'"
         ) from exc
     _complete_cutter(VideoCutter)
 
-    container = MediaContainer(path)
+    media_container.av_open = _open_known
+    container = media_container.MediaContainer(path)
+    container.av_container = container.av_container.of
 
     def exact(t: float) -> Fraction:
         """The time of the frame that `t` means, or `t` between two frames.

@@ -85,4 +85,4 @@ shorten:
 
 - a video that was not judged whole: not marked yet, changed since it was indexed, or not readable to its end. The run names each with its reason.
 
-A shorter version keeps the picture, the sound, the rotation and the recording date, but not a phone's location or the camera's timecode.
+A shorter version keeps the picture, the sound, the rotation and the recording date, but not a phone's location, the camera's timecode or an iPhone's spatial sound, which is a second track beside the stereo one.

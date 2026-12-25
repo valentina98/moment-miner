@@ -14,7 +14,7 @@ from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
 from moment_miner.manifest import Manifest
 from moment_miner.probe import keyframe_after, keyframe_before, probe
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, with_unknown_sound
 
 # fast_video is 10 s @ 50 fps with -g 25: keyframes on every 0.5 s, one
 # frame is 0.02 s. The 15 fps fixture is too coarse to catch small errors —
@@ -37,8 +37,7 @@ def _digest(data: bytes) -> str:
 
 def _stream_kinds(path: str) -> list[str]:
     out = subprocess.run(
-        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "stream=codec_type", "-of", "csv=p=0", path],
+        [ffprobe_exe(), "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path],
         capture_output=True, text=True, check=True,
     ).stdout
     return out.split()
@@ -112,6 +111,24 @@ def test_smart_cut_video_only_source(tmp_path, silent_video):
     assert abs(a0 - 1.0) < 1e-6 and abs(a1 - 2.0) < 1e-6
     assert _stream_kinds(str(out)) == ["video"]
     assert not probe(str(out))["has_audio"]
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("track", [0, 1])
+@pytest.mark.parametrize("join", [False, True])
+def test_a_clip_leaves_out_only_the_sound_that_cannot_be_read(tmp_path, fast_video, track, join):
+    video = with_unknown_sound(fast_video, track)
+    assert probe(str(video))["unknown_sound"] == [track]
+    project = _project(video, (1.1, 2.3), (4.1, 5.0))
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "cut", str(project),
+                                       "-o", str(tmp_path / "out"), *["--join"] * join])
+    assert result.exit_code == 0, result.output
+    assert result.output.count("left out: 1 sound track(s)") == 1
+    clips = sorted((tmp_path / "out").iterdir())
+    assert [len(_frames(str(c))) for c in clips] == ([105] if join else [60, 45])
+    for clip in clips:
+        assert _stream_kinds(str(clip)) == ["video", "audio"]
+        assert probe(str(clip))["audio_codec"] == "aac"
 
 
 @requires_ffmpeg
