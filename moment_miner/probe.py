@@ -1,10 +1,16 @@
 import json
 import math
+import os
+import struct
 import subprocess
 
 from . import ffbin
 from .ffbin import ffprobe_exe
 from .timefmt import parse_ts
+
+# The last frame of a whole file can end a little before the length its
+# container gives; a gap longer than this is a break.
+BREAK_S = 0.5
 
 
 def probe(path: str) -> dict:
@@ -102,6 +108,38 @@ def has_picture(path: str) -> bool:
     )
     ffbin.check_not_killed(done.args[0], done.returncode)
     return bool(done.stdout.strip())
+
+
+def may_lack_its_end(path: str) -> bool:
+    """Whether an MP4, MOV, MKV or WebM looks like an interrupted copy: it ends in zeros,
+    or is shorter than its headers say. Reads a few bytes of it."""
+    size, at = os.path.getsize(path), 0
+    with open(path, "rb") as f:
+        head = f.read(8)
+        mkv = head[:4] == b"\x1aE\xdf\xa3"
+        if not mkv and head[4:] not in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
+            return False
+        f.seek(max(0, size - 4096))
+        if not any(f.read()):
+            return True
+        if mkv:  # a header, then one part with the rest
+            for _ in range(2):
+                f.seek(at + 4)
+                field = f.read(8).ljust(8, b"\0")
+                n = 9 - field[0].bit_length()
+                length = int.from_bytes(field[:n], "big") - (1 << 7 * n)
+                if n > 8 or length == (1 << 7 * n) - 1:  # the size is not known
+                    return False
+                at += 4 + n + length
+            return at > size
+        while at + 16 <= size:
+            f.seek(at)
+            length, _, long_length = struct.unpack(">I4sQ", f.read(16))
+            length = long_length if length == 1 else length
+            if length < 8:  # 0 is a part that goes on to the end, however long that is
+                return False
+            at += length
+    return at > size
 
 
 def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> float | None:
