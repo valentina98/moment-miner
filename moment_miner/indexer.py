@@ -14,6 +14,7 @@ from .captions import (
     DEFAULT_STILLS_PER_SECOND,
     GIVE_UP_AFTER,
     STOP_AFTER,
+    ModelRefused,
     MAX_STILL_SIDE,
     MissingCaptionCredentials,
     SAME_END_S,
@@ -613,6 +614,9 @@ def caption_indexed(
                 except Exception as e:
                     counts["errors"] += 1
                     log(f"    {fmt_ts(t0)}: ERROR: {e}")
+                    if isinstance(e, ModelRefused):
+                        failed = failed_requests = 0
+                        continue
                     if failed_requests >= STOP_AFTER:
                         raise RuntimeError(
                             f"{failed_requests} requests failed in a row, the last with: {e}. The "
@@ -769,6 +773,8 @@ def mark_indexed(
         except Exception as e:
             counts["errors"] += 1
             log(f"    ERROR: {e}")
+            if isinstance(e, ModelRefused):
+                failed_requests = 0
             if failed_requests >= STOP_AFTER:
                 raise RuntimeError(
                     f"{failed_requests} requests failed in a row, the last with: {e}. The run "

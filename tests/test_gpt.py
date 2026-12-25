@@ -8,6 +8,7 @@ import pytest
 from moment_miner.captions import (
     GptCaptionBackend,
     MissingCaptionCredentials,
+    ModelRefused,
     get_caption_backend,
     model_price,
 )
@@ -75,6 +76,9 @@ def test_a_caption_costs_its_tokens(monkeypatch):
     assert (be.input_tokens, be.output_tokens) == (3000, 100)
 
 
+FILTERED, REFUSED = _answer("", "incomplete", "content_filter"), _refusal()
+
+
 @pytest.mark.parametrize("reply, stops, message", [
     (_error(401, "invalid_api_key"), True, "refused OPENAI_API_KEY"),
     (_error(403, "unsupported_country_region_territory"), True, "refused OPENAI_API_KEY"),
@@ -84,8 +88,8 @@ def test_a_caption_costs_its_tokens(monkeypatch):
     (_error(429, "slow_down", "rate_limit_error"), False, "refused"),
     (_error(400, "invalid_image"), False, "refused"),
     (_answer("", "incomplete", "max_output_tokens"), False, "cut off at 8392 tokens"),
-    (_answer("", "incomplete", "content_filter"), False, "no answer .content_filter."),
-    (_refusal(), False, "no answer .a refusal"),
+    (FILTERED, False, "no answer .content_filter."),
+    (REFUSED, False, "no answer .a refusal"),
     ((200, dict(_answer("", "failed")[1], error={"code": "server_error", "message": "overloaded"})),
      False, "no answer .overloaded."),
     ((200, dict(_answer("", "failed")[1], output=[], usage=None)), False, "no answer .failed."),
@@ -95,6 +99,7 @@ def test_only_an_error_every_request_would_get_stops_a_run(monkeypatch, reply, s
     with _api(monkeypatch, reply), pytest.raises(Exception, match=message) as e:
         be.caption(frames(1), 1.0)
     assert isinstance(e.value, MissingCaptionCredentials) == stops
+    assert isinstance(e.value, ModelRefused) == (reply in (FILTERED, REFUSED))
 
 
 def test_a_missing_key_names_the_key_of_the_model():

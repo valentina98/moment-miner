@@ -181,9 +181,21 @@ def _line_fields(line: str, asked: tuple[str, ...]) -> dict[str, str]:
     return {a: re.sub(rf"^{re.escape(a)}\s*:\s*", "", p, flags=re.I) for a, p in zip(asked, parts)}
 
 
-# How a model says in words that it will not answer. A caption starts with what is done.
-REFUSAL = re.compile(r"\W*(I['’]m |I am |I can|I won['’]t|I apologi|sorry\b|unfortunately\b"
-                     r"|as an AI\b)", re.I)
+SAYS_I = re.compile(r"\bI\b|^\W*(?i:sorry|apologies|unfortunately)\W*$")
+SAYS_NO = re.compile(r"\b(not|cannot|\w+n['’]t|unable|sorry|apolog\w+|unfortunately|declin\w+"
+                     r"|refus\w+)\b", re.I)
+
+
+class ModelRefused(RuntimeError):
+    """The API answered, about this request only: unlike another error it does
+    not say that the next request will fail."""
+
+
+def refuses(reply: str, asked: tuple[str, ...], axes: Axes) -> bool:
+    """Whether a model says in words that it will not answer. A caption is a
+    label and never says "I"; a remark above or below it can, and is no refusal."""
+    values = _fields(reply, asked, axes).values()
+    return bool(SAYS_NO.search(reply)) and any(SAYS_I.search(str(v)) for v in values)
 
 
 def fills_axes(reply: str, asked: tuple[str, ...], axes: Axes) -> bool:
@@ -447,11 +459,12 @@ class HostedCaptionBackend(CaptionBackend):
         # every later axis "unclear". Replies vary between identical requests,
         # so one more ask is worth its call; a second miss is counted, so a
         # model or prompt that changes the format shows in the run's totals.
-        if REFUSAL.match(text) or not fills_axes(text, self.axes, self._defined):
+        if (refuses(text, self.axes, self._defined)
+                or not fills_axes(text, self.axes, self._defined)):
             self.preflight()
             text = self._ask(content)
-            if REFUSAL.match(text):
-                raise RuntimeError(f"the model refused: {text[:200]}")
+            if refuses(text, self.axes, self._defined):
+                raise ModelRefused(f"the model refused: {' '.join(text.split())[:200]}")
             if not fills_axes(text, self.axes, self._defined):
                 self.unfilled += 1
         return caption_values(text, self.axes, self._defined)
@@ -501,7 +514,8 @@ class GptCaptionBackend(HostedCaptionBackend):
             why = "a refusal, or no text"
         elif response.error:
             why = response.error.message
-        raise RuntimeError(f"the model gave no answer ({why})")
+        refused = response.status == "completed" or why == "content_filter"
+        raise (ModelRefused if refused else RuntimeError)(f"the model gave no answer ({why})")
 
     def _count(self, usage, model: str, share: float = 1.0) -> None:
         if usage is not None:  # None: the answer failed
@@ -527,8 +541,10 @@ class ClaudeCaptionBackend(HostedCaptionBackend):
             messages=[{"role": "user", "content": content}])
 
     def _reply(self, response) -> str | None:
-        cut_off = getattr(response, "stop_reason", None) == "max_tokens"
-        return None if cut_off else reply_text(response)
+        why = getattr(response, "stop_reason", None)
+        if why == "refusal":
+            raise ModelRefused("the model refused")
+        return None if why == "max_tokens" else reply_text(response)
 
     def left_usd(self) -> float:
         return self._paid_budget_usd - self.spent_usd
@@ -600,9 +616,9 @@ class ClaudeCaptionBackend(HostedCaptionBackend):
                 yield line.custom_id, None, why
                 continue
             self._count(result.message.usage, model, BATCH_SHARE)
-            yield line.custom_id, result.message, (
-                "the reply was cut off at the token limit"
-                if result.message.stop_reason == "max_tokens" else None)
+            yield line.custom_id, result.message, {
+                "max_tokens": "the reply was cut off at the token limit",
+                "refusal": "the model refused"}.get(result.message.stop_reason)
 
     def delete_batch(self, batch_id: str) -> None:
         """Anthropic keeps a batch, its stills included, for 29 days otherwise."""

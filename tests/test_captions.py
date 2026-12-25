@@ -16,6 +16,7 @@ from moment_miner.captions import (
     ClaudeCaptionBackend,
     MissingCaptionCredentials,
     MockCaptionBackend,
+    ModelRefused,
     get_caption_backend,
     resolve_api_key,
     still_times,
@@ -23,6 +24,7 @@ from moment_miner.captions import (
     fills_axes,
     model_price,
     parse_axes,
+    refuses,
 )
 
 
@@ -1351,8 +1353,33 @@ def test_a_refusal_is_asked_for_once_more_and_never_a_caption():
     client = replies(no, CAPTION)
     assert ClaudeCaptionBackend("claude-haiku-5-5", client=client).caption(
         frames(8), span=8.0)["action"] == "kong vault"
-    with pytest.raises(RuntimeError, match="the model refused: I'm sorry"):
+    with pytest.raises(ModelRefused, match="the model refused: I'm sorry"):
         ClaudeCaptionBackend("claude-haiku-5-5", client=replies(no, no)).caption(frames(8), span=8.0)
+
+
+def test_an_answer_the_safety_filter_stopped_is_a_refusal():
+    client = replies("kong vault, one")
+    create = client.messages.create
+    client.messages.create = lambda **k: types.SimpleNamespace(
+        **vars(create(**k)), stop_reason="refusal")
+    with pytest.raises(ModelRefused):
+        ClaudeCaptionBackend("claude-haiku-5-5", client=client).caption(frames(8), span=8.0)
+    assert len(client.messages.calls) == 1
+
+
+@pytest.mark.parametrize("reply, refused", [
+    ("I can’t caption these.\n\nIf you send others, I can help with the place, the light, the "
+     "weather, or the things.", True),
+    ("Sorry, no captions for people, their faces, clothes, or age.", True),
+    ("These frames show a child, so I will not describe faces, age, clothes, or body.", True),
+    ("This request isn't something I can help with.", True),
+    (f"I can see the move, not the face:\n\n{CAPTION}", False),
+    (f"Unfortunately the stills are dark.\n\n{CAPTION}", False),
+    ("kong vault, one person, plaza, sunny\n\nI don't see any things.", False),
+    ("sorry gesture, two people, street, sunny, none", False),
+])
+def test_a_refusal_is_told_from_a_caption_beside_a_sentence(reply, refused):
+    assert refuses(reply, GENERAL, SHIPPED) == refused
 
 
 def test_an_unclear_the_model_wrote_fills_its_axis():
@@ -1466,13 +1493,15 @@ def _five_segments(tmp_path, synthetic_video, *names):
 class FailsAt(MockCaptionBackend):
     """Raises for the requests with these numbers, counted from 1."""
 
+    error = RuntimeError("the API is overloaded")
+
     def __init__(self, *numbers):
         self.numbers, self.asked = numbers, 0
 
     def caption(self, frames, span):
         self.asked += 1
         if self.asked in self.numbers:
-            raise RuntimeError("the API is overloaded")
+            raise self.error
         return super().caption(frames, span)
 
 
@@ -1522,6 +1551,19 @@ def test_requests_that_keep_failing_end_the_run(tmp_path, synthetic_video):
     assert lines[-1] == ("24 segment(s) have no caption yet: the same command without --force "
                          "buys them")
     assert sum("mock caption" in r["text"] for r in store.segments()) == 1
+
+
+@requires_ffmpeg
+def test_refusals_leave_out_no_other_segment(tmp_path, synthetic_video):
+    from moment_miner.indexer import caption_indexed
+
+    names = [f"{n}.mp4" for n in range(3)]
+    manifest, store, folder = _five_segments(tmp_path, synthetic_video, *names)
+    backend = FailsAt(*range(1, 13))
+    backend.error = ModelRefused("the model refused")
+    counts = caption_indexed(manifest, store, backend, folder, data_dir=tmp_path / "data",
+                             log=lambda *a: None)
+    assert (counts["captioned"], counts["errors"], counts["without_caption"]) == (3, 12, 12)
 
 
 @requires_ffmpeg
