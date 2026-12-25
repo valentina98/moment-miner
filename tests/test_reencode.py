@@ -179,6 +179,21 @@ def test_an_interlaced_video_stays_interlaced_or_is_deinterlaced(tmp_path, name,
 
 
 @requires_ffmpeg
+def test_an_interlaced_h265_video_is_only_copied(tmp_path):
+    source = tmp_path / "tv.mkv"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=50:duration=3",
+         "-vf", "interlace=scan=tff,separatefields", "-c:v", "libx265", "-x265-params",
+         "log-level=none:interlace=tff:keyint=50", str(source)], check=True)
+    pytest.importorskip("smartcut")
+    for how in ({}, {"encode": Encode()}, {"encode": Encode(codec="h264", size=(160, 120))}):
+        with pytest.raises(RuntimeError, match="half its height.*--no-smart"):
+            export_clip(str(source), 0.7, 2.2, str(tmp_path), **how)
+    assert [p.name for p in tmp_path.iterdir()] == ["tv.mkv"]
+    assert _marks(export_clip(str(source), 0.7, 2.2, str(tmp_path), smart=False)[0]) == {"1,1", "1,0"}
+
+
+@requires_ffmpeg
 def test_a_prores_clip_keeps_the_colours_of_the_two_halves_apart(tmp_path):
     """Its pixel format has more lines of colour than the camera's."""
     source = tmp_path / "camcorder.mp4"
