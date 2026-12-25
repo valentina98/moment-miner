@@ -207,6 +207,26 @@ def test_an_h265_video_of_whole_interlaced_frames_is_cut(tmp_path):
 
 
 @requires_ffmpeg
+def test_a_whole_h265_picture_after_an_interlaced_one_is_cut(tmp_path):
+    """A TV recording can change from one to the other."""
+    parts = []
+    for name, vf, options in [("a", "interlace=scan=tff,separatefields", "interlace=tff:"),
+                              ("b", "crop=320:120", "")]:
+        parts.append(tmp_path / f"{name}.ts")
+        subprocess.run(
+            [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i",
+             "testsrc2=size=320x240:rate=50:duration=3", "-vf", vf, "-c:v", "libx265", "-x265-params",
+             f"log-level=none:{options}keyint=50", str(parts[-1])], check=True)
+    source = tmp_path / "tv.ts"
+    subprocess.run([ffmpeg_exe(), "-v", "error", "-i", f"concat:{parts[0]}|{parts[1]}", "-c", "copy",
+                    str(source)], check=True)
+    clip, _, _ = export_clip(str(source), 3.2, 3.8, str(tmp_path), encode=Encode())
+    assert probe(clip)["height"] == 120
+    with pytest.raises(RuntimeError, match="half its height"):
+        export_clip(str(source), 2.2, 3.8, str(tmp_path), encode=Encode())
+
+
+@requires_ffmpeg
 def test_a_prores_clip_keeps_the_colours_of_the_two_halves_apart(tmp_path):
     """Its pixel format has more lines of colour than the camera's."""
     source = tmp_path / "camcorder.mp4"
