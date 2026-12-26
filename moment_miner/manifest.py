@@ -510,8 +510,9 @@ class Manifest:
                 # one stay good when a run with another failed or was stopped.
                 " AND old.path IN (SELECT path FROM model_settings)"
                 " WHERE (new.status = 'pending' AND new.backend IS NULL"
-                "  OR new.indexed_at < old.indexed_at"
-                "   AND new.path IN (SELECT path FROM model_settings)) AND NOT EXISTS"
+                # Not by the time in `videos`, which `start_move` has set already.
+                "  OR (SELECT MAX(indexed_at) FROM model_settings WHERE path = new.path)"
+                "   < (SELECT MAX(indexed_at) FROM model_settings WHERE path = old.path)) AND NOT EXISTS"
                 "  (SELECT 1 FROM videos part WHERE part.id = new.id AND part.path != new.path"
                 "   AND part.mtime != new.mtime AND (part.unreadable_from IS NOT NULL"
                 "    OR part.path IN (SELECT path FROM partly_read)))"
