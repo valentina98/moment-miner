@@ -280,6 +280,34 @@ def test_a_run_stopped_during_the_second_ask_keeps_the_first_answer_until_it_com
 
 
 @requires_ffmpeg
+def test_a_run_stopped_while_it_stores_first_answers_knows_them_as_its_own(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    api.answer = lambda n: _succeeded("wall flip")
+
+    def killed(*args):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(batches.Batches, "forget", killed)
+        _mm(m, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert {r["action"] for r in _values(tmp_path)} == {"wall flip"} and len(api.sent) == 2
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 0 and "'unfilled': 2" in result.output, result.output
+    assert "2 captions are stored with a part missing" in result.output and len(api.sent) == 2
+
+
+@requires_ffmpeg
+def test_a_batch_that_the_table_cannot_hold_is_not_sent(tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    with sqlite3.connect(tmp_path / "data" / "captions.db") as conn:
+        conn.executescript("\n".join(line for line in batches._SCHEMA.splitlines()
+                                     if "first_kept" not in line))
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 1 and "no column `first_kept`" in result.output
+    assert not api.sent
+
+
+@requires_ffmpeg
 def test_a_second_ask_that_is_given_up_leaves_the_first_answer(
         tmp_path, synthetic_video, monkeypatch, api):
     _indexed(tmp_path, synthetic_video)
