@@ -19,7 +19,7 @@ import click
 from . import ffbin, guard
 from .locate import LOCATORS
 from .hostpaths import UserPath, on_host, shared_places
-from .manifest import VIDEO_EXTS, Manifest, fingerprint, is_another_file
+from .manifest import Manifest, fingerprint, is_another_file
 from .motion import STATIC_MAX
 from .store import SegmentStore
 from .timefmt import fmt_ts, parse_ts
@@ -205,7 +205,7 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
     except RuntimeError as e:
         raise click.ClickException(str(e)) from e
     manifest = Manifest(data_dir / "manifest.db")
-    _check_footage_folder(manifest, data_dir, folder)
+    _check_footage_folder(manifest, data_dir, folder, skip)
     counts = manifest.scan(folder, skip)
     unreadable = counts.pop("unreadable")
     if why := unreadable.get(str(Path(folder).resolve())):
@@ -554,24 +554,13 @@ def _not_there(manifest, data_dir, place) -> list[str]:
             if p in held and (_is_gone(p) or is_another_file(manifest.video(p)))]
 
 
-def _renamed(manifest, place, paths) -> dict[str, str]:
-    """Those of the videos `paths` that are under `place` with another name: that by theirs."""
-    left = {(v["size"], v["id"]): p for p in paths for v in [manifest.video(p)]}
-    sizes, found = {size for size, _ in left}, {}
-    for parent, _, names in os.walk(place) if left else ():
-        for file in (os.path.join(parent, name) for name in names):
-            with suppress(OSError):  # One that cannot be read is not found.
-                size = os.stat(file).st_size if Path(file).suffix.lower() in VIDEO_EXTS else None
-                if size in sizes and (path := left.get((size, fingerprint(file)))):
-                    found[path] = file
-    return found
-
-
-def _check_footage_folder(manifest, data_dir, folder):
+def _check_footage_folder(manifest, data_dir, folder, skip):
     """Refuse FOLDER when its container path stood for another host folder that
     the indexed videos are in: `mm index` would take them for deleted or changed.
     A folder that holds them all, some renamed perhaps, is the same one, moved."""
-    resolved = Path(folder).resolve()
+    import pathspec
+
+    resolved, skipped = Path(folder).resolve(), pathspec.GitIgnoreSpec.from_lines(skip)
     for place, source in shared_places():
         if not resolved.is_relative_to(place):
             continue
@@ -579,13 +568,19 @@ def _check_footage_folder(manifest, data_dir, folder):
         if made_from == source:
             return
         others = _not_there(manifest, data_dir, place) if made_from else []
-        if others := set(others) - set(_renamed(manifest, place, others)):
+        renamed = manifest.renamed(place, [p for p in others if _is_gone(p)])
+        # This run moves the segments of those alone that it reads.
+        here = {p for p, file in renamed.items() if (path := Path(file)).is_relative_to(resolved)
+                and not skipped.match_file(path.relative_to(resolved).as_posix())}
+        if others := set(others) - here:
             raise click.ClickException(
                 f"this index was made from {made_from}, and {len(others)} of its video(s) are not "
                 f"in {source}. Nothing was changed.\n"
                 f"  For another folder, name a data folder of its own with DATA; for one inside "
                 f"{made_from}, keep VIDEOS and name it with SUB. If {made_from} was moved, "
-                "`make prune` removes the videos that are gone, after asking, and then this works.")
+                "`make prune` removes the videos that are gone, after asking, and then this works."
+                + (f"\n  An index run without SUB and --skip finds {len(others & renamed.keys())} of "
+                   "them under another name." if others & renamed.keys() else ""))
         manifest.set_footage_folder(place, source)
         return
 
@@ -1715,6 +1710,7 @@ def annotate(data_dir, folder, template_name, labels_path):
     the videos are only read. Watch the video in any player, then enter the
     times here.
     """
+    from .manifest import VIDEO_EXTS
 
     if labels_path:
         guard.output(Path(labels_path).parent)
@@ -1990,7 +1986,7 @@ def prune(data_dir, folder, yes):
         if manifest.footage_folder(place) not in (None, source):
             others = _not_there(manifest, data_dir, place)
             replaced |= {p for p in others if not _is_gone(p)}
-            renamed |= _renamed(manifest, place, others)
+            renamed |= manifest.renamed(place, [p for p in others if _is_gone(p)])
     missing = [p for p in known if p not in renamed and (p in replaced or _is_gone(p))]
     for path in sorted(renamed.keys() & set(known)):
         click.echo(f"kept: {on_host(path)}, now {on_host(renamed[path])}; `mm index` moves it")
