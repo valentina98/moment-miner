@@ -173,29 +173,43 @@ def longest_gap(times: list[float]) -> tuple[float, float]:
     return max(zip(times, times[1:]), key=lambda pair: pair[1] - pair[0], default=(0.0, 0.0))
 
 
+def _decode(path: str, start: float, end: float, *options: str) -> tuple[list[float], list[str]]:
+    """The times of the frames that ffmpeg decodes from `start`, which counts from
+    0, to `end`, one of the file's own, and each of its complaints on the way.
+    Not with ffprobe, which stops at the first damage."""
+    done = ffbin.run(
+        [ffbin.ffmpeg_exe(), "-v", "repeat+error", "-copyts", *options,
+         *(["-ss", f"{start:.6f}"] if start else []), "-i", path, "-to", f"{end:.6f}",
+         "-map", "0:v:0", "-fps_mode", "passthrough", "-enc_time_base", "1:1000000",
+         "-f", "framecrc", "-"],
+        decodes_s=end - start, capture_output=True, text=True, errors="replace")
+    ffbin.check_not_killed(done.args[0], done.returncode)
+    # "<stream>, <dts>, <pts>, <duration>, <size>, <checksum>"
+    return ([int(line.split(",")[2]) / 1e6
+             for line in done.stdout.splitlines() if line and not line.startswith("#")],
+            done.stderr.splitlines())
+
+
 def damaged(path: str, start: float, end: float, offset: float = 0.0
             ) -> tuple[float, float] | None:
     """The times between which the picture of [start, end] is damaged for longer
-    than BREAK_S. Decodes that part, with ffmpeg, because ffprobe stops at the
-    first damage. A picture that is held leaves the same gap, but the decoder has
-    nothing to complain of."""
+    than BREAK_S. Decodes that part. A picture that is held leaves the same gap,
+    but the decoder has nothing to complain of."""
     # Of an MPEG-TS a seek can land behind the keyframe that `start` needs, which
-    # leaves a gap and a complaint in a whole file. From a second before it on, only
-    # the complaint is left.
-    # shortcut: such a file with a picture held for long is taken for damaged; tell
-    # the two complaints apart once somebody has one.
+    # leaves a gap in a whole file.
     first = max(0.0, keyframe_before(path, start, offset) - 1)
-    done = ffbin.run(
-        [ffbin.ffmpeg_exe(), "-v", "error", "-copyts", *(["-ss", f"{first:.6f}"] if first else []),
-         "-i", path, "-to", f"{end + offset:.6f}", "-map", "0:v:0", "-fps_mode", "passthrough",
-         "-enc_time_base", "1:1000000", "-f", "framecrc", "-"],
-        decodes_s=end - first, capture_output=True, text=True, errors="replace")
-    ffbin.check_not_killed(done.args[0], done.returncode)
-    # "<stream>, <dts>, <pts>, <duration>, <size>, <checksum>"
-    times = [int(line.split(",")[2]) / 1e6 - offset
-             for line in done.stdout.splitlines() if line and not line.startswith("#")]
-    before, after = longest_gap([start, *(t for t in times if start < t < end), end])
-    return (before, after) if done.stderr.strip() and after - before > BREAK_S else None
+    times, complaints = _decode(path, first, end + offset)
+    before, after = longest_gap(
+        [start, *(t - offset for t in times if start < t - offset < end), end])
+    if not complaints or after - before <= BREAK_S:
+        return None
+    # The complaints can be about a place ahead of the part, or about a seek into
+    # the middle of a GOP. One thread, so that the decoder is not far ahead.
+    upto = before - 0.3
+    ahead = _decode(path, first, upto + offset, "-threads", "1")[1] if upto > first else []
+    if len(_decode(path, first, end + offset, "-threads", "1")[1]) <= len(ahead):
+        return None
+    return before, after
 
 
 # ffmpeg's filters that read how a packet is built. For H.264 and H.265 the one
@@ -204,23 +218,28 @@ _PARSERS = {"h264": "filter_units=pass_types=0-31", "hevc": "filter_units=pass_t
             "prores": "prores_metadata", "vp9": "vp9_metadata", "av1": "av1_metadata"}
 
 
-def malformed(path: str) -> bool:
+def malformed(path: str, length: float) -> bool:
     """Whether a packet of the picture is not built as its codec says. An MP4
     lists the packets of a damaged place as if they were whole. Reads all of the
-    file and decodes nothing."""
+    file, `length` seconds, and decodes nothing."""
     parser = _PARSERS.get(probe(path)["codec"])
     if parser is None:
         return False
     done = ffbin.run([ffbin.ffmpeg_exe(), "-v", "error", "-i", path, "-map", "0:v:0", "-c", "copy",
-                      "-bsf:v", parser, "-f", "null", "-"], capture_output=True, text=True,
-                     errors="replace")
+                      "-bsf:v", parser, "-f", "null", "-"], decodes_s=length,
+                     capture_output=True, text=True, errors="replace")
     ffbin.check_not_killed(done.args[0], done.returncode)
     return bool(done.stderr.strip())
 
 
-def packet_times(path: str) -> list[float]:
-    """When each frame of a file is shown, by its packets; not all say it."""
-    return [t for t in _packet_pts(path, 0.0, math.inf) if not math.isnan(t)]
+def packet_times(path: str, length: float) -> list[float]:
+    """When each frame of a file of `length` seconds is shown, by its packets; not
+    all say it."""
+    out = ffbin.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "packet=pts_time", "-of", "json", path],
+        decodes_s=length, capture_output=True, text=True, check=True).stdout
+    return [float(p["pts_time"]) for p in json.loads(out).get("packets", []) if "pts_time" in p]
 
 
 def _ratio(value: str | None) -> float:
@@ -245,7 +264,7 @@ def _packet_pts(path: str, start: float, end: float, keyframes: bool = False) ->
     out = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0",
-         *([] if end == math.inf else ["-read_intervals", f"{start:.6f}%{end:.6f}"]), path],
+         "-read_intervals", f"{start:.6f}%{end:.6f}", path],
         capture_output=True, text=True, check=True,
     ).stdout
     pts = []

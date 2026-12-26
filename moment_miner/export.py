@@ -180,10 +180,10 @@ def _check_undamaged(path: str, spans: list[tuple[float, float]], out: str,
     it lacks the picture there, and looks like any other until it is played.
     `complaints` are those of the encoding. The spans are decoded only when
     something about the clip is suspicious."""
-    times = packet_times(out)
-    asked = min(times, default=0.0) + sum(end - start for start, end in spans)
-    before, after = longest_gap([*times, asked])
-    if not (complaints.strip() or after - before > BREAK_S or malformed(out)):
+    length = sum(end - start for start, end in spans)
+    times = packet_times(out, length)
+    before, after = longest_gap([*times, min(times, default=0.0) + length])
+    if not (complaints.strip() or after - before > BREAK_S or malformed(out, length)):
         return
     offset = probe(path)["start_time"]
     for start, end in spans:

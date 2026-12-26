@@ -3,6 +3,7 @@ import subprocess
 
 import pytest
 
+from moment_miner import probe
 from moment_miner.export import Encode, export_clip, join_project, write_project
 
 from .conftest import requires_ffmpeg
@@ -24,6 +25,11 @@ def videos(tmp_path_factory):
            "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-b:v", "2M", "plain.mp4")
     ffmpeg("-i", "plain.mp4", "-vf", "select='not(between(t,4,6))'", "-fps_mode", "vfr",
            "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-b:v", "2M", "held.mp4")
+    # Damaged only ahead of the picture that is held, in the GOP before 4 s.
+    data = bytearray((folder / "held.mp4").read_bytes())
+    at = int(len(data) * .36)
+    data[at:at + 20_000] = bytes(20_000)
+    (folder / "damaged_before.mp4").write_bytes(data)
     for name in ("plain", "held"):
         for suffix in (".mkv", ".ts"):
             ffmpeg("-i", f"{name}.mp4", "-c", "copy", name + suffix)
@@ -69,6 +75,13 @@ def test_a_seek_behind_the_keyframe_is_no_damage(videos, tmp_path, way):
     if way == "default":
         pytest.importorskip("smartcut")
     export_clip(str(videos / "plain.ts"), 2.5, 4.0, str(tmp_path / "clip.ts"), **WAYS[way])
+
+
+def test_damage_ahead_of_the_part_and_a_held_picture_in_it_are_no_damage(videos, tmp_path):
+    video = str(videos / "damaged_before.mp4")
+    times, complaints = probe._decode(video, 2.0, 7.0)
+    assert complaints and not any(4.1 < t < 5.9 for t in times)
+    export_clip(video, 3.96, 7.0, str(tmp_path / "clip.mp4"), encode=Encode())
 
 
 def test_the_message_names_the_place_and_the_way_out(videos, tmp_path):
