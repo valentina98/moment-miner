@@ -1,10 +1,14 @@
 import functools
+import io
 import json
 import math
 import os
+import queue
 import subprocess
 import threading
 import time
+from collections import deque
+from contextlib import suppress
 
 import numpy as np
 
@@ -67,20 +71,57 @@ def _needed_only(path: str, every: float) -> list[str]:
 def extract_frames(
     path: str, t0: float, t1: float, n: int = 8,
     w: int = FRAME_W, h: int = FRAME_H, rotation: int | None = None,
+    stills: "_Stills | None" = None,
 ) -> np.ndarray:
     """Uniformly sample up to n RGB frames from [t0, t1] → (k, h, w, 3) uint8.
-    `rotation` here and below: see `Manifest.rotation`."""
+    `rotation` here and below: see `Manifest.rotation`. `stills` takes in the
+    pictures it asks for from the same decoding."""
     dur = max(t1 - t0, 0.1)
     proc = ffbin.run(
         [ffmpeg_exe(), "-v", "error", *_needed_only(path, dur / n),
          "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}",
          *ffbin.turn(rotation), "-i", path, "-vf", f"fps={n / dur:.6f},scale={w}:{h}",
-         "-frames:v", str(n), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-        capture_output=True, check=True,
+         "-frames:v", str(n), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+         *(stills.options if stills else ())],
+        capture_output=True, check=True, pass_fds=stills.pass_fds if stills else (),
     )
     buf = np.frombuffer(proc.stdout, np.uint8)
     k = len(buf) // (w * h * 3)
     return buf[: k * w * h * 3].reshape(k, h, w, 3)
+
+
+def _fitted(max_side: int) -> str:
+    """The filter that shrinks a picture to `max_side` on its longer side."""
+    return (f"scale='min(iw,{max_side})':'min(ih,{max_side})'"
+            ":force_original_aspect_ratio=decrease")
+
+
+# rgb24 keeps the PPM at 8 bits a channel; from 10-bit video ffmpeg would
+# otherwise write 16.
+_AS_PPM = ["-f", "image2pipe", "-c:v", "ppm", "-pix_fmt", "rgb24"]
+
+
+def _read_ppm(file) -> np.ndarray | None:
+    """The next picture of a file of PPMs, or None at its end."""
+    # ffmpeg writes the header as "P6\n<w> <h>\n255\n".
+    file.readline()
+    size = file.readline().split()
+    file.readline()
+    if not size:
+        return None
+    w, h = map(int, size)
+    return np.frombuffer(file.read(w * h * 3), np.uint8).reshape(h, w, 3)
+
+
+def _read_time(file) -> tuple[float, int] | None:
+    """The next time in the output of `-f framecrc`, with the size of its
+    picture in bytes, or None at its end."""
+    # "<stream>, <dts>, <pts>, <duration>, <size>, <checksum>", in millionths.
+    for line in file:
+        if not line.startswith(b"#"):
+            _, _, pts, _, size, *_ = line.split(b",")
+            return int(pts) / 1e6, int(size)
+    return None
 
 
 # Neighbouring segments overlap, so that most of a segment's stills are also its
@@ -92,11 +133,7 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
     kept: `t` is past the last one, or a drive gave nothing for a moment."""
     ppm = ffbin.run(
         [ffmpeg_exe(), "-v", "error", *options, "-ss", t, "-i", path,
-         "-vf", f"scale='min(iw,{max_side})':'min(ih,{max_side})'"
-                ":force_original_aspect_ratio=decrease",
-         # rgb24 keeps the PPM at 8 bits a channel; from 10-bit video
-         # ffmpeg would otherwise write 16.
-         "-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-pix_fmt", "rgb24", "-"],
+         "-vf", _fitted(max_side), "-frames:v", "1", *_AS_PPM, "-"],
         capture_output=True, check=True,
     ).stdout
     if not ppm:
@@ -123,26 +160,134 @@ def extract_stills(path: str, times, max_side: int, rotation: int | None = None)
             ppm = _still(path, changed, f"{t:.3f}", max_side, options)
         except EOFError:
             continue
-        # ffmpeg writes the header as "P6\n<w> <h>\n255\n".
-        _, size, _, data = ppm.split(b"\n", 3)
-        w, h = map(int, size.split())
-        out.append(np.frombuffer(data, np.uint8, w * h * 3).reshape(h, w, 3))
-    return np.stack(out) if out else np.empty((0, 0, 0, 3), np.uint8)
+        out.append(_read_ppm(io.BytesIO(ppm)))
+    return _stacked(out)
 
 
-def _stream_frames(path: str, fps: float, w: int, h: int, options=()):
+def _stacked(pictures: list[np.ndarray]) -> np.ndarray:
+    return np.stack(pictures) if pictures else np.empty((0, 0, 0, 3), np.uint8)
+
+
+# How many segments may wait for a picture while the frames are read on, 3 MB each.
+MAX_LATE = 16
+
+
+class _Stills:
+    """The pictures `extract_stills` would seek to, at the centre of each
+    `step` seconds from where an ffmpeg run starts to read, taken from what
+    that run decodes for its frames.
+
+    ffmpeg sends every frame that can be one of them, one too many now and then,
+    and the time of each. Counted instead, they would be off by all that came
+    before a change of the picture's size, where ffmpeg starts its filters anew.
+
+    Pictures and times come through a pipe each, emptied by a thread, because
+    ffmpeg stands still when one of its pipes is full. It cannot run far ahead
+    of the frames, so few pictures wait here at a time."""
+
+    def __init__(self, step: float, max_side: int):
+        self._step = step
+        # A picture is the first frame that is not before its time. The
+        # millisecond is what the times are rounded by.
+        could_be_one = (f"settb=1/1000000,select='not(n)+gt(floor((t+0.001)/{step:.9f}-0.5),"
+                        f"floor((prev_t-0.001)/{step:.9f}-0.5))'")
+        as_they_come = ["-fps_mode", "passthrough", "-enc_time_base", "1:1000000"]
+        pictures, into_pictures = os.pipe()
+        times, into_times = os.pipe()
+        self.options = [
+            "-vf", f"{could_be_one},{_fitted(max_side)}", *as_they_come, *_AS_PPM,
+            f"pipe:{into_pictures}",
+            # ffmpeg stretches every picture to the shape of the first one. Here it
+            # does not, and one column more gives 640x360 and 360x640 another size.
+            "-an", "-autoscale", "0",
+            "-vf", f"{could_be_one},{_fitted(max_side)}:flags=neighbor,format=gray,pad=iw+1",
+            *as_they_come, "-f", "framecrc", f"pipe:{into_times}"]
+        self.pass_fds = (into_pictures, into_times)
+        self._open = True
+        self._arrived = queue.SimpleQueue(), queue.SimpleQueue()
+        self._half: list = []
+        self._held: list[tuple[float, np.ndarray | None]] = []
+        self._size: int | None = None
+        self._ended = False
+        for out, read, arrived in zip((times, pictures), (_read_time, _read_ppm), self._arrived):
+            threading.Thread(target=self._receive, args=(out, read, arrived), daemon=True).start()
+
+    @staticmethod
+    def _receive(out: int, read, arrived: queue.SimpleQueue) -> None:
+        # The errors are those of something cut off, by an ffmpeg that was stopped.
+        with suppress(ValueError, IndexError), open(out, "rb") as file:
+            while (what := read(file)) is not None:
+                arrived.put(what)
+        arrived.put(None)
+
+    def close(self) -> None:
+        """ffmpeg has the pipes, or has ended: only then do the pictures end."""
+        if self._open:
+            self._open = False
+            for into in self.pass_fds:
+                os.close(into)
+
+    def _next(self, timeout: float) -> bool:
+        """Take in one more picture and its time; False when they have not come."""
+        try:
+            while len(self._half) < 2:
+                self._half.append(self._arrived[len(self._half)].get(timeout=timeout))
+        except queue.Empty:
+            return False
+        (when, picture), self._half = self._half, []
+        if when is None or picture is None:
+            self._ended = True
+        else:
+            t, size = when
+            self._size = self._size or size
+            self._held.append((t, picture if size == self._size else None))
+        return True
+
+    def _time(self, i: int) -> float:
+        """The earliest that picture `i` can be, rounded as a seek's time is; the
+        millionth lets in a frame that lies exactly on it."""
+        return round((i + 0.5) * self._step, 3) - 1e-6
+
+    def there(self, end: int) -> bool:
+        """Whether the pictures before number `end` have come."""
+        while not self._ended and not (self._held and self._held[-1][0] >= self._time(end - 1)):
+            if not self._next(timeout=0):
+                return False
+        return True
+
+    def take(self, i: int, n: int) -> np.ndarray | None:
+        """Pictures `i` to `i + n - 1`, those after the last frame left out, or
+        None when one has another shape than the first of the video. Asked for in
+        the order of time: the ones before `i` are let go. Waits for them, which
+        nobody may do while ffmpeg has frames left to write."""
+        while not self.there(i + n):
+            if not self._next(ffbin.TIMEOUT_S):
+                raise ffbin.FFmpegTimeout(f"ffmpeg produced no picture in {ffbin.TIMEOUT_S:.0f} s")
+        self._held = [(t, picture) for t, picture in self._held if t >= self._time(i)]
+        found = [picture for k in range(i, i + n)
+                 for picture in [p for t, p in self._held if t >= self._time(k)][:1]]
+        return None if any(picture is None for picture in found) else _stacked(found)
+
+
+def _stream_frames(path: str, fps: float, w: int, h: int, options=(),
+                   stills: _Stills | None = None):
     """Yield (h, w, 3) frames from one sequential decode of the whole file.
 
     A whole-file decode has no fixed length, so it is held to ffbin.TIMEOUT_S
     per frame instead. Only time spent waiting on ffmpeg counts: the caller
-    embedding a window between frames is not a stall.
+    embedding a window between frames is not a stall. `stills`: see
+    `extract_frames`.
     """
     proc = subprocess.Popen(
         [ffmpeg_exe(), "-v", "error", *options, "-i", path,
          "-vf", f"fps={fps:.6f},scale={w}:{h}",
-         "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+         "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+         *(stills.options if stills else ())],
         stdin=ffbin.NO_INPUT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        pass_fds=stills.pass_fds if stills else (),
     )
+    if stills:
+        stills.close()
     timeout = ffbin.TIMEOUT_S
     waiting_since = [None]
     stalled = threading.Event()
@@ -205,6 +350,26 @@ def extract_windows(
     than in the order given; rows are keyed by segment id, so nothing
     downstream depends on the order.
     """
+    for t0, t1, frames, _ in _windows(path, spans, n, win, w, h, rotation):
+        yield t0, t1, frames
+
+
+def windows_and_stills(path: str, spans, times_of, max_side: int, n: int = 8, win: float = 8.0,
+                       rotation: int | None = None):
+    """What `extract_windows` yields and, as a fourth value, the span's pictures
+    at `times_of(t0, t1)`, the centres of equal slices of it, in the shape
+    `extract_stills` gives them. The frames are the same to the byte, because
+    ffmpeg only writes a second output from what it decodes for them anyway.
+
+    A picture is the first frame at or after its time, as after a seek; where the
+    container counts in whole frames, as AVI does, a seek can give the one before.
+    Pictures that lie on no grid the pass over the video can take them from are
+    sought one by one. None instead of the pictures says that they could not be
+    had in time."""
+    return _windows(path, spans, n, win, FRAME_W, FRAME_H, rotation, times_of, max_side)
+
+
+def _windows(path, spans, n, win, w, h, rotation, times_of=None, max_side=0):
     spans = list(spans)
     rate = n / win
     direct, seq = [], {}
@@ -215,28 +380,70 @@ def extract_windows(
         else:
             direct.append((t0, t1))
 
+    def second_output(length: float, every: float) -> tuple[_Stills | None, float]:
+        """The pictures of a run that reads `length` seconds for a frame each
+        `every` seconds, and the seconds between two of them; none where they
+        need frames that this run leaves out."""
+        if times_of is None:
+            return None, 0.0
+        step = length / len(times_of(0.0, length))
+        lacks = _needed_only(path, every) and not _needed_only(path, step)
+        return None if lacks else _Stills(step, max_side), step
+
+    def sought(t0: float, t1: float) -> np.ndarray | None:
+        with suppress(Exception):  # The frames of the span can be used all the same.
+            return extract_stills(path, times_of(t0, t1), max_side, rotation) if times_of else None
+
     if seq:
         pending = dict(seq)
         buf: list[np.ndarray] = []
+        stills, step = second_output(win, 1 / rate)
+        # Never waits for a picture while frames come: over a gap in the video
+        # ffmpeg repeats the last frame, and can stand still with a full pipe of
+        # them before it comes to the picture.
+        late = deque()
+
+        def on_grid(t0: float) -> bool:
+            return stills is not None and abs(t0 / step - round(t0 / step)) < 1e-6
+
+        def there(t0: float) -> bool:
+            return not on_grid(t0) or stills.there(round((t0 + win) / step))
+
+        def pictures(t0: float, t1: float) -> np.ndarray | None:
+            return (stills.take(round(t0 / step), round(win / step)) if on_grid(t0)
+                    else sought(t0, t1))
+
         for i, frame in enumerate(
                 _stream_frames(path, rate, w, h,
-                               [*_needed_only(path, 1 / rate), *ffbin.turn(rotation)])):
+                               [*_needed_only(path, 1 / rate), *ffbin.turn(rotation)], stills)):
             buf.append(frame)
             if len(buf) > n:
                 buf.pop(0)
-            for t0, t1 in pending.pop(i, ()):
-                yield t0, t1, np.stack(buf)
+            late += [(t0, t1, np.stack(buf)) for t0, t1 in pending.pop(i, ())]
+            while late and (there(late[0][0]) or len(late) > MAX_LATE):
+                t0, t1, window = late.popleft()
+                yield t0, t1, window, pictures(t0, t1) if there(t0) else None
+        for t0, t1, window in late:
+            yield t0, t1, window, pictures(t0, t1)
         for waiting in pending.values():
             for t0, t1 in waiting:
-                yield t0, t1, None
+                yield t0, t1, None, None
 
     for t0, t1 in direct:
+        dur = max(t1 - t0, 0.1)
+        stills, step = second_output(dur, dur / n)
         try:
-            yield t0, t1, extract_frames(path, t0, t1, n=n, w=w, h=h, rotation=rotation)
+            frames = extract_frames(path, t0, t1, n=n, w=w, h=h, rotation=rotation, stills=stills)
         except (ffbin.FFmpegTimeout, ffbin.FFmpegKilled):
             raise
         except Exception:
-            yield t0, t1, None
+            yield t0, t1, None, None
+            continue
+        finally:
+            if stills:
+                stills.close()
+        yield t0, t1, frames, stills.take(0, round(dur / step)) if stills else sought(t0, t1)
+
 
 def frame_batches(path: str, fps: float, batch: int = 64,
                   w: int = FRAME_W, h: int = FRAME_H, rotation: int | None = None):

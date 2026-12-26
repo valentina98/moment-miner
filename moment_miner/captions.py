@@ -231,6 +231,10 @@ class BatchNotFound(RuntimeError):
     """The key in use cannot see the batch."""
 
 
+class MayBePaidTwice(RuntimeError):
+    """A batch may be under way that captions.db does not know of."""
+
+
 class CaptionBackend(ABC):
     """Turns one segment's frames into one line of searchable text."""
 
@@ -583,7 +587,7 @@ class ClaudeCaptionBackend(HostedCaptionBackend):
                     continue
                 if status and (status < 500 or status == 529):
                     raise RuntimeError(f"the API refused a batch of captions ({e})") from e
-                raise RuntimeError(
+                raise MayBePaidTwice(
                     f"no answer after sending a batch of {len(requests)} captions "
                     f"({str(e) or 'interrupted'}). It may have been made all the same: look at "
                     f"{CONSOLE_BATCHES} and cancel it there before running the command again, or "
