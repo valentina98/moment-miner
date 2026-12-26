@@ -217,6 +217,7 @@ def test_incomplete_captions_are_kept_when_the_budget_ends_before_the_second_ask
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
                  "--paid-budget-usd", "0.0045")
     assert result.exit_code == 1 and "--paid-budget-usd is used up" in result.output
+    assert ": 2 captions stored, " in result.output
     assert "2 captions are stored with a part missing: only `mm caption --force`" in result.output
     assert len(api.sent) == 2 and len(_fts(store, "flip")) == 2
     again = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")

@@ -186,7 +186,7 @@ class Batches:
                 raise MissingCaptionCredentials(
                     f"--paid-budget-usd is used up: this run spent "
                     f"${self.backend.spent_usd:.4f}, and the rest might not pay for one "
-                    "more caption. Run the command again to buy what is missing.")
+                    "more caption. The same command buys the captions that are not stored yet.")
             if wait:
                 self._fetch_next()
             elif time.monotonic() - self._looked_at < POLL_S:
@@ -300,6 +300,7 @@ class Batches:
                     self.conn.execute("UPDATE batched SET first_kept = 1 WHERE batch = ?"
                                       " AND request = ?", (batch, request))
                     self._store(r, text, axes, filled)
+                    stored += 1
             elif r["id"] in self.incomplete and not text:
                 pass  # The first reply stays.
             elif text is not None and (filled or self.last_round or r["id"] in self.second_ask
