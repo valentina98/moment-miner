@@ -1826,7 +1826,7 @@ def status(data_dir, show_errors):
                        "captions of two sets. Run it again if it was stopped.")
     if show_errors:
         for row in manifest.errors():
-            which = f"not indexed with {row['backend']}: " if row["backend"] else ""
+            which = f"failed with {row['backend']}: " if row["backend"] else ""
             click.echo(f"  {on_host(row['path'])}: {which}{row['error']}")
         for row in speechless:
             if row["error"]:

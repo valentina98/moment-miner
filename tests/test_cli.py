@@ -889,7 +889,7 @@ def test_a_model_that_fails_is_tried_again_unasked_and_costs_no_other_its_index(
     def errors():
         result = CliRunner().invoke(main, ["--data-dir", str(data_dir), "status", "--errors"])
         assert "done: 1 videos" in result.output
-        return "not indexed with second: MemoryError: the graphics card is full" in result.output
+        return "failed with second: MemoryError: the graphics card is full" in result.output
 
     data_dir = _indexed(tmp_path, synthetic_video)
     monkeypatch.setattr("moment_miner.embeddings.get_backend",
