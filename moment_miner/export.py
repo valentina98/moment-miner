@@ -235,9 +235,9 @@ def _stream_copy(path: str, start: float, end: float, out: str,
     early = 0.0
     if source["b_frames"] and source["container"] in ("matroska,webm", "flv"):
         early = 3 / 23
-    elif source["b_frames"] and "mp4" in source["container"]:
+    elif source["b_frames"] and ("mp4" in source["container"] or source["container"] == "mpegts"):
         early = seek_delay(path, start + source["start_time"])
-    seek = start + early + ROUNDED_S
+    seek = max(0.0, start + early + ROUNDED_S)
     # shortcut: a clip shorter than `early` ends a few frames late;
     # end it another way once so short a copy matters.
     length = max(ROUNDED_S, end - ROUNDED_S - seek)

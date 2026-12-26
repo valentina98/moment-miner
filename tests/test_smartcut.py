@@ -883,6 +883,21 @@ def test_a_video_trimmed_in_a_held_frame_is_copied_from_the_keyframe_after_it(tm
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("codec", [
+    ["libx264", "-preset", "veryfast", "-g", "25"],
+    ["libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:keyint=25:min-keyint=25"]])
+def test_no_smart_copies_a_ts_from_the_keyframe_before_the_start(tmp_path, codec):
+    video = _made(tmp_path, "a.ts", "-c:v", *codec, "-bf", "4")
+    for start, keyframe in ((1.5, 1), (3.7, 3)):
+        clip, _, _ = export_clip(str(video), start, 5.0, str(tmp_path / f"{start}.ts"), smart=False)
+        frames = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts_time",
+             "-of", "csv=p=0", clip], check=True, capture_output=True, text=True).stdout.split()
+        # Up to four more, which are stored ahead of the last one that is asked for.
+        assert 0 <= len(frames) - (5 - keyframe) * 25 <= 4
+
+
+@requires_ffmpeg
 def test_a_recording_that_starts_between_keyframes_can_be_cut(tmp_path):
     video = _made(tmp_path, "whole.ts", "-f", "lavfi", "-i", "sine=duration=12", "-c:v", "libx264", "-g", "25")
     whole = video.read_bytes()
