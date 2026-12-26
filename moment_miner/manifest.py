@@ -469,6 +469,19 @@ class Manifest:
         one = str(Path(folder).parent.resolve() / Path(folder).name)
         return [p for p in rows if p == one or p.startswith(prefix)]
 
+    def start_forget(self, path: str):
+        """The segments of `path` are about to be deleted. If the run is killed before
+        `forget`, it counts as never indexed, and so do the copies that shared them."""
+        with self.conn:
+            row = self.conn.execute(
+                "SELECT id FROM videos WHERE path = ?", (path,)).fetchone()
+            if row is None:
+                return
+            self._drop_content(row["id"], path)
+            self.conn.execute("DELETE FROM model_settings WHERE path = ?", (path,))
+            self.conn.execute("UPDATE videos SET status = 'pending', error = NULL, backend = NULL,"
+                              " indexed_at = NULL WHERE path = ?", (path,))
+
     def forget(self, path: str):
         """Drop a video that is no longer on disk."""
         with self.conn:
@@ -482,8 +495,9 @@ class Manifest:
 
     def identical(self, folder: str | Path) -> dict[str, list[str]]:
         """Each video under folder that no model has indexed yet, with the paths
-        under which the index holds the same content. The one indexed last is at
-        the end: its segments are those of all.
+        under which the index holds the same content, and each indexed one of which
+        a copy was indexed later, with those copies. The one indexed last is at the
+        end: its segments are those of all.
 
         Not when one of these was read in part, unless its time is the same: the
         damage can lie between the two ends that tell files apart, and this file
@@ -495,7 +509,9 @@ class Manifest:
                 # Not by its status, which is one for all models: the segments of
                 # one stay good when a run with another failed or was stopped.
                 " AND old.path IN (SELECT path FROM model_settings)"
-                " WHERE new.status = 'pending' AND new.backend IS NULL AND NOT EXISTS"
+                " WHERE (new.status = 'pending' AND new.backend IS NULL"
+                "  OR new.indexed_at < old.indexed_at"
+                "   AND new.path IN (SELECT path FROM model_settings)) AND NOT EXISTS"
                 "  (SELECT 1 FROM videos part WHERE part.id = new.id AND part.path != new.path"
                 "   AND part.mtime != new.mtime AND (part.unreadable_from IS NOT NULL"
                 "    OR part.path IN (SELECT path FROM partly_read)))"
@@ -521,11 +537,12 @@ class Manifest:
                 " (SELECT status, error, backend, duration, unreadable_from FROM videos WHERE path = ?)"
                 " WHERE path = ?", (now, old, path))
             self.conn.execute(
-                f"INSERT INTO model_settings (path, {columns}, indexed_at) SELECT ?, {columns}, ?"
+                f"INSERT OR REPLACE INTO model_settings (path, {columns}, indexed_at)"
+                f" SELECT ?, {columns}, ?"
                 f" FROM (SELECT {columns}, MAX(indexed_at) FROM model_settings"
-                f"  WHERE path IN ({', '.join('?' * len(known))})"
+                f"  WHERE path IN (?, {', '.join('?' * len(known))})"
                 f"  AND backend IN ({', '.join('?' * len(models))}) GROUP BY backend)",
-                (path, now, *known, *models))
+                (path, now, path, *known, *models))
             # Another video can have had the name.
             self.conn.execute("DELETE FROM partly_read WHERE path = ?", (path,))
             self.conn.execute("INSERT INTO partly_read SELECT ? FROM partly_read WHERE path = ?",
