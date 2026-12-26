@@ -226,7 +226,7 @@ def test_a_clip_appears_under_its_name_only_once_complete(tmp_path, fast_video, 
     assert [p.name for p in out.parent.iterdir()] == ["clip.mp4"]
 
 
-@pytest.mark.parametrize("stop", [RuntimeError("smart cut failed"), KeyboardInterrupt()])
+@pytest.mark.parametrize("stop", [RuntimeError("smart cut failed"), KeyboardInterrupt("stopped")])
 def test_a_cut_that_stops_midway_leaves_no_file(tmp_path, monkeypatch, stop):
     from moment_miner import export
 
@@ -237,7 +237,8 @@ def test_a_cut_that_stops_midway_leaves_no_file(tmp_path, monkeypatch, stop):
 
     monkeypatch.setattr(export, "smart_cut", half_written)
     monkeypatch.setattr(export, "may_lack_its_end", lambda _: False)
-    with pytest.raises(type(stop)):
+    monkeypatch.setattr(export, "_check_size", lambda *_: None)
+    with pytest.raises(type(stop), match=str(stop)):
         export_clip(str(tmp_path / "src.mp4"), 1.0, 2.0, str(tmp_path / "clip.mp4"))
     assert list(tmp_path.iterdir()) == []
 
@@ -519,6 +520,7 @@ def test_a_failed_join_is_reported_and_leaves_no_file(tmp_path, monkeypatch):
 
     monkeypatch.setattr("moment_miner.export.probe", lambda _: {"duration": 10.0})
     monkeypatch.setattr("moment_miner.export.smart_cut", half_written)
+    monkeypatch.setattr("moment_miner.export._check_size", lambda *_: None)
     (tmp_path / "a.mp4").write_bytes(b"x")
     result = CliRunner().invoke(main, [
         "--data-dir", str(tmp_path / "data"), "cut", str(_project(tmp_path / "a.mp4", (1.0, 2.0))),
