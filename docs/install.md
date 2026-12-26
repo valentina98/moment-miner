@@ -43,7 +43,7 @@ pytest
 |---|---|
 | `siglip` | indexing and search |
 | `asr` | speech recognition |
-| `caption` | `mm caption`, `mm index-and-caption` and `mm mark` |
+| `caption` | `mm caption`, `mm process` and `mm mark` |
 | `smartcut` | cuts on the exact frame |
 | `rank` | `mm probe --ranker laya` |
 | `dev` | the tests |
