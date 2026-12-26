@@ -430,6 +430,7 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log,
     copies = {video_id: path for path, video_id in fits.items()}
     holder = functools.lru_cache(None)(manifest.video)
     by_path, waiting = defaultdict(list), set(changed)
+    model = store.table_name.removeprefix("segments_")
     for r in store.segments():
         path = r["path"]
         if path not in fits:
@@ -443,7 +444,7 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log,
         # alone, when another one has indexed the changed file.
         video = holder(r["path"])
         if video and (video["status"] != "done" or video["id"] != r["video_id"]
-                      or path in changed):
+                      or path in changed or manifest.unfinished(r["path"], model)):
             waiting.add(r["path"])
         else:
             r["path"] = path
