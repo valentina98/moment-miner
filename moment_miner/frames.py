@@ -16,6 +16,7 @@ import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe, ffprobe_exe
+from .probe import probe
 
 # Keep the short side at or above the embedding processor's input: SigLIP2-256
 # resizes to a flat 256x256 with no crop, so a 180-row raster is upsampled 1.42x
@@ -126,16 +127,22 @@ def _read_time(file) -> tuple[float, int] | None:
     return None
 
 
+# A picture that is still shown this many seconds after the time of a still is the
+# still itself; over a shorter time the next one is as good, and cheaper to find.
+STANDS_S = 0.25
+
+
 # Neighbouring segments overlap, so that most of a segment's stills are also its
 # neighbour's: twice the default eight are kept.
 @functools.lru_cache(maxsize=16)
 def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, ...]) -> bytes:
-    """The frame at `t` as a PPM file. `changed`, the time of the file, keeps a
-    still of another file apart. Without a frame it is an EOFError, which is not
-    kept: `t` is past the last one, or a drive gave nothing for a moment."""
+    """The next frame from `t` on as a PPM file. `changed`, the time of the file, keeps
+    a still of another file apart. Without one it is an EOFError, which is not kept:
+    the picture stands, or a drive gave nothing for a moment."""
     ppm = ffbin.run(
+        # Not -t, which counts from the first frame that comes, however late that is.
         [ffmpeg_exe(), "-v", "error", *options, "-ss", t, "-i", path,
-         "-vf", _fitted(max_side), "-frames:v", "1", *_AS_PPM, "-"],
+         "-vf", f"trim=end={STANDS_S},{_fitted(max_side)}", "-frames:v", "1", *_AS_PPM, "-"],
         capture_output=True, check=True,
     ).stdout
     if not ppm:
@@ -143,14 +150,20 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
     return ppm
 
 
-def _last_picture(path: str, t: float, max_side: int, options: list[str]) -> bytes:
-    """The last frame of a video that has none from `t` on, as a PPM file; empty without one."""
+_start_time = functools.lru_cache(maxsize=256)(lambda path: probe(path)["start_time"])
+
+
+def _standing(path: str, t: float, max_side: int, options: list[str]) -> bytes:
+    """The frame shown at `t`, however long ago it came, as a PPM file; before the first
+    one that one, and empty when none can be read."""
     with tempfile.TemporaryDirectory() as folder:
-        out = Path(folder) / "last.ppm"
-        # Without the accurate seek ffmpeg gives all frames from the last keyframe on.
+        out = Path(folder) / "still.ppm"
+        # Without the accurate seek ffmpeg gives all frames from the keyframe on.
         ffbin.run(
-            [ffmpeg_exe(), "-v", "error", *options, "-noaccurate_seek", "-ss", f"{t:.3f}", "-i", path,
-             "-an", "-vf", _fitted(max_side), "-fps_mode", "passthrough",
+            [ffmpeg_exe(), "-v", "error", *options, "-noaccurate_seek", "-copyts",
+             "-ss", f"{t:.3f}", "-i", path, "-an",
+             "-vf", f"select='not(n)+lte(t,{t + _start_time(path):.6f})',{_fitted(max_side)}",
+             "-fps_mode", "passthrough",
              "-f", "image2", "-update", "1", "-c:v", "ppm", "-pix_fmt", "rgb24", str(out)],
             capture_output=True, check=True)
         return out.read_bytes() if out.exists() else b""
@@ -165,26 +178,22 @@ def extract_stills(path: str, times, max_side: int, rotation: int | None = None,
 
     A seek per still rather than a pass over the span: on a 4K 50 fps
     source, eight seeks into an 8 s window take 4.0 s and one pass over it
-    4.7 s, and at fewer stills a second the gap grows. A time past the last frame yields nothing, so there
-    can be fewer than `times`. When all are past it, the one still is the last frame, which is shown
-    until the video ends; with `for_each` it stands for every time past it.
+    4.7 s, and at fewer stills a second the gap grows. A picture that stands, as a slide
+    does and the last one of a video until its end, comes once for all `times` in a row
+    that show it, because each still is paid for, or once for each of them with `for_each`.
     """
-    out, past = [], 0
+    stills = []
     options = (*_needed_only(path, min((b - a for a, b in zip(times, times[1:])), default=1.0)),
                *ffbin.turn(rotation))
     changed = os.stat(path).st_mtime_ns
     for t in times:
         try:
-            ppm = _still(path, changed, f"{t:.3f}", max_side, options)
+            stills.append(_still(path, changed, f"{t:.3f}", max_side, options))
         except EOFError:
-            past += 1
-            continue
-        past = 0
-        out.append(_read_ppm(io.BytesIO(ppm)))
-    more = past if for_each else int(not out)
-    if more and (ppm := _last_picture(path, times[-1], max_side, ffbin.turn(rotation))):
-        out += [_read_ppm(io.BytesIO(ppm))] * more
-    return out
+            ppm = _standing(path, t, max_side, ffbin.turn(rotation))
+            if ppm and (for_each or stills[-1:] != [ppm]):
+                stills.append(ppm)
+    return [_read_ppm(io.BytesIO(ppm)) for ppm in stills]
 
 
 # How many segments may wait for a picture while the frames are read on, 3 MB each.
@@ -275,17 +284,17 @@ class _Stills:
         return True
 
     def take(self, i: int, n: int) -> list[np.ndarray] | None:
-        """Pictures `i` to `i + n - 1`, those after the last frame left out, or None when
-        that is all of them or one has another shape than the first of the video. Asked for in
-        the order of time: the ones before `i` are let go. Waits for them, which
-        nobody may do while ffmpeg has frames left to write."""
+        """Pictures `i` to `i + n - 1`, or None when the video stands still at one of them
+        or one has another shape than the first of the video. Asked for in the order of
+        time: the ones before `i` are let go. Waits for them, which nobody may do while
+        ffmpeg has frames left to write."""
         while not self.there(i + n):
             if not self._next(ffbin.TIMEOUT_S):
                 raise ffbin.FFmpegTimeout(f"ffmpeg produced no picture in {ffbin.TIMEOUT_S:.0f} s")
         self._held = [(t, picture) for t, picture in self._held if t >= self._time(i)]
-        found = [picture for k in range(i, i + n)
-                 for picture in [p for t, p in self._held if t >= self._time(k)][:1]]
-        return None if not found or any(picture is None for picture in found) else found
+        found = [next((p for t, p in self._held if 0 <= t - self._time(k) < STANDS_S), None)
+                 for k in range(i, i + n)]
+        return None if any(picture is None for picture in found) else found
 
 
 def _stream_frames(path: str, fps: float, w: int, h: int, options=(),
