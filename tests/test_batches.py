@@ -217,7 +217,6 @@ def test_incomplete_captions_are_kept_when_the_budget_ends_before_the_second_ask
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
                  "--paid-budget-usd", "0.0045")
     assert result.exit_code == 1 and "--paid-budget-usd is used up" in result.output
-    assert "2 captions with a part missing are stored as they are" in result.output
     assert len(api.sent) == 2 and len(_fts(store, "flip")) == 2
     again = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert again.exit_code == 0 and "'captioned': 0, 'reused': 2" in again.output
@@ -225,10 +224,11 @@ def test_incomplete_captions_are_kept_when_the_budget_ends_before_the_second_ask
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("second", [{"type": "expired"}, _succeeded("")])
 def test_an_incomplete_caption_is_kept_when_the_second_ask_brings_none(
-        tmp_path, synthetic_video, monkeypatch, api):
+        tmp_path, synthetic_video, monkeypatch, api, second):
     _, store = _indexed(tmp_path, synthetic_video)
-    api.answer = lambda n: [_succeeded("wall flip"), _succeeded(CAPTION), {"type": "expired"}][n]
+    api.answer = lambda n: [_succeeded("wall flip"), _succeeded(CAPTION), second][n]
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert result.exit_code == 0, result.output
     assert "'captioned': 2, 'reused': 0, 'errors': 0, 'unfilled': 1" in result.output
@@ -260,6 +260,8 @@ def test_a_run_stopped_during_the_second_ask_keeps_the_first_answer_until_it_com
 
     def answer(n):
         api.ended = n < 2  # The second ask is still on its way when the run waits for it.
+        if n == 2:  # Stored already, because a run that is killed stores nothing more.
+            assert {r["action"] for r in _values(tmp_path)} == {"wall flip"}
         return _succeeded("wall flip" if n < 2 else CAPTION)
 
     api.answer = answer
@@ -274,14 +276,32 @@ def test_a_run_stopped_during_the_second_ask_keeps_the_first_answer_until_it_com
 
 
 @requires_ffmpeg
-def test_an_incomplete_answer_does_not_replace_an_older_caption_at_the_end_of_the_budget(
+def test_a_second_ask_that_is_given_up_leaves_the_first_answer(
         tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+
+    def answer(n):
+        api.ended = n < 2
+        return _succeeded("wall flip")
+
+    api.answer = answer
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+                 "--drop-batch", "msgbatch_2")
+    assert result.exit_code == 0, result.output
+    assert "'captioned': 0, 'reused': 2" in result.output and len(api.sent) == 4
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("budget, second", [("0.0045", None), ("1", {"type": "expired"})])
+def test_one_incomplete_answer_does_not_replace_an_older_caption(
+        tmp_path, synthetic_video, monkeypatch, api, budget, second):
     _, store = _indexed(tmp_path, synthetic_video)
     assert _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch").exit_code == 0
-    api.answer = lambda n: _succeeded("wall flip", 8000)
+    api.answer = lambda n: _succeeded("wall flip", 8000) if n < 4 else second
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch", "--force",
-                 "--paid-budget-usd", "0.0045")
-    assert result.exit_code == 1 and "a part missing are stored" not in result.output
+                 "--paid-budget-usd", budget)
+    assert result.exit_code == 1 and len(api.sent) == (6 if second else 4)
     assert len(_fts(store, "vault")) == 2 and len(_fts(store, "flip")) == 0
 
 

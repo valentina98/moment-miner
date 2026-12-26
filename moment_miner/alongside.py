@@ -62,13 +62,8 @@ class CaptionsAlongside:
         # What is on its way is paid for, also when the run is stopped; a batch
         # that was not sent is not.
         self._settle()
-        try:
-            if self.batches and kind is None and not self.stopped:
-                self._on_its_own(self.batches.flush)
-        finally:
-            # Otherwise `caption_indexed` asks for them once more.
-            if self.batches and (kind or self.unsure):
-                self.batches.keep_incomplete()
+        if self.batches and kind is None and not self.stopped:
+            self._on_its_own(self.batches.flush)
         self._asker.shutdown()
 
     def read(self, path: str, spans, n: int, win: float, rotation: int | None):
