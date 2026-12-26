@@ -454,14 +454,23 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log,
     return by_path
 
 
+def _too_long(manifest: Manifest, paths, max_duration: float | None) -> set[str]:
+    return set() if max_duration is None else {
+        p for p in paths if (manifest.video(p)["duration"] or 0) > max_duration}
+
+
 def segments_to_come(manifest: Manifest, store: SegmentStore, folder, pending=(),
-                     win: float = DEFAULT_WIN, stride: float = DEFAULT_STRIDE) -> list[dict]:
+                     win: float = DEFAULT_WIN, stride: float = DEFAULT_STRIDE,
+                     max_duration: float | None = None) -> list[dict]:
     """The segments that the videos under `folder` will have once the `pending`
-    ones, (video id, path, seconds), are indexed. Identical files share theirs."""
+    ones, (video id, path, seconds), are indexed. Identical files share theirs.
+    Those indexed earlier that are longer than `max_duration` are left out."""
     again = {vid for vid, *_ in pending}
     there = (_indexed_videos(manifest, store, folder, lambda *_: None, may_be_empty=True)
              if store.count() else {})
-    segments = {r["id"]: r for rows in there.values() for r in rows if r["video_id"] not in again}
+    long = _too_long(manifest, there, max_duration)
+    segments = {r["id"]: r for path, rows in there.items() if path not in long
+                for r in rows if r["video_id"] not in again}
     for vid, path, duration in pending:
         for t0, t1 in windows(duration, win, stride):
             segments[segment_id(vid, t0)] = {"id": segment_id(vid, t0), "video_id": vid,
@@ -526,6 +535,7 @@ def caption_indexed(
     log=print,
     confirm=None,
     answered=None,
+    max_duration: float | None = None,
 ) -> dict:
     """Caption segments already in the store, without touching their vectors:
     those of the videos under `folder`, or of the one video it names.
@@ -545,6 +555,7 @@ def caption_indexed(
 
     With `only_marked`, a segment `mm mark` marked not important is not
     bought; one without a mark is, so a video never marked loses nothing.
+    Nor is one of a video longer than `max_duration`.
 
     With `batch` the captions are bought in message batches (batches.py), which
     needs a Claude backend, and are written into the index once all have come.
@@ -562,8 +573,9 @@ def caption_indexed(
     # Only a pass that will buy needs credentials and a cache it can write: one
     # that finds every caption in the cache fills the index from it.
     marks = MarkStore(data_dir) if only_marked else None
-    wanted = [r for rows in by_path.values() for r in rows
-              if not (marks is not None and marks.get(r) is False)]
+    long = _too_long(manifest, by_path, max_duration)
+    wanted = [r for path, rows in by_path.items() for r in rows
+              if path not in long and not (marks is not None and marks.get(r) is False)]
     if marks is not None and (unmarked := sum(
             all(marks.get(r) is None for r in rows) for rows in by_path.values())):
         log(f"{unmarked} video(s) have no mark, so all of their segments are captioned: "
@@ -645,8 +657,8 @@ def caption_indexed(
         counts["not_important"] = 0
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
         cached = {} if force else {r["id"]: cache.get(r) for r in rows}
-        skip = {r["id"] for r in rows
-                if marks is not None and cached.get(r["id"]) is None and marks.get(r) is False}
+        skip = {r["id"] for r in rows if cached.get(r["id"]) is None
+                and (path in long or marks is not None and marks.get(r) is False)}
         if only_marked:
             counts["not_important"] += len(skip)
         to_send = 0 if batch else sum(

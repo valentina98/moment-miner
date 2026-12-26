@@ -897,8 +897,8 @@ def process(data_dir, folder, backend, model, allow_paid, paid_budget_usd, capti
         log=_log, answered=paid and paid.answered)
 
     def confirm(manifest, store, pending, other):
-        wanted = segments_to_come(manifest, store, folder, pending,
-                                  indexing["window"], indexing["stride"])
+        wanted = segments_to_come(manifest, store, folder, pending, indexing["window"],
+                                  indexing["stride"], indexing["max_duration"])
         ends = {}
         for s in wanted:
             ends[s["path"]] = max(ends.get(s["path"], 0), s["t1"])
@@ -938,8 +938,8 @@ def process(data_dir, folder, backend, model, allow_paid, paid_budget_usd, capti
 
     def lacking():
         return {s["id"] for s in segments_to_come(
-            Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend), folder)
-            if cache.get(s) is None}
+            Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend), folder,
+            max_duration=indexing["max_duration"]) if cache.get(s) is None}
 
     missing = None
     try:
@@ -963,7 +963,8 @@ def process(data_dir, folder, backend, model, allow_paid, paid_budget_usd, capti
                     Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend),
                     caption_backend, folder, data_dir=data_dir, caption_set=caption_set,
                     stills_per_second=stills_per_second, batch=batch, batches=alongside.batches,
-                    index_lock=index_lock, log=click.echo, answered=paid and paid.answered)
+                    index_lock=index_lock, log=click.echo, answered=paid and paid.answered,
+                    max_duration=indexing["max_duration"])
                 click.echo(f"captions: {result}")
                 # Without those that have no picture, which nobody can buy.
                 missing = result["without_caption"]

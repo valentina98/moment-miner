@@ -219,6 +219,38 @@ def test_without_a_budget_the_captions_are_skipped_and_the_videos_indexed(
         assert len(seen) == len(_captions(tmp_path)) == 7
 
 
+def test_a_video_longer_than_the_limit_gets_no_captions_in_this_run(
+        archive, tmp_path, monkeypatch):
+    calibrate._store(tmp_path / "data", "mock", calibrate._speed(100, 100.0))
+    index = ["--data-dir", str(tmp_path / "data"), "index", str(archive / "a"), "--backend", "mock"]
+    assert CliRunner().invoke(main, [*index, "--no-asr"]).exit_code == 0
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        short = _both(monkeypatch, tmp_path, archive, "--max-duration", "20", answer="y\n")
+        assert short.exit_code == 0, short.output
+        assert "estimate: 2 captions by claude-haiku-5-5" in short.output and len(seen) == 2
+        # One that lacks a caption does not bring in those of the long video.
+        CaptionCache(tmp_path / "data").forget(_captions(tmp_path)[:1])
+        again = _both(monkeypatch, tmp_path, archive, "--max-duration", "20", answer="y\n")
+        assert again.exit_code == 0 and len(seen) == 3, again.output
+        rest = _both(monkeypatch, tmp_path, archive, answer="y\n")
+    assert rest.exit_code == 0 and len(seen) == len(_captions(tmp_path)) + 1 == 8
+
+
+def test_no_caption_is_bought_for_a_file_that_changed_since_the_scan(
+        archive, tmp_path, monkeypatch):
+    seen, changes = _with(monkeypatch, Recording()), archive / "c" / "short.mp4"
+    start = alongside.CaptionsAlongside.start
+
+    def copied_again(self, *args):
+        changes.write_bytes((archive / "a/b/long.mp4").read_bytes() + b"more")
+        start(self, *args)
+
+    monkeypatch.setattr(alongside.CaptionsAlongside, "start", copied_again)
+    result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == 1 and "the file changed while it was read" in result.output
+    assert len(seen.shapes) == len(_captions(tmp_path)) == 5
+
+
 # --- captions fail on their own -------------------------------------------
 
 def test_without_a_key_the_videos_are_indexed_and_the_captions_bought_later(
