@@ -93,7 +93,7 @@ def test_a_model_gets_the_picture_size_it_asks_for_and_the_captions_theirs(
 
     class Sees(MockCaptionBackend):
         def caption(self, stills, span):
-            asked.append(stills.shape)
+            asked.append(np.shape(stills))
             return super().caption(stills, span)
 
     shapes, asked = [], []
