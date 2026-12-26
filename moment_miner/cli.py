@@ -1991,7 +1991,8 @@ def prune(data_dir, folder, yes):
     for path in sorted(renamed.keys() & set(known)):
         click.echo(f"kept: {on_host(path)}, now {on_host(renamed[path])}; `mm index` moves it")
     if not missing:
-        click.echo(f"nothing to prune: all {len(known)} indexed video(s) are on disk")
+        click.echo(f"nothing to prune: all {len(known)} indexed video(s) are on disk"
+                   + (", some under another name" if renamed.keys() & set(known) else ""))
         return
     for path in missing:
         click.echo(f"missing: {on_host(path)}"

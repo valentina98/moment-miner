@@ -1457,6 +1457,7 @@ def test_prune_keeps_a_renamed_video_of_a_moved_folder_that_lost_another(mounted
     pruned = mounted.mm("moved", "prune", answer="y\n")
     assert "kept: /footage/moved/a.mp4, now /footage/moved/b.mp4" in pruned.output
     assert "removed: 1 video(s)" in pruned.output
+    assert "are on disk, some under another name" in mounted.mm("moved", "prune").output
     moved = mounted.index("moved")
     assert moved.exit_code == 0 and "'indexed': 0" in moved.output, moved.output
     assert mounted.segments() == {("b.mp4", v) for name, v in first if name == "a.mp4"}
