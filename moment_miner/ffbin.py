@@ -77,20 +77,22 @@ def run_while_growing(cmd: list[str], out: str | Path, **kwargs) -> subprocess.C
     """Like `run`, for a call whose length grows with its input -- a stream copy
     of a 15 GB file outlasts any fixed limit. It is killed only once `out` stops
     growing for TIMEOUT_S."""
-    proc = subprocess.Popen(cmd, stdin=NO_INPUT, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, **kwargs)
     size, since = None, time.monotonic()
-    while True:
+    with subprocess.Popen(cmd, stdin=NO_INPUT, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, **kwargs) as proc:
         try:
-            stdout, stderr = proc.communicate(timeout=min(1.0, TIMEOUT_S / 2))
-            check_not_killed(cmd[0], proc.returncode)
-            return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
-        except subprocess.TimeoutExpired:
-            now = os.path.getsize(out) if os.path.exists(out) else None
-            if now != size:
-                size, since = now, time.monotonic()
-            elif time.monotonic() - since > TIMEOUT_S:
-                proc.kill()
-                proc.communicate()
-                raise FFmpegTimeout(
-                    f"{Path(cmd[0]).name} wrote nothing in {TIMEOUT_S:.0f} s") from None
+            while True:
+                try:
+                    stdout, stderr = proc.communicate(timeout=min(1.0, TIMEOUT_S / 2))
+                    check_not_killed(cmd[0], proc.returncode)
+                    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+                except subprocess.TimeoutExpired:
+                    now = os.path.getsize(out) if os.path.exists(out) else None
+                    if now != size:
+                        size, since = now, time.monotonic()
+                    elif time.monotonic() - since > TIMEOUT_S:
+                        raise FFmpegTimeout(
+                            f"{Path(cmd[0]).name} wrote nothing in {TIMEOUT_S:.0f} s") from None
+        except BaseException:  # a stopped `mm` too, whose ffmpeg would work on
+            proc.kill()
+            raise
