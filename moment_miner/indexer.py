@@ -45,20 +45,19 @@ def index_settings(
     win: float = DEFAULT_WIN,
     stride: float = DEFAULT_STRIDE,
     frames_per_window: int = DEFAULT_FRAMES_PER_WINDOW,
+    frame_size: tuple[int, int] = (FRAME_W, FRAME_H),
 ) -> dict:
     """Everything an index depends on, as `Manifest` records it per video.
 
-    The raster is read from `frames` rather than taken as an argument because
-    nothing passes one: it is a constant of the embedding processor's input
-    size, and recording it is how a change to that constant reaches an index
-    already on disk.
+    `frame_size` is the backend's: recording it is how a change to it reaches
+    an index already on disk.
     """
     return {
         "win": win,
         "stride": stride,
         "frames_per_window": frames_per_window,
-        "frame_w": FRAME_W,
-        "frame_h": FRAME_H,
+        "frame_w": frame_size[0],
+        "frame_h": frame_size[1],
         "backend": backend_name,
     }
 
@@ -182,7 +181,7 @@ def index_pending(
     were not found before this run began; they are left as they are."""
     counts = {"indexed": 0, "errors": 0, "segments": 0, "too_long": 0,
               "partly_unreadable": 0, "not_found": 0, "speech_failed": 0}
-    settings = index_settings(backend.name, win, stride, frames_per_window)
+    settings = index_settings(backend.name, win, stride, frames_per_window, backend.frame_size)
     failed = failed or {}
     videos = []
     for row in manifest.pending(settings, folder):
@@ -223,7 +222,8 @@ def index_pending(
             unreadable = 0
             spans = windows(duration, win, stride)
             for t0, t1, frames in (read or extract_windows)(
-                path, spans, n=frames_per_window, win=win, rotation=manifest.rotation(path)
+                path, spans, n=frames_per_window, win=win, rotation=manifest.rotation(path),
+                w=backend.frame_size[0], h=backend.frame_size[1],
             ):
                 if progress:
                     progress(1)
