@@ -895,6 +895,13 @@ def test_a_damaged_file_that_the_default_cut_cannot_read_is_named(tmp_path):
 
 
 @requires_ffmpeg
+def test_a_file_that_is_gone_is_not_called_damaged(tmp_path):
+    with pytest.raises(RuntimeError, match="No such file or directory") as gone:
+        smart_cut(str(tmp_path / "gone.ts"), [(1.0, 3.0)], str(tmp_path / "clip.ts"))
+    assert "damaged" not in str(gone.value)
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("codec", [
     ["libx264", "-preset", "veryfast", "-g", "25"],
     ["libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:keyint=25:min-keyint=25"]])

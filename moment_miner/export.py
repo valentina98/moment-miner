@@ -629,10 +629,10 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
     media_container.av_open = _open_known
     try:
         container = media_container.MediaContainer(path)
-    except OSError as e:
+    except BlockingIOError as e:  # what ffmpeg says when it finds no packet for long
         raise RuntimeError(f"smart cut failed: it cannot read this file to its end ({e.strerror}), "
                            "as when a place in it is damaged; try single clips with --no-smart "
-                           "or --re-encode") from e
+                           "or --re-encode, and check them") from e
     container.av_container = container.av_container.of
 
     def exact(t: float) -> Fraction:
