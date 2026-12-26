@@ -164,6 +164,17 @@ class SegmentStore:
         if self.table_name in self._names():
             self.table.delete("path = '{}'".format(path.replace("'", "''")))
 
+    def move(self, video_id: str, path: str) -> bool:
+        """Put the rows of this content under another path, in place of those of
+        a video that had the name before. Whether there are any."""
+        if self.table_name not in self._names():
+            return False
+        quoted = path.replace("'", "''")
+        self.table.delete(f"path = '{quoted}' AND video_id != '{video_id}'")
+        self.table.update(where=f"video_id = '{video_id}'", values={"path": path})
+        self.merge_small_files()
+        return self.table.count_rows(f"video_id = '{video_id}'") > 0
+
     def delete_copies(self, video_id: str, path: str):
         """Drop the rows of this content under any other path. Rows with the id
         of a new one were replaced by it; those cut at another stride were not."""

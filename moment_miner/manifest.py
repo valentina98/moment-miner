@@ -480,6 +480,57 @@ class Manifest:
             for table in ("model_settings", "partly_read", "videos"):
                 self.conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
 
+    def identical(self, folder: str | Path) -> dict[str, list[str]]:
+        """Each video under folder that no model has indexed yet, with the paths
+        under which the index holds the same content. The one indexed last is at
+        the end: its segments are those of all.
+
+        Not when one of these was read in part, unless its time is the same: the
+        damage can lie between the two ends that tell files apart, and this file
+        may be the whole one."""
+        prefix, found = _prefix(folder), {}
+        for r in self.conn.execute(
+                "SELECT new.path AS new, old.path AS old FROM videos new JOIN videos old"
+                " ON old.id = new.id AND old.path != new.path"
+                # Not by its status, which is one for all models: the segments of
+                # one stay good when a run with another failed or was stopped.
+                " AND old.path IN (SELECT path FROM model_settings)"
+                " WHERE new.status = 'pending' AND new.backend IS NULL AND NOT EXISTS"
+                "  (SELECT 1 FROM videos part WHERE part.id = new.id AND part.path != new.path"
+                "   AND part.mtime != new.mtime AND (part.unreadable_from IS NOT NULL"
+                "    OR part.path IN (SELECT path FROM partly_read)))"
+                " ORDER BY new.path, old.indexed_at"):
+            if r["new"].startswith(prefix):
+                found.setdefault(r["new"], []).append(r["old"])
+        return found
+
+    def start_move(self, path: str):
+        """`path` is about to get the segments of an identical file. If it leaves
+        before `take_over`, `_drop_content` sees by this time that it held them."""
+        with self.conn:
+            self.conn.execute("UPDATE videos SET indexed_at = ? WHERE path = ?", (time.time(), path))
+
+    def take_over(self, path: str, known: list[str], models: list[str]):
+        """`path` counts as indexed like the identical `known`, by `models`, and
+        as the one indexed last. A copy indexed later need not have the settings
+        of every model, so each model's are the last it used for any of them."""
+        now, old, columns = time.time(), known[-1], ", ".join(SETTINGS_COLUMNS)
+        with self.conn:
+            self.conn.execute(
+                "UPDATE videos SET indexed_at = ?, (status, error, backend, duration, unreadable_from) ="
+                " (SELECT status, error, backend, duration, unreadable_from FROM videos WHERE path = ?)"
+                " WHERE path = ?", (now, old, path))
+            self.conn.execute(
+                f"INSERT INTO model_settings (path, {columns}, indexed_at) SELECT ?, {columns}, ?"
+                f" FROM (SELECT {columns}, MAX(indexed_at) FROM model_settings"
+                f"  WHERE path IN ({', '.join('?' * len(known))})"
+                f"  AND backend IN ({', '.join('?' * len(models))}) GROUP BY backend)",
+                (path, now, *known, *models))
+            # Another video can have had the name.
+            self.conn.execute("DELETE FROM partly_read WHERE path = ?", (path,))
+            self.conn.execute("INSERT INTO partly_read SELECT ? FROM partly_read WHERE path = ?",
+                              (path, old))
+
     def _drop_content(self, vid: str, path: str):
         """Forget what is stored of the content `path` held: its speech, unless
         another file holds the same, as a moved one does. Identical files share

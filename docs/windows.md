@@ -123,14 +123,16 @@ $env:VIDEOS = "D:\Holiday 2026"
 
 A search looks through all folders you have indexed, whichever one is set. To cut a moment, or to open one from another drive in LosslessCut, set `$env:VIDEOS` to the folder of that video and search again, because each folder has its own `Moments` beside it.
 
-**After you delete or rename a video folder**, searches still find its videos. Name the folder exactly as it was called before, capital letters too, and remove it from the index:
+**After you rename or move a video folder**, index it under its new name. This is quick, because the videos are recognized and not indexed again. `mm status` counts them twice until you also remove the old name, as described next for a deleted folder.
+
+**After you delete a video folder**, searches still find its videos. Name the folder exactly as it was called before, capital letters too, and remove it from the index:
 
 ```powershell
 $env:VIDEOS = "C:\Users\Anna\Old Videos"
 .\mm.cmd prune
 ```
 
-It lists the missing videos, warns that a drive that is not plugged in looks the same, and asks. If the list is right, type `y` and press Enter. This removes no file. If you renamed the folder, index it under its new name, which takes as long as the first time.
+It lists the missing videos, warns that a drive that is not plugged in looks the same, and asks. If the list is right, type `y` and press Enter. This removes no file.
 
 The other commands are in the [README](../README.md#commands). Write `.\mm.cmd` where it says `mm`, and leave out `FOLDER`: it is always the one in `$env:VIDEOS`. `mm serve` does not work through `mm.cmd`.
 

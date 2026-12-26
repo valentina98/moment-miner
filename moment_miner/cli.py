@@ -164,8 +164,8 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
     model, segment length or stride, and before it adds speech to videos indexed
     without it.
 
-    Never captions and never spends: `mm caption` does that. A segment captioned
-    before keeps its caption, also when its video was renamed or moved.
+    Never captions and never spends: `mm caption` does that. A video that was
+    renamed or moved is not indexed again, and keeps its captions.
     """
     from tqdm import tqdm
 
@@ -194,6 +194,7 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
             "new", "changed", "unchanged", "missing", "skipped", "excluded", "hidden")):
         raise click.ClickException(
             f"no videos found under {on_host(folder)} -- is the drive mounted?")
+    _follow_moved(manifest, counts, data_dir, folder)
     be = get_backend(backend)
     if reindex:
         manifest.reset(folder, be.name)
@@ -540,6 +541,35 @@ def _refuse_other_footage(manifest, data_dir):
         # Moved with all its videos: the next search need not read them again.
         with suppress(sqlite3.Error):
             manifest.set_footage_folder(place, source)
+
+
+def _follow_moved(manifest, counts, data_dir, folder):
+    """A video that is new in FOLDER, and whose content the index holds under a
+    path that is gone, keeps its segments, those of every model. The old path is
+    forgotten when it is under FOLDER too; elsewhere it can be on a drive that is
+    away, and what is indexed there stays indexed."""
+    stores, left = {b: SegmentStore(data_dir, b) for b in SegmentStore.backends(data_dir)}, set()
+    # What this run forgets. A path among them can still open a file: through a
+    # link, or on Windows after a rename that changed only capitals.
+    leaving = {p for why in ("missing", "excluded", "hidden") for p in counts[why]}
+    for path, known in manifest.identical(folder).items():
+        gone = [p for p in known if p in leaving or _is_gone(p)]
+        # A copy that was never indexed can be gone itself by now.
+        if not gone or path in leaving or not os.path.isfile(path):
+            continue
+        # In this order a run stopped in between finds the same move again.
+        manifest.start_move(path)
+        vid = manifest.video(path)["id"]
+        models = [b for b, store in stores.items() if store.move(vid, path)]
+        if not models:
+            continue
+        manifest.take_over(path, known, models)
+        click.echo(f"found again: {on_host(path)} (was {on_host(gone[-1])})")
+        left.update(gone)
+    if left:
+        _drop_videos(manifest, data_dir, sorted(left & leaving))
+        for why in ("missing", "excluded", "hidden"):
+            counts[why] = [p for p in counts[why] if p not in left]
 
 
 def _forget_missing(manifest, counts, data_dir, folder) -> set[str]:

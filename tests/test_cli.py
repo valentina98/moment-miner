@@ -555,9 +555,146 @@ def test_a_renamed_video_keeps_its_captions_in_search(tmp_path, synthetic_video)
     result = _mm(data_dir, "index", str(renamed.parent), "--backend", "mock",
                  "--no-asr", "--no-estimate")
     assert result.exit_code == 0, result.output
-    assert f"removed: {synthetic_video}" in result.output
+    assert f"found again: {renamed} (was {synthetic_video})" in result.output
     path = {str(synthetic_video): str(renamed)}
     assert _search_state(data_dir) == {(path.get(p, p), t0): text for (p, t0), text in before.items()}
+
+
+@requires_ffmpeg
+def test_a_moved_video_is_not_embedded_again_by_any_model(tmp_path, synthetic_video, monkeypatch):
+    from moment_miner.embeddings.mock import MockBackend
+    from moment_miner.store import SegmentStore
+
+    def index(folder, *options):
+        result = _mm(data_dir, "index", str(folder), "--backend", "mock", "--no-asr", *options)
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    def rows(model="mock"):
+        table = SegmentStore(data_dir, model).table.search().limit(100).to_list()
+        return {(r["path"], r["t0"]): (r["id"], r["text"], tuple(r["vector"])) for r in table}
+
+    def at(place, before):
+        return {(str(place), t0): row for (_, t0), row in before.items()}
+
+    data_dir = _captioned(tmp_path, synthetic_video)
+    monkeypatch.setattr(MockBackend, "name", "other")
+    index(synthetic_video.parent, "--yes")
+    before, others = rows(), rows("other")
+    monkeypatch.undo()
+    embed = MockBackend.embed_frames
+    monkeypatch.setattr(MockBackend, "embed_frames", None)
+
+    # Every video of the folder has moved, which is no other mount.
+    sub = synthetic_video.parent / "it's june"
+    sub.mkdir()
+    moved = synthetic_video.rename(sub / "a.mp4")
+    output = index(synthetic_video.parent)
+    assert f"found again: {moved} (was {synthetic_video})" in output and "kept: all" not in output
+    assert rows() == at(moved, before) and rows("other") == at(moved, others)
+    assert Manifest(data_dir / "manifest.db").paths() == [str(moved)]
+    assert "found again" not in index(synthetic_video.parent)
+
+    # Stopped once the segments had their new path.
+    again = moved.rename(sub / "b.mp4")
+    with monkeypatch.context() as m:
+        m.setattr(Manifest, "take_over", lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+        _mm(data_dir, "index", str(sub), "--backend", "mock", "--no-asr")
+    assert f"found again: {again} (was {moved})" in index(sub)
+    assert rows() == at(again, before)
+
+    # Stopped again, and then the old name is back.
+    back = again.rename(sub / "c.mp4")
+    with monkeypatch.context() as m:
+        m.setattr(Manifest, "take_over", lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+        _mm(data_dir, "index", str(sub), "--backend", "mock", "--no-asr")
+    back.rename(again)
+    with monkeypatch.context() as m:
+        m.setattr(MockBackend, "embed_frames", embed)
+        assert f"removed: {back}" in index(sub)
+    assert rows() == at(again, before)
+
+    # To a folder of its own: what is indexed elsewhere can be on a drive that is away.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    there = again.rename(elsewhere / "b.mp4")
+    index(elsewhere)
+    assert rows() == at(there, before)
+    there.rename(again)
+    assert "'unchanged': 1" in index(sub)
+
+    monkeypatch.undo()
+    again.rename(moved)
+    assert "'indexed': 1" in index(sub, "--reindex") and rows() == at(moved, before)
+
+
+@requires_ffmpeg
+def test_a_video_moved_to_the_name_of_another_replaces_its_segments(tmp_path, synthetic_video):
+    import subprocess
+
+    other = synthetic_video.with_name("other.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=duration=20:size=320x240:rate=15", "-c:v", "libx264", str(other)], check=True)
+    data_dir = _captioned(tmp_path, synthetic_video)
+    before = _search_state(data_dir)
+    synthetic_video.replace(other)
+    assert "'indexed': 0" in _mm(data_dir, "index", str(other.parent), "--backend", "mock", "--no-asr").output
+    assert _search_state(data_dir) == {(str(other), t0): text for (p, t0), text in before.items()
+                                       if p == str(synthetic_video)}
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("gone", [True, False])
+def test_a_copy_that_leaves_unindexed_takes_nothing_from_a_drive_that_is_away(
+        tmp_path, synthetic_video, gone):
+    data_dir = _captioned(tmp_path, synthetic_video)
+    before = _search_state(data_dir)
+    laptop = tmp_path / "laptop"
+    laptop.mkdir()
+    copy = Path(shutil.copy2(synthetic_video, laptop))
+    index = ("index", str(laptop), "--backend", "mock", "--no-asr")
+    assert "'too_long': 1" in _mm(data_dir, *index, "--max-duration", "1").output
+    synthetic_video.parent.rename(tmp_path / "away")
+    if gone:
+        copy.unlink()
+    result = _mm(data_dir, *index, *(() if gone else ("--skip", copy.name)))
+    assert result.exit_code == 0 and "found again" not in result.output, result.output
+    assert _search_state(data_dir) == before
+
+
+@requires_ffmpeg
+def test_copies_that_move_together_keep_their_segments(tmp_path, synthetic_video):
+    from moment_miner.store import SegmentStore
+
+    def index():
+        result = _mm(data_dir, "index", str(folder), "--backend", "mock", "--no-asr")
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    data_dir, folder = _captioned(tmp_path, synthetic_video), synthetic_video.parent
+    texts = sorted(_search_state(data_dir).values())
+    shutil.copy2(synthetic_video, folder / "b.mp4")
+    index()
+    sub = folder / "sub"
+    sub.mkdir()
+    for video in list(folder.glob("*.mp4")):
+        video.rename(sub / video.name)
+    output = index()
+    assert "'indexed': 0" in output and "kept: all" not in output
+
+    # The old name still opens the files.
+    moved = sub.rename(folder / "moved")
+    sub.symlink_to(moved)
+    assert "'indexed': 0" in index()
+    assert Manifest(data_dir / "manifest.db").paths() == sorted(map(str, moved.iterdir()))
+    assert sorted(_search_state(data_dir).values()) == texts
+
+    # Stopped while it forgot them: indexed still, but without segments.
+    for video in moved.iterdir():
+        SegmentStore(data_dir, "mock").delete_path(str(video))
+        video.rename(folder / video.name)
+    assert "found again" not in index()
+    assert sorted(_search_state(data_dir).values()) == texts
 
 
 @requires_ffmpeg
