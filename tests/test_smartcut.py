@@ -226,7 +226,7 @@ def test_a_clip_appears_under_its_name_only_once_complete(tmp_path, fast_video, 
     assert [p.name for p in out.parent.iterdir()] == ["clip.mp4"]
 
 
-@pytest.mark.parametrize("stop", [RuntimeError("smart cut failed"), KeyboardInterrupt()])
+@pytest.mark.parametrize("stop", [RuntimeError("smart cut failed"), KeyboardInterrupt("stopped")])
 def test_a_cut_that_stops_midway_leaves_no_file(tmp_path, monkeypatch, stop):
     from moment_miner import export
 
