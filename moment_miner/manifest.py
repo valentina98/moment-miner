@@ -58,6 +58,12 @@ CREATE TABLE IF NOT EXISTS model_settings (
     indexed_at REAL NOT NULL,
     PRIMARY KEY (path, backend)
 );
+CREATE TABLE IF NOT EXISTS unfinished (
+    path TEXT NOT NULL,
+    backend TEXT NOT NULL,
+    error TEXT,
+    PRIMARY KEY (path, backend)
+);
 CREATE TABLE IF NOT EXISTS partly_read (
     path TEXT PRIMARY KEY
 );
@@ -437,8 +443,8 @@ class Manifest:
                             " WHERE video_id = ? AND NOT EXISTS (SELECT 1 FROM videos WHERE id = ?)",
                             (vid, row["id"], vid))
                     # Every model's rows are of the file as it was.
-                    self.conn.execute(
-                        "DELETE FROM model_settings WHERE path = ?", (str(p),))
+                    for table in ("model_settings", "unfinished"):
+                        self.conn.execute(f"DELETE FROM {table} WHERE path = ?", (str(p),))
                     counts["changed"] += 1
                 else:
                     counts["new"] += 1
@@ -512,7 +518,7 @@ class Manifest:
             if row is None:
                 return
             self._drop_content(row["id"], path)
-            for table in ("model_settings", "partly_read", "videos"):
+            for table in ("model_settings", "unfinished", "partly_read", "videos"):
                 self.conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
 
     def identical(self, folder: str | Path) -> dict[str, list[str]]:
@@ -566,6 +572,8 @@ class Manifest:
                 f"  WHERE path IN (?, {', '.join('?' * len(known))})"
                 f"  AND backend IN ({', '.join('?' * len(models))}) GROUP BY backend)",
                 (path, now, path, *known, *models))
+            self.conn.execute("INSERT OR REPLACE INTO unfinished SELECT ?, backend, error"
+                              " FROM unfinished WHERE path = ?", (path, old))
             # Another video can have had the name.
             self.conn.execute("DELETE FROM partly_read WHERE path = ?", (path,))
             self.conn.execute("INSERT INTO partly_read SELECT ? FROM partly_read WHERE path = ?",
@@ -594,13 +602,12 @@ class Manifest:
             "  WHERE m.path = videos.path AND m.backend = videos.backend)", (vid, path))
 
     def reset(self, folder: str | Path, backend: str):
-        """Mark all videos under folder pending so `backend` indexes them
-        again, also when another model's run comes first."""
+        """`backend` has to index all videos under folder again, also when
+        another model's run comes first."""
         prefix = _prefix(folder)
         under = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with self.conn:
-            self.conn.execute(
-                "UPDATE videos SET status='pending' WHERE path LIKE ? ESCAPE '\\'", (under,))
+            self._not_done("path LIKE ? ESCAPE '\\'", under, backend)
             self.conn.execute(
                 "DELETE FROM model_settings WHERE path LIKE ? ESCAPE '\\' AND backend = ?",
                 (under, backend))
@@ -610,11 +617,28 @@ class Manifest:
         files, are not to be relied on until its next `mark_done`, and a run
         that stops before it is taken up again."""
         with self.conn:
-            self.conn.execute("UPDATE videos SET status = 'pending' WHERE path = ?", (path,))
+            self._not_done("path = ?", path, backend)
             self.conn.execute(
                 "DELETE FROM model_settings WHERE backend = ? AND path IN"
                 " (SELECT path FROM videos WHERE id = (SELECT id FROM videos WHERE path = ?))",
                 (backend, path))
+
+    def _not_done(self, which: str, value: str, backend: str, error: str | None = None):
+        """`backend` still has to index these videos. One that another model has
+        indexed stays done, or that model would index it again too."""
+        self.conn.execute("INSERT OR REPLACE INTO unfinished"
+                          f" SELECT path, ?, ? FROM videos WHERE {which}", (backend, error, value))
+        self.conn.execute(
+            f"UPDATE videos SET status = ?, error = COALESCE(?, error) WHERE {which}"
+            " AND NOT (status = 'done' AND EXISTS (SELECT 1 FROM model_settings"
+            "  WHERE path = videos.path AND backend != ?))",
+            ("error" if error else "pending", error, value, backend))
+
+    def unfinished(self, path: str, backend: str) -> sqlite3.Row | None:
+        """What `backend` did not finish on a video: its `error`, which is None
+        when the run was stopped or `reset` asked for it."""
+        return self.conn.execute("SELECT error FROM unfinished WHERE path = ? AND backend = ?",
+                                 (path, backend)).fetchone()
 
     def rotation(self, path: str) -> int | None:
         """How far the picture stored in a video is turned clockwise to be
@@ -722,8 +746,10 @@ class Manifest:
             return "settings differ: " + ", ".join(
                 f"{c} {recorded[c]} -> {settings[c]}"
                 for c in SETTINGS_COLUMNS if recorded[c] != settings[c])
-        if row["status"] == "error":
-            return f"failed last time ({row['error']})"
+        unfinished = self.unfinished(row["path"], settings["backend"])
+        failed = unfinished and unfinished["error"]
+        if failed or row["status"] == "error":
+            return f"failed last time ({failed or row['error']})"
         if row["status"] == "pending":
             return "new, changed or turned file, or one whose copy is gone"
         return f"not indexed with {settings['backend']} yet"
@@ -765,6 +791,10 @@ class Manifest:
                 "UPDATE videos SET duration=? WHERE id=(SELECT id FROM videos WHERE path=?)",
                 (duration, path))
             self.conn.execute(
+                "DELETE FROM unfinished WHERE backend=? AND path IN"
+                " (SELECT path FROM videos WHERE id=(SELECT id FROM videos WHERE path=?))",
+                (settings["backend"], path))
+            self.conn.execute(
                 "INSERT OR REPLACE INTO model_settings"
                 f" (path, {', '.join(SETTINGS_COLUMNS)}, indexed_at)"
                 f" SELECT path, {'?, ' * len(SETTINGS_COLUMNS)}indexed_at FROM videos"
@@ -778,15 +808,9 @@ class Manifest:
         with self.conn:
             self.conn.execute("UPDATE videos SET duration=? WHERE path=?", (duration, path))
 
-    def mark_error(self, path: str, error: str, backend: str | None = None):
-        """A video that another model than `backend` has indexed stays done, or
-        that model would index it again. For `backend` it is pending all the
-        same, as long as it is not indexed under the settings asked for."""
+    def mark_error(self, path: str, error: str, backend: str):
         with self.conn:
-            self.conn.execute(
-                "UPDATE videos SET status='error', error=? WHERE path=? AND NOT (status='done'"
-                " AND EXISTS (SELECT 1 FROM model_settings"
-                "  WHERE path=videos.path AND backend != ?))", (error, path, backend))
+            self._not_done("path = ?", path, backend, error)
 
     def add_transcript(self, vid: str, segments: list[tuple[float, float, str]]):
         """Also notes that speech recognition ran: a video in which nobody
@@ -830,8 +854,13 @@ class Manifest:
         ).fetchall()
 
     def errors(self) -> list[sqlite3.Row]:
+        """The videos that failed; with a `backend`, only that model did, and
+        another one has indexed them."""
         return self.conn.execute(
-            "SELECT path, error FROM videos WHERE status='error' ORDER BY path"
+            "SELECT path, error, NULL AS backend FROM videos WHERE status='error'"
+            " UNION ALL SELECT path, unfinished.error, unfinished.backend"
+            " FROM unfinished JOIN videos USING (path)"
+            " WHERE status='done' AND unfinished.error IS NOT NULL ORDER BY path"
         ).fetchall()
 
     def partly_unreadable(self) -> list[sqlite3.Row]:

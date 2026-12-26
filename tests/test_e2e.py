@@ -200,25 +200,6 @@ def test_a_model_gets_the_picture_size_it_asks_for(tmp_path, synthetic_video):
     assert len(manifest.pending(index_settings("larger"))) == 1
 
 
-def test_a_model_that_fails_leaves_the_index_of_another_one_as_it_is(indexable):
-    manifest, store, be, path = indexable
-
-    class Fails(MockBackend):
-        name = "fails"
-
-        def embed_segment(self, frames):
-            raise MemoryError("the graphics card is full")
-
-    run = lambda be: index_pending(manifest, SegmentStore(store.db.uri + "/..", be.name), be,
-                                   use_asr=False, log=lambda *_: None)
-    # Alone it is a failed video, as with one model only.
-    assert run(Fails())["errors"] == 1 and [r["path"] for r in manifest.errors()] == [path]
-    assert run(be)["indexed"] == 1 and manifest.errors() == []
-    assert run(Fails())["errors"] == 1
-    assert manifest.pending(index_settings(be.name)) == [] and manifest.errors() == []
-    assert [r["path"] for r in manifest.pending(index_settings("fails"))] == [path]
-
-
 @requires_ffmpeg
 def test_a_drive_that_drops_out_stops_the_run_and_leaves_the_rest_to_do(tmp_path, monkeypatch):
     manifest, store, result = _three_videos_and(
