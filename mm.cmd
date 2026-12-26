@@ -35,10 +35,10 @@ set OPEN=%OPEN% -v "%OUT%:/data/cuts"
 :run
 rem These work on a folder: the open one, or prune would offer to remove all others.
 set "FOLDER="
-for %%C in (index caption index-and-caption mark shorten rotate-suggest annotate prune) do if "%~1"=="%%C" set FOLDER="%INSIDE%"
+for %%C in (index caption process mark shorten rotate-suggest annotate prune) do if "%~1"=="%%C" set FOLDER="%INSIDE%"
 rem Only these can use a key.
 set "KEYS="
-for %%C in (search caption index-and-caption mark probe models) do if "%~1"=="%%C" if exist "%~dp0.env" set KEYS=--env-file "%~dp0.env"
+for %%C in (search caption process mark probe models) do if "%~1"=="%%C" if exist "%~dp0.env" set KEYS=--env-file "%~dp0.env"
 rem Without this, Docker adds advice of its own below every error.
 set "DOCKER_CLI_HINTS=false"
 rem --read-only: a file written outside the folders below would be lost without a word.

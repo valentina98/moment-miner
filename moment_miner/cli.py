@@ -850,20 +850,22 @@ _BOTH = [*(p for p in index.params if p.name not in ("estimate", "yes")),
              "stills_per_second", "batch"))]
 
 
-@main.command("index-and-caption", params=_BOTH,
-              epilog="Caption prompts: " + ", ".join(_prompt_names()))
+@main.command(params=_BOTH, epilog="Caption prompts: " + ", ".join(_prompt_names()))
 @click.option("--yes", is_flag=True,
               help="Do not ask at the start; --paid-budget-usd still holds.")
 @click.pass_obj
-def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_usd, caption_set,
-                      caption_prompt, stills_per_second, batch, yes, **indexing):
-    """Index the videos under FOLDER, all its subfolders included, and caption
-    them, with each video read once.
+def process(data_dir, folder, backend, model, allow_paid, paid_budget_usd, caption_set,
+            caption_prompt, stills_per_second, batch, yes, **indexing):
+    """Do everything that is set up for the videos under FOLDER, all its
+    subfolders included: index them and, with a budget, caption them.
+
+    The budget is --allow-paid and --paid-budget-usd, here or in the profile's
+    `caption:` section. Without one the captions are skipped, and nothing is
+    spent.
 
     Does what `mm index` and then `mm caption` do, whose options and profile
-    sections it takes, in less time: the stills for the captions come from the
-    reading that indexes the video. Videos indexed earlier get the captions
-    they lack at the end.
+    sections it takes, in less time, because each video is read once. Videos
+    indexed earlier get the captions they lack at the end.
 
     Asks once, at the start, with an estimate of the time and the cost. When no
     caption can be bought, the videos are indexed all the same, and `mm caption`
@@ -876,6 +878,12 @@ def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_
                           segments_to_come)
     from .batches import Batches
 
+    if model != "mock" and not allow_paid and paid_budget_usd is None:
+        click.echo("captions: skipped, no budget set; --allow-paid --paid-budget-usd DOLLARS "
+                   "buys them")
+        click.get_current_context().invoke(
+            index, folder=folder, backend=backend, yes=yes, **indexing)
+        return
     caption_backend, paid = _caption_model(data_dir, model, allow_paid, paid_budget_usd,
                                            caption_prompt, batch, yes)
     _alone(data_dir, "paid")
@@ -2180,7 +2188,7 @@ def locate(data_dir, query, video, labels, videos, fps, locator_name, duration, 
 # caption prompt asks to what the words are matched in.
 SEARCHES = ("search", "eval", "serve")
 # A command that does the work of others takes their sections too, its own last.
-SECTIONS = {"index-and-caption": ("index", "caption")}
+SECTIONS = {"process": ("index", "caption")}
 SEARCHED_AXES = "moment_miner.searched_axes"
 
 
