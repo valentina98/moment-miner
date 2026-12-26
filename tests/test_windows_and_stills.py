@@ -216,6 +216,14 @@ def test_a_pass_goes_on_after_a_jump_in_the_times_of_joined_recordings(tmp_path)
     assert _gray(got) == [2 + 5 * i for i in range(8)]
 
 
+@pytest.mark.parametrize("name, first", [("a.flv", 0), ("a.avi", 2)])
+def test_a_slow_video_whose_seek_lands_after_the_time_gives_the_picture_shown(tmp_path, name, first):
+    """AVI counts from the first picture decoded, which is shown `first` seconds later."""
+    path = _numbered(tmp_path / name, 24, "-an", rate=1)
+    stills = frames.extract_stills(path, [4.5 + i for i in range(8)], 640)
+    assert _gray(stills) == [4 - first + i for i in range(8)]
+
+
 def test_a_still_of_a_standing_picture_reads_no_further_than_the_next_one(tmp_path, monkeypatch):
     path, said, run = _numbered(tmp_path / "a.mkv", 40), [], ffbin.run
 

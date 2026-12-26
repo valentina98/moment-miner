@@ -198,8 +198,12 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
     with tempfile.TemporaryDirectory() as folder:
         out = Path(folder) / "still.ppm"
         # The last frame up to `t`, or the first of all when that comes later. Without
-        # the accurate seek ffmpeg gives every frame from the keyframe on.
-        for up_to_t, only in ((until, []), ("", ["-frames:v", "1"])):
+        # the accurate seek ffmpeg gives every frame from the keyframe on. FLV and AVI can
+        # seek to one that is shown after `t`, so it is looked for further back as well.
+        for back, up_to_t, only in ((0, until, []), (30, until, []), (float(t), until, []),
+                                    (float(t), "", ["-frames:v", "1"])):
+            if back:
+                seek, _ = _from(path, max(0.0, float(t) - back))
             ffbin.run(
                 [ffmpeg_exe(), "-v", "error", *options, "-noaccurate_seek", "-copyts", *seek,
                  "-i", path, "-an", "-vf", up_to_t + _fitted(max_side), "-fps_mode", "passthrough",
