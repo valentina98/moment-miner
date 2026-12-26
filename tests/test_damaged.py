@@ -71,6 +71,21 @@ def test_a_picture_that_is_held_is_no_damage(videos, tmp_path, way, suffix):
                 **WAYS[way])
 
 
+@pytest.mark.parametrize("codec", [["mjpeg", "-pix_fmt", "yuvj420p"],
+                                   ["libsvtav1", "-preset", "12", "-g", "25"]])
+def test_zeros_that_the_file_lists_as_frames_are_damage(tmp_path, codec):
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=duration=8:size=320x240:rate=25", "-c:v", *codec, "whole.mp4"],
+                   check=True, cwd=tmp_path)
+    data = bytearray((tmp_path / "whole.mp4").read_bytes())
+    at, long = int(len(data) * .4), int(len(data) * .2)
+    data[at:at + long] = bytes(long)
+    (tmp_path / "zeros.mp4").write_bytes(data)
+    export_clip(str(tmp_path / "whole.mp4"), 1.0, 7.0, str(tmp_path / "a.mp4"), smart=False)
+    with pytest.raises(RuntimeError, match="the video is damaged between"):
+        export_clip(str(tmp_path / "zeros.mp4"), 1.0, 7.0, str(tmp_path / "b.mp4"), smart=False)
+
+
 @pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
 def test_a_trimmed_video_that_begins_with_a_held_picture_is_whole(tmp_path, suffix):
     """Trimmed without encoding, it lacks a frame that others refer to, so the

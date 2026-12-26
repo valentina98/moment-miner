@@ -20,8 +20,8 @@ from .ffbin import ffmpeg_exe
 from .guard import WriteRefused, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
-from .probe import (BREAK_S, damaged, frames_around, gaps, has_picture, interlaced,
-                    keyframe_before, last_frame_end, last_packet, malformed, may_lack_its_end,
+from .probe import (BREAK_S, damaged, frames_around, has_picture, interlaced, keyframe_before,
+                    last_frame_end, last_packet, longest_gap, malformed, may_lack_its_end,
                     packet_times, picture_span, probe, seek_delay, unreadable_sound)
 
 
@@ -182,8 +182,8 @@ def _check_undamaged(path: str, spans: list[tuple[float, float]], out: str,
     something about the clip is suspicious."""
     length = sum(end - start for start, end in spans)
     times = packet_times(out, length)
-    if not (complaints.strip() or gaps([*times, min(times, default=0.0) + length])
-            or malformed(out, length)):
+    before, after = longest_gap([*times, min(times, default=0.0) + length])
+    if not (complaints.strip() or after - before > BREAK_S or malformed(out, length, len(times))):
         return
     for start, end in spans:
         if place := damaged(path, start, end):
