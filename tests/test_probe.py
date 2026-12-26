@@ -74,6 +74,20 @@ def test_a_still_that_a_drive_did_not_give_is_asked_for_again(synthetic_video, m
 
 
 @requires_ffmpeg
+def test_a_drive_that_gives_nothing_once_does_not_move_a_still(synthetic_video, monkeypatch):
+    from moment_miner import ffbin
+    from moment_miner.frames import extract_stills
+
+    path, run = str(synthetic_video), ffbin.run
+    first = [lambda *args, **kwargs: SimpleNamespace(stdout=b"")]
+    monkeypatch.setattr(ffbin, "run", lambda cmd, **kwargs: (
+        first.pop() if "-frames:v" in cmd and first else run)(cmd, **kwargs))
+    [still] = extract_stills(path, [2.5], 160)
+    [before], [there] = (extract_stills(path, [t], 160) for t in (2.45, 2.5))
+    assert not first and any(np.array_equal(still, near) for near in (before, there))
+
+
+@requires_ffmpeg
 def test_a_still_of_a_replaced_file_is_read_again(synthetic_video, portrait_video):
     from moment_miner.frames import extract_stills
 

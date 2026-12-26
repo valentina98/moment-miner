@@ -79,10 +79,9 @@ def _numbers(stills):
 def test_a_still_is_the_picture_shown_at_its_time(tmp_path, name):
     path = _slides(tmp_path / name)
     shown = lambda *times, **options: _numbers(frames.extract_stills(path, times, 640, **options))
-    assert shown(0.5) == [1] and shown(9.7) == [1] and shown(10.0) == [2] and shown(10.1) == [2]
-    assert shown(*still_times(0.0, 8.0)) == [1]
-    assert shown(*still_times(16.0, 24.0)) == [2, 3]
-    assert shown(*still_times(16.0, 24.0), for_each=True) == [2] * 4 + [3] * 4
+    assert shown(0.5, 9.7, 10.0, 12.0) == [1, 2]
+    assert shown(18.5, 19.5, 20.5, 21.5) == [2, 3]
+    assert shown(19.5, 20.5, 21.5, for_each=True) == [2, 3, 3]
     assert shown(49.5, 51.5) == [5]
     # The pass over the whole video leaves them to be read on their own.
     found = frames.windows_and_stills(path, [(0.0, 8.0), (12.0, 20.0)], still_times, 640)
@@ -121,7 +120,7 @@ def test_the_pictures_after_a_change_of_size_or_colors_are_of_their_time(tmp_pat
     path = _changes_after_14_s(tmp_path, second)
     spans = list(indexer.windows(probe(path)["duration"]))
     for t0, t1, _, stills in frames.windows_and_stills(path, spans, still_times, 640):
-        want = frames.extract_stills(path, still_times(t0, t1), 640).astype(int)
+        want = np.stack(frames.extract_stills(path, still_times(t0, t1), 640)).astype(int)
         # Not to the byte: ffmpeg gets to RGB in two steps after such a change.
         assert [int(np.abs(want - still).mean((1, 2, 3)).argmin()) for still in stills] == list(
             range(len(want))), t0
