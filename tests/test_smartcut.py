@@ -885,6 +885,25 @@ def test_a_video_trimmed_in_a_held_frame_is_copied_from_the_keyframe_after_it(tm
 
 
 @requires_ffmpeg
+def test_a_damaged_file_that_the_default_cut_cannot_read_is_named(tmp_path):
+    video = _made(tmp_path, "a.ts", "-c:v", "mpeg2video", "-q:v", "4")
+    data = bytearray(video.read_bytes())
+    at, long = int(len(data) * .4), int(len(data) * .16)
+    data[at:at + long] = bytes(long)
+    video.write_bytes(data)
+    with pytest.raises(RuntimeError, match="a place in it is damaged; try single clips with"):
+        export_clip(str(video), 1.0, 3.0, str(tmp_path / "clip.ts"))
+    export_clip(str(video), 1.0, 3.0, str(tmp_path / "clip.ts"), encode=Encode(codec="h264"))
+
+
+@requires_ffmpeg
+def test_a_file_that_is_gone_is_not_called_damaged(tmp_path):
+    with pytest.raises(RuntimeError, match="No such file or directory") as gone:
+        smart_cut(str(tmp_path / "gone.ts"), [(1.0, 3.0)], str(tmp_path / "clip.ts"))
+    assert "damaged" not in str(gone.value)
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("codec", [
     ["libx264", "-preset", "veryfast", "-g", "25"],
     ["libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:keyint=25:min-keyint=25"]])
