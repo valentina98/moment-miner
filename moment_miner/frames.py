@@ -111,7 +111,7 @@ def _from(path: str, t: float, seconds: float | None = None) -> tuple[list[str],
 
 def _fps(path: str, fps: float) -> str:
     """The filter that gives `fps` frames a second from the start of what is read, also
-    where the first picture comes later, which with -copyts ffmpeg would start from."""
+    where the first picture comes later."""
     return f"fps={fps:.6f}" + ":start_time=0" * (Path(path).suffix.lower() in WITHOUT_INDEX)
 
 
@@ -351,8 +351,11 @@ def _stream_frames(path: str, fps: float, w: int, h: int, options=(),
     `extract_frames`.
     """
     first = ""
-    if Path(path).suffix.lower() in WITHOUT_INDEX:  # Its times as `_from` counts them.
-        options, first = [*options, "-copyts"], f"setpts=PTS-{_start(path):.6f}/TB,"
+    if Path(path).suffix.lower() in WITHOUT_INDEX:
+        # Counted from the start of the file as in `_from`, and not of the picture. Not
+        # with -copyts: ffmpeg would leave the jump in the times of two joined recordings.
+        about = probe(path)
+        first = f"setpts=PTS+{about['video_start'] - about['start_time']:.6f}/TB,"
     proc = subprocess.Popen(
         [ffmpeg_exe(), "-v", "error", *options, "-i", path,
          "-vf", f"{first}{_fps(path, fps)},scale={w}:{h}",
