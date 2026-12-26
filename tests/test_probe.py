@@ -65,9 +65,9 @@ def test_a_still_of_two_overlapping_segments_is_decoded_once(synthetic_video, mo
 @requires_ffmpeg
 def test_a_still_that_a_drive_did_not_give_is_asked_for_again(synthetic_video, monkeypatch):
     from moment_miner import ffbin
-    from moment_miner.frames import _start_time, extract_stills
+    from moment_miner.frames import _start, extract_stills
 
-    _start_time(str(synthetic_video))
+    _start(str(synthetic_video))
     with monkeypatch.context() as gone:
         gone.setattr(ffbin, "run", lambda *args, **kwargs: SimpleNamespace(stdout=b""))
         assert len(extract_stills(str(synthetic_video), [0.5], 160)) == 0
