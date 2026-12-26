@@ -205,6 +205,15 @@ def test_the_picture_of_a_stream_whose_sound_starts_first_is_the_same_in_a_pass_
     assert _gray(stills) == _gray(want) == [30 + 10 * i for i in range(8)]
 
 
+def test_a_pass_goes_on_after_a_jump_in_the_times_of_joined_recordings(tmp_path):
+    first = _numbered(tmp_path / "a.ts", 12, rate=5)
+    second = _numbered(tmp_path / "b.ts", 12, "-output_ts_offset", "100", rate=5)
+    joined = tmp_path / "both.ts"
+    joined.write_bytes(open(first, "rb").read() + open(second, "rb").read())
+    [(_, _, got)] = frames.extract_windows(str(joined), [(12.0, 20.0)], n=8, win=8.0)
+    assert _gray(got) == [2 + 5 * i for i in range(8)]
+
+
 def test_a_still_of_a_standing_picture_reads_no_further_than_the_next_one(tmp_path, monkeypatch):
     path, said, run = _numbered(tmp_path / "a.mkv", 40), [], ffbin.run
 
