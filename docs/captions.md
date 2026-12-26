@@ -73,7 +73,7 @@ An axis a prompt does not ask has no value. A reply that misses an asked axis is
 
 ## The API key
 
-`mm caption`, `mm mark` and `mm search --rerank` use `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` with a [GPT model](#gpt-models), from the environment or, through `make`, from `.env`. A key spends money, so it is used only with `--allow-paid` and `--paid-budget-usd` above zero: a key alone may be there for another tool and is not consent. Without a key, or without both options, the command stops with one error before any frame is sent; a search goes on without the reranking. A key the API refuses stops the run at the first request, and the captions bought so far are kept. So does running out of API credits or reaching a spend limit: the error line gives the API's reason, and the same command run again later buys only what is missing. With `--force` it buys everything again.
+`mm caption`, `mm mark` and `mm search --rerank` use `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` with a [GPT model](#gpt-models), or `GEMINI_API_KEY` with a [Gemini model](#gemini-models), from the environment or, through `make`, from `.env`. A key spends money, so it is used only with `--allow-paid` and `--paid-budget-usd` above zero: a key alone may be there for another tool and is not consent. Without a key, or without both options, the command stops with one error before any frame is sent; a search goes on without the reranking. A key the API refuses stops the run at the first request, and the captions bought so far are kept. So does running out of API credits or reaching a spend limit: the error line gives the API's reason, and the same command run again later buys only what is missing. With `--force` it buys everything again.
 
 **A paid run asks first.** `mm caption`, `mm mark` and `mm probe --ranker jev` say what they are about to buy, about what it costs and how long it takes, and wait for a yes. The estimate comes only from earlier runs with this data folder on this machine and the same model, for captions also where most had as many stills: how many tokens a still and a reply took, at the prices below, and how long a still took. Before the first such run it says that the cost is not known. The totals are in `calibration.json`. A script passes `--yes`; the budget holds either way.
 
@@ -113,6 +113,24 @@ make search Q="kong vault" ARGS="--rerank --rerank-model gpt-6-luna --allow-paid
 - **To compare with Claude captions you already have,** keep the new ones apart with `--caption-set gpt`: see [captions of two models](#captions-of-two-models).
 - **`--batch` works only with Claude models.**
 - OpenAI [keeps what the API is sent for up to 30 days](https://developers.openai.com/api/docs/guides/your-data) to look for abuse, and does not train on it unless you agree. `mm` asks it not to store the pictures and answers beyond that.
+
+## Gemini models
+
+With a key for Google's Gemini API, name a Gemini model. In `.env` the line is `GEMINI_API_KEY=...`:
+
+```bash
+make caption ARGS="--model gemini-3.5-flash-lite --allow-paid --paid-budget-usd 1"
+make mark ARGS="--model gemini-3.5-flash-lite --allow-paid --paid-budget-usd 1"
+make search Q="kong vault" ARGS="--rerank --rerank-model gemini-3.5-flash-lite --allow-paid --paid-budget-usd 0.03"
+```
+
+- **No request to Gemini has succeeded yet**, because we had no key: the address and the request fields were tried with an invalid one, the rest against a stand-in. Start with one short video. The captions and their real cost are not measured either.
+- **The key is one from [Google AI Studio](https://aistudio.google.com/apikey).** Use one of a project with billing. Google [uses what free requests contain to improve its products, and people may read it](https://ai.google.dev/gemini-api/terms); only in the European Economic Area, Switzerland and the United Kingdom do the terms of paid requests hold for free ones too.
+- **A video of more than about 15 minutes may be too much for `mm mark`.** Google [allows 20 MB a request](https://ai.google.dev/gemini-api/docs/image-understanding) with the stills in it, and a minute of 4K video takes about 1.2 MB. The error says so then.
+- **A used-up quota, a spend limit or too many requests a minute end a run only after ten refused requests in a row.** Google's pages do not say how to tell them apart. The same command goes on from there.
+- **`mm` counts free requests at the paid price**, because it cannot see which ones are free.
+- **A caption costs several times what it does on Haiku 5.5.** `gemini-3.5-flash-lite` costs $0.30 per million tokens read and $2.50 per million written, Haiku $0.10 and $0.50, and Google counts each still as 1,120 tokens ([prices](https://ai.google.dev/gemini-api/docs/pricing), read 2026-12-25). `gemini-3.1-flash-lite` costs a little less; `gemini-3.8-flash`, `gemini-helium` and `gemini-4-carbon` cost more.
+- `--caption-set` and `--batch` are as for GPT models.
 
 ## What it costs
 

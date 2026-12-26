@@ -626,9 +626,10 @@ def _frame_size(ctx, param, value):
     epilog="Caption prompts: " + ", ".join(_prompt_names()))
 @click.argument("folder", type=UserPath(exists=True))
 @click.option("--model", default="claude-haiku-5-5", show_default=True,
-              help="Claude or GPT model id, such as gpt-6-luna, or 'mock'. A Claude model "
-                   "spends money on ANTHROPIC_API_KEY, a GPT model on OPENAI_API_KEY, so "
-                   "both need --allow-paid with --paid-budget-usd.")
+              help="Claude, GPT or Gemini model id, such as gpt-6-luna or "
+                   "gemini-3.5-flash-lite, or 'mock'. A Claude model spends money on "
+                   "ANTHROPIC_API_KEY, a GPT model on OPENAI_API_KEY, a Gemini model on "
+                   "GEMINI_API_KEY, so each needs --allow-paid with --paid-budget-usd.")
 @click.option("--allow-paid", is_flag=True, default=False,
               help="Permit spending money on the model's API key. "
                    "Refused without --paid-budget-usd.")
@@ -745,7 +746,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
 @main.command()
 @click.argument("folder", type=UserPath(exists=True))
 @click.option("--model", default="claude-haiku-5-5", show_default=True,
-              help="Claude or GPT model id, or 'mock'. Spends as `mm caption` does.")
+              help="Claude, GPT or Gemini model id, or 'mock'. Spends as `mm caption` does.")
 @click.option("--allow-paid", is_flag=True, default=False,
               help="Permit spending money on the model's API key. "
                    "Refused without --paid-budget-usd.")
@@ -1028,7 +1029,7 @@ class _WithParts(click.Command):
                    "search with the default model. When it cannot, the search's own "
                    "order stands.")
 @click.option("--rerank-model", default="claude-haiku-5-5", show_default=True,
-              help="Claude or GPT model id for --rerank, such as gpt-6-luna.")
+              help="Claude, GPT or Gemini model id for --rerank, such as gpt-6-luna.")
 @click.option("--allow-paid", is_flag=True, default=False,
               help="Permit --rerank to spend money on the model's API key. "
                    "Refused without --paid-budget-usd.")
