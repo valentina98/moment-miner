@@ -778,11 +778,15 @@ class Manifest:
         with self.conn:
             self.conn.execute("UPDATE videos SET duration=? WHERE path=?", (duration, path))
 
-    def mark_error(self, path: str, error: str):
+    def mark_error(self, path: str, error: str, backend: str | None = None):
+        """A video that another model than `backend` has indexed stays done, or
+        that model would index it again. For `backend` it is pending all the
+        same, as long as it is not indexed under the settings asked for."""
         with self.conn:
             self.conn.execute(
-                "UPDATE videos SET status='error', error=? WHERE path=?", (error, path)
-            )
+                "UPDATE videos SET status='error', error=? WHERE path=? AND NOT (status='done'"
+                " AND EXISTS (SELECT 1 FROM model_settings"
+                "  WHERE path=videos.path AND backend != ?))", (error, path, backend))
 
     def add_transcript(self, vid: str, segments: list[tuple[float, float, str]]):
         """Also notes that speech recognition ran: a video in which nobody

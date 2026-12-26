@@ -292,6 +292,7 @@ def test_an_unwritable_cache_fails_before_spending(tmp_path, monkeypatch):
 
 def test_indexing_never_captions(tmp_path, monkeypatch):
     from moment_miner import indexer
+    from moment_miner.embeddings.mock import MockBackend
 
     monkeypatch.setattr(indexer, "probe", lambda p: {"duration": 8.0, "has_audio": True})
     monkeypatch.setattr(indexer, "extract_windows",
@@ -318,8 +319,7 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
         def merge_small_files(self): pass
         def rebuild_fts(self): pass
 
-    class E:
-        name = "mock"
+    class E(MockBackend):
         def embed_segment(self, f): return np.zeros(4, dtype=np.float32)
 
     store = S()
