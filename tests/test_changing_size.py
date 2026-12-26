@@ -23,6 +23,9 @@ def videos(tmp_path_factory):
                "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-bf", "2", f"{name}.ts")
     ffmpeg("-i", "concat:a.ts|b.ts", "-c", "copy", "video.ts")
     ffmpeg("-i", "video.ts", "-c", "copy", "video.mp4")
+    ffmpeg("-display_rotation", "90", "-i", "video.mp4", "-c", "copy", "turned.mp4")
+    ffmpeg("-i", "concat:a.ts|b.ts|a.ts", "-c", "copy", "-bsf:v",
+           "setts=pts=N/25/TB+PTS-DTS:dts=N/25/TB", "there_and_back.mp4")
     return folder
 
 
@@ -42,6 +45,21 @@ def test_a_clip_encoded_again_has_the_size_of_its_part(videos, tmp_path, suffix)
         clip = tmp_path / f"{start}{suffix}"
         export_clip(video, start, end, str(clip), encode=Encode())
         assert _sizes(clip) == [size] * round((end - start) * 25)
+
+
+def test_a_clip_from_after_the_old_size_is_back_has_that_size(videos, tmp_path):
+    clip = tmp_path / "clip.mp4"
+    # 480x270 up to 10 s; what ffmpeg decodes for this clip begins at 9 s.
+    export_clip(str(videos / "there_and_back.mp4"), 10.5, 11.5, str(clip), encode=Encode())
+    assert _sizes(clip) == ["320,240"] * 25
+
+
+@pytest.mark.parametrize("rotation, size", [(None, "270,480"), (0, "480,270"), (90, "270,480")])
+def test_a_turned_picture_is_not_squashed(videos, tmp_path, rotation, size):
+    clip = tmp_path / "clip.mp4"
+    export_clip(str(videos / "turned.mp4"), 6.5, 7.5, str(clip), encode=Encode(),
+                rotation=rotation)
+    assert _sizes(clip) == [size] * 25
 
 
 @pytest.mark.parametrize("suffix", [".ts", ".mp4"])

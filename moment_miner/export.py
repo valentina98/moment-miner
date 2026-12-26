@@ -176,11 +176,16 @@ def _check_there(path: str, end: float) -> None:
                        "copy the video again")
 
 
+def _indexed(source: dict) -> bool:
+    """Whether a seek finds the keyframe before a time, as in every file but an
+    MPEG-TS or MPEG-PS."""
+    return not source["container"].startswith("mpeg")
+
+
 def _size(path: str, start: float, end: float, source: dict) -> tuple[int, int]:
     """The size of the picture in this part, which a TV recording or a shared
     screen can change on the way. Refuses a part in which it does: a clip has one."""
-    sizes = picture_sizes(path, start, end, source["start_time"],
-                          indexed=not source["container"].startswith("mpeg"))
+    sizes = picture_sizes(path, start, end, source["start_time"], _indexed(source))
     if len(sizes) > 1:
         (_, *before), (t, *after) = sizes[:2]
         raise RuntimeError("the picture changes its size from {}x{} to {}x{} at {:.2f} s; cut the "
@@ -876,10 +881,13 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     if encode.size:
         filters.append("scale={}:{}".format(*encode.size))
     size = _size(path, start, end, source)
-    if size != (source["width"], source["height"]):
+    ahead = picture_sizes(path, seek, start, offset, _indexed(source))
+    if {size} != {(source["width"], source["height"]), *(s[1:] for s in ahead)}:
         # ffmpeg gives the clip the size of the first frame it decodes, which can
-        # be one from before `start`.
-        filters.insert(0, "scale={}:{}".format(*size))
+        # be one from before `start`. Where nobody turned the video, it has turned
+        # the picture by now as the file says.
+        turned = rotation is None and source["rotation"] % 180
+        filters.insert(0, "scale={}:{}".format(*(size[::-1] if turned else size)))
     cmd += ["-vf", ",".join(filters)]
     if encode.fps:
         cmd += ["-r", f"{encode.fps:g}"]

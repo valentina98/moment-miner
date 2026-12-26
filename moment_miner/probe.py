@@ -360,15 +360,16 @@ def picture_span(path: str, length: float) -> tuple[float, float, float] | None:
     return min(frames)[0], last, last + lasts
 
 
-def _keyframe_sizes(path: str, intervals: str) -> list[tuple[float, int, int]]:
-    out = ffbin.run(
+def _keyframe_sizes(path: str, intervals: str, seconds: float) -> list[tuple[float, int, int]]:
+    done = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
          "-show_entries", "frame=best_effort_timestamp_time,width,height", "-of", "json",
          "-read_intervals", intervals, path],
-        capture_output=True, text=True, errors="replace",
-    ).stdout  # Not check=True: other checks say what is wrong with a damaged file.
+        decodes_s=seconds, capture_output=True, text=True, errors="replace",
+    )  # Not check=True: other checks say what is wrong with a damaged file.
+    ffbin.check_not_killed(done.args[0], done.returncode)
     return sorted((float(f["best_effort_timestamp_time"]), f["width"], f["height"])
-                  for f in json.loads(out or "{}").get("frames", [])
+                  for f in json.loads(done.stdout or "{}").get("frames", [])
                   if "best_effort_timestamp_time" in f and "width" in f)
 
 
@@ -376,19 +377,21 @@ def picture_sizes(path: str, start: float, end: float, offset: float = 0.0,
                   indexed: bool = True) -> list[tuple[float, int, int]]:
     """The width and height of the picture at `start`, and each one it changes to
     before `end`, with its time; empty when no keyframe can be read there. Only
-    a keyframe can change it. `indexed` says that a seek finds the keyframe
-    before a time, as it does in every file but an MPEG-TS or MPEG-PS.
+    a keyframe can change it. `indexed` says whether a seek finds the keyframe
+    before a time.
 
     Decodes one keyframe every SIZE_STEP_S, and all of the part when these
     differ or the file has no index."""
     if indexed:
         steps = max(1, math.ceil((end - start) / SIZE_STEP_S))
         points = (start + i * (end - start) / steps for i in range(steps + 1))
-        seen = _keyframe_sizes(path, ",".join(f"{t + offset:.6f}%+#1" for t in points))
+        seen = _keyframe_sizes(path, ",".join(f"{t + offset:.6f}%+#1" for t in points),
+                               end - start)
         if len({(width, height) for _, width, height in seen}) < 2:
             return [(start, width, height) for _, width, height in seen[:1]]
     first = keyframe_before(path, start, offset)
-    seen = _keyframe_sizes(path, f"{max(0.0, first - 1) + offset:.6f}%{end + offset:.6f}")
+    seen = _keyframe_sizes(path, f"{max(0.0, first - 1) + offset:.6f}%{end + offset:.6f}",
+                           end - first)
     sizes = []
     for t, width, height in seen:
         t -= offset
