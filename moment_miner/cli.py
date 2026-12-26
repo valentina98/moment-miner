@@ -936,10 +936,12 @@ def process(data_dir, folder, backend, model, allow_paid, paid_budget_usd, capti
         if not alongside.stopped and (to_buy or batch and sent):
             alongside.start(sent)
 
-    def lacking():
-        return {s["id"] for s in segments_to_come(
+    def segments():
+        return segments_to_come(
             Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend), folder)
-            if cache.get(s) is None}
+
+    def lacking():
+        return {s["id"] for s in segments() if cache.get(s) is None}
 
     missing = None
     try:
@@ -955,7 +957,7 @@ def process(data_dir, folder, backend, model, allow_paid, paid_budget_usd, capti
         elif not alongside.started:  # Nobody has said yes to buying any.
             if alongside.stopped:
                 left_out.append(f"no captions were bought: {alongside.stopped}")
-        elif lacking() or (batch and alongside.batches.rows()):
+        elif lacking() or (batch and (alongside.batches.rows() or alongside.batches.again)):
             if paid:
                 paid.started = time.time()  # the indexing is no part of what captions take
             try:
@@ -969,7 +971,8 @@ def process(data_dir, folder, backend, model, allow_paid, paid_budget_usd, capti
                 missing = result["without_caption"]
             except RuntimeError as e:
                 left_out.append(str(e))
-        coming = lacking() & set(Batches(cache).on_the_way())
+        # A second answer too, whose segment has its first one.
+        coming = {s["id"] for s in segments()} & set(Batches(cache).on_the_way())
         if coming:
             left_out.append(f"{len(coming)} caption(s) are on the way: the same command with "
                             "--batch fetches them")

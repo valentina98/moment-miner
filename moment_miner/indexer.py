@@ -577,6 +577,9 @@ def caption_indexed(
     to_buy, sent, replaced = captions_to_buy(cache, batches, wanted, ends, batch, force, drop_batch)
     if sent and not batch:
         log(_on_the_way(cache, sent))
+    # Stored during the indexing with a part missing: asked for once more.
+    second = {r["id"] for r in batches.again} & batches.incomplete
+    incomplete = [r for r in wanted if r["id"] in second]
     # The captions this run is to make, whether each has an older one, and which
     # are done: made, or without a frame to show.
     ids = {r["id"] for r in to_buy} | (set(sent) if batch else set())
@@ -598,12 +601,12 @@ def caption_indexed(
     for b in drop_batch:
         batches.forget(b)
     feeds_search = caption_set == cache.search_set
-    if batch and (to_buy or sent):
+    if batch and (to_buy or sent or incomplete):
         if index_lock:
             index_lock.release()
         try:
-            batches.buy(caption_backend, to_buy, stills_per_second, replaced=replaced,
-                        log=log, answered=answered, rotation=rotation)
+            batches.buy(caption_backend, to_buy + incomplete, stills_per_second,
+                        replaced=replaced, log=log, answered=answered, rotation=rotation)
         except RuntimeError as e:
             # Raised at the end: what has been fetched goes into the index first.
             refused = e
@@ -627,10 +630,12 @@ def caption_indexed(
             by_path = _indexed_videos(manifest, store, folder, log, may_be_empty=True)
         feeds_search = feeds_search and caption_set == cache.search_set
         # A segment that `mm index --window` gave another end meanwhile has no caption.
+        # Of those with a part missing, an earlier run can have stored the caption.
+        stored = batches.bought | batches.incomplete
         if not unwritable:
             outdated = {r["id"] for rows in by_path.values() for r in rows
-                        if r["id"] in batches.bought and cache.get(r) is None}
-        done |= (batches.bought | batches.no_frames) - outdated
+                        if r["id"] in stored and cache.get(r) is None}
+        done |= (stored | batches.no_frames) - outdated
         here = {r["id"] for rows in by_path.values() for r in rows}
         if feeds_search and (elsewhere := len(batches.bought - here)):
             log(f"{elsewhere} of the captions belong to videos outside {on_host(folder)}: "

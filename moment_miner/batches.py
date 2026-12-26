@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS batched (
     model TEXT NOT NULL,
     axes TEXT NOT NULL,
     most_usd REAL NOT NULL,
+    first_kept INTEGER NOT NULL,  -- 1: asked for a second time, and the first answer is stored
     PRIMARY KEY (batch, request)
 );
 """
@@ -54,6 +55,8 @@ class Batches:
         self.again: list[dict] = []
         self.last_round = False
         self.second_ask: set[str] = set()
+        # Of `bought`, those stored with a part missing.
+        self.incomplete: set[str] = set()
         self.lost: dict[str, str] = {}
         self.sent_now: set[str] = set()
         self.replaced: list[dict] = []
@@ -65,6 +68,10 @@ class Batches:
         """Before `add`; `buy` does it itself."""
         self.backend, self.log, self.answered = backend, log, answered
         self.conn.executescript(_SCHEMA)
+        if "first_kept" not in [c["name"] for c in self.conn.execute("PRAGMA table_info(batched)")]:
+            raise RuntimeError(
+                f"{on_host(self.cache.path)}: its table `batched` has no column `first_kept`, so this "
+                "version cannot note a batch in it. Nothing was sent.")
 
     def on_the_way(self, without: tuple[str, ...] = ()) -> dict[str, float]:
         """The segments whose captions are bought but not here yet: `t1` by id,
@@ -89,8 +96,10 @@ class Batches:
         them all, those that `add` sent too.
 
         Of `segments`, a caption that failed or misses an axis is asked for once
-        more, and what misses an axis then is stored. One that an earlier run
-        sent is left to the next run, which says first what it will buy. The
+        more, and what misses an axis then is stored. Its first reply is stored
+        until then, because it is paid for and the run can stop at any time; for
+        an older caption, which may miss nothing, it is not. One that an earlier
+        run sent is left to the next run, which says first what it will buy. The
         captions of `replaced` go once the first batch is accepted. No more is
         sent at a time than the rest of the budget pays for if every reply were
         as long as it may be, so a run cannot pass its budget."""
@@ -119,6 +128,9 @@ class Batches:
             if batches:
                 log(f"{len(batches)} captions are on the way in {len(set(batches))} batch(es) and "
                     "will be paid for: --batch without --force fetches them")
+            if final := self.incomplete - set(self.on_the_way()):
+                log(f"{len(final)} captions are stored with a part missing: only `mm caption "
+                    "--force` buys them again")
         if self.lost:
             raise RuntimeError("; ".join(f"{b} cannot be read: {why}" for b, why in self.lost.items())
                                + ". Use the API key it was sent with, or give it up with "
@@ -137,7 +149,8 @@ class Batches:
                         path, still_times(r["t0"], r["t1"], self.rate), MAX_STILL_SIDE,
                         self.rotation(path))
                 except Exception as e:
-                    self.failed.add(r["id"])
+                    if r["id"] not in self.incomplete:
+                        self.failed.add(r["id"])
                     self.log(f"{on_host(path)}: {fmt_ts(r['t0'])}: ERROR: {e}")
                     failed_in_a_row += 1
                     if failed_in_a_row >= GIVE_UP_AFTER:
@@ -173,7 +186,7 @@ class Batches:
                 raise MissingCaptionCredentials(
                     f"--paid-budget-usd is used up: this run spent "
                     f"${self.backend.spent_usd:.4f}, and the rest might not pay for one "
-                    "more caption. Run the command again to buy what is missing.")
+                    "more caption. The same command buys the captions that are not stored yet.")
             if wait:
                 self._fetch_next()
             elif time.monotonic() - self._looked_at < POLL_S:
@@ -216,9 +229,10 @@ class Batches:
         try:
             with self.conn:
                 self.conn.executemany(
-                    "INSERT INTO batched VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO batched VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     [(batch, str(i), self.cache.caption_set, r["id"], r["t0"], r["t1"], stills,
-                      self.backend.name, ",".join(self.backend.axes), usd)
+                      self.backend.name, ",".join(self.backend.axes), usd,
+                      r["id"] in self.incomplete)
                      for i, (r, stills, _, usd) in enumerate(chunk)])
                 # Committed with the batch, and all at once: a run that stops
                 # then goes on without --force.
@@ -269,6 +283,9 @@ class Batches:
         for request, message, why in self.backend.batch_replies(batch, model):
             r = rows[request]
             axes = tuple(r["axes"].split(","))
+            if r["first_kept"] and r["id"] not in self.incomplete:  # by an earlier run
+                self.incomplete.add(r["id"])
+                self.backend.unfilled += 1
             if message and self.answered:
                 self.answered(r["stills"])
             text = None if why else reply_text(message)
@@ -277,11 +294,18 @@ class Batches:
             filled = text is not None and fills_axes(text, axes, self.cache.axes)
             if not filled and why != CANCELED and r["id"] in self.once_more:
                 self.again.append(self.once_more[r["id"]])
-            elif text is not None and (filled or self.last_round or r["id"] in self.second_ask):
-                self.backend.unfilled += not filled
-                self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes, self.cache.axes),
-                               r["model"])
-                self.bought.add(r["id"])
+                if text and self.cache.get(r) is None:
+                    # Committed with the caption: a run stopped before it forgets
+                    # the batch reads it again, and knows its own caption then.
+                    self.conn.execute("UPDATE batched SET first_kept = 1 WHERE batch = ?"
+                                      " AND request = ?", (batch, request))
+                    self._store(r, text, axes, filled)
+                    stored += 1
+            elif r["id"] in self.incomplete and not text:
+                pass  # The first reply stays.
+            elif text is not None and (filled or self.last_round or r["id"] in self.second_ask
+                                       or r["id"] in self.incomplete):
+                self._store(r, text, axes, filled)
                 stored += 1
             else:
                 older = ", and the older one stays" if self.cache.get(r) else ""
@@ -295,6 +319,13 @@ class Batches:
             self.backend.delete_batch(batch)
         except Exception as e:
             self.log(f"{batch} could not be deleted at Anthropic, which keeps it for 29 days: {e}")
+
+    def _store(self, r, text: str, axes: tuple[str, ...], filled: bool) -> None:
+        self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes, self.cache.axes),
+                       r["model"])
+        self.bought.add(r["id"])
+        self.backend.unfilled += (not filled) - (r["id"] in self.incomplete)
+        (self.incomplete.discard if filled else self.incomplete.add)(r["id"])
 
     def forget(self, batch: str) -> None:
         with self.conn:
