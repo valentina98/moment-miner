@@ -4,6 +4,7 @@ import sqlite3
 import stat
 import time
 from collections.abc import Iterable
+from contextlib import suppress
 from pathlib import Path
 
 import pathspec
@@ -119,6 +120,18 @@ def _prefix(folder: str | Path) -> str:
 
 def _is_hidden(name: str) -> bool:
     return name.startswith(".") or name.lower() in WINDOWS_OWN
+
+
+def _videos_in(root: str | Path, onerror=None) -> list[Path]:
+    """Every file under `root` with the name of a video. Not the hidden ones: a Mac
+    leaves a `._` file beside each video on a card, and deleted videos lie in
+    `.Trashes` or `.Trash-1000`. `onerror` gets a folder that cannot be listed,
+    which Path.rglob takes for an empty one."""
+    files = []
+    for parent, folders, names in os.walk(root, onerror=onerror):
+        folders[:] = [f for f in folders if not _is_hidden(f)]
+        files += [Path(parent, name) for name in names if not _is_hidden(name)]
+    return sorted(p for p in files if p.suffix.lower() in VIDEO_EXTS)
 
 
 def fingerprint(path: str, chunk: int = 1 << 20) -> str:
@@ -366,21 +379,13 @@ class Manifest:
         exported = set(self.exported())
         root = Path(folder).resolve()
         spec = pathspec.GitIgnoreSpec.from_lines(skip)
-        seen, skipped, unreadable, files = set(), set(), {}, []
+        seen, skipped, unreadable = set(), set(), {}
 
         def cannot_list(e: OSError) -> None:
             if not spec.match_file(Path(e.filename).relative_to(root).as_posix() + "/"):
                 unreadable[e.filename] = e.strerror
 
-        # Not Path.rglob: it takes a folder it cannot list for an empty one.
-        for parent, folders, names in os.walk(root, onerror=cannot_list):
-            # Hidden ones too: a Mac leaves a `._` file beside each video on a
-            # card, and deleted videos lie in `.Trashes` or `.Trash-1000`.
-            folders[:] = [f for f in folders if not _is_hidden(f)]
-            files += [Path(parent, name) for name in names if not _is_hidden(name)]
-        for p in sorted(files):
-            if p.suffix.lower() not in VIDEO_EXTS:
-                continue
+        for p in _videos_in(root, cannot_list):
             if on_host(p) in exported:
                 continue
             if spec.match_file(p.relative_to(root).as_posix()):
@@ -457,6 +462,23 @@ class Manifest:
                    else "excluded" if spec.match_file(name) else "missing")
             counts[why].append(p)
         return counts
+
+    def renamed(self, place: str | Path, paths: list[str]) -> dict[str, str]:
+        """Those of the videos `paths`, which are gone, whose content is under
+        `place` with another name that `scan` takes: that by theirs."""
+        # Several indexed paths can have had the same content.
+        gone, found, exported = {}, {}, set(self.exported())
+        for path in paths:
+            video = self.video(path)
+            gone.setdefault((video["size"], video["id"]), []).append(path)
+        sizes = {size for size, _ in gone}
+        for p in _videos_in(place) if gone else ():
+            with suppress(OSError, UnicodeError):  # One that cannot be read is not found.
+                str(p).encode()
+                size = os.stat(p).st_size
+                if size in sizes and on_host(p) not in exported:
+                    found.update(dict.fromkeys(gone.get((size, fingerprint(str(p))), ()), str(p)))
+        return found
 
     def paths(self, folder: str | Path | None = None) -> list[str]:
         """Every indexed video's path, or those under folder, or the one video
