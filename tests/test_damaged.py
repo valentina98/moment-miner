@@ -50,9 +50,10 @@ def test_a_clip_across_a_damaged_place_is_refused(videos, tmp_path, way, suffix)
     with pytest.raises(RuntimeError):
         export_clip(video, 3.0, 7.0, str(tmp_path / f"across{suffix}"), **WAYS[way])
     assert not list(tmp_path.iterdir())
-    # Nor may it end in the damaged place.
-    with pytest.raises(RuntimeError):
-        export_clip(video, 3.0, 5.0, str(tmp_path / f"into{suffix}"), **WAYS[way])
+    # Nor may it end or begin in the damaged place.
+    for start, end in ((3.0, 5.0), (4.8, 7.0)):
+        with pytest.raises(RuntimeError):
+            export_clip(video, start, end, str(tmp_path / f"{start}{suffix}"), **WAYS[way])
     assert not list(tmp_path.iterdir())
     if (way, suffix) == ("default", ".ts"):
         return  # It cannot open such a file at all, and says so.
@@ -70,6 +71,21 @@ def test_a_picture_that_is_held_is_no_damage(videos, tmp_path, way, suffix):
                 **WAYS[way])
 
 
+@pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
+def test_a_trimmed_video_that_begins_with_a_held_picture_is_whole(tmp_path, suffix):
+    """Trimmed without encoding, it lacks a frame that others refer to, so the
+    decoder has something to complain of."""
+    for args in (["-f", "lavfi", "-i", "testsrc2=duration=8:size=320x240:rate=25", "-vf",
+                  "select='not(between(t,2,5))'", "-fps_mode", "vfr", "-c:v", "libx264",
+                  "-preset", "veryfast", "-x264-params", "open-gop=1:keyint=25:scenecut=0:"
+                  "bframes=3:b-pyramid=normal", "whole" + suffix],
+                 ["-ss", "3.3", "-i", "whole" + suffix, "-c", "copy", "trimmed" + suffix]):
+        subprocess.run(["ffmpeg", "-v", "error", *args], check=True, cwd=tmp_path)
+    video = str(tmp_path / f"trimmed{suffix}")
+    assert any(isinstance(s, str) for s in probe._decode(video, 0.0, 3.5))
+    assert probe.damaged(video, 0.0, 3.5) is None
+
+
 @pytest.mark.parametrize("way", WAYS)
 def test_a_seek_behind_the_keyframe_is_no_damage(videos, tmp_path, way):
     if way == "default":
@@ -79,8 +95,9 @@ def test_a_seek_behind_the_keyframe_is_no_damage(videos, tmp_path, way):
 
 def test_damage_ahead_of_the_part_and_a_held_picture_in_it_are_no_damage(videos, tmp_path):
     video = str(videos / "damaged_before.mp4")
-    times, complaints = probe._decode(video, 2.0, 7.0)
-    assert complaints and not any(4.1 < t < 5.9 for t in times)
+    said = probe._decode(video, 2.0, 7.0)
+    assert any(isinstance(s, str) for s in said)
+    assert not any(4.1 < s < 5.9 for s in said if not isinstance(s, str))
     export_clip(video, 3.96, 7.0, str(tmp_path / "clip.mp4"), encode=Encode())
 
 

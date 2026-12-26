@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 
@@ -166,50 +167,73 @@ def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> 
         default=None)
 
 
-def longest_gap(times: list[float]) -> tuple[float, float]:
-    """The two frames next to each other, in the order they are shown, that are
-    furthest apart; (0, 0) for fewer than two."""
+def gaps(times: list[float]) -> list[tuple[float, float]]:
+    """Each two frames next to each other, in the order they are shown, that are
+    more than BREAK_S apart."""
     times = sorted(times)
-    return max(zip(times, times[1:]), key=lambda pair: pair[1] - pair[0], default=(0.0, 0.0))
+    return [pair for pair in zip(times, times[1:]) if pair[1] - pair[0] > BREAK_S]
 
 
-def _decode(path: str, start: float, end: float, *options: str) -> tuple[list[float], list[str]]:
-    """The times of the frames that ffmpeg decodes from `start`, which counts from
-    0, to `end`, one of the file's own, and each of its complaints on the way.
-    Not with ffprobe, which stops at the first damage."""
+def _decode(path: str, start: float, end: float, *options: str) -> list[float | str]:
+    """What ffmpeg says while it decodes from `start`, which counts from 0, to
+    `end`, one of the file's own: the time of each frame, and its complaints as
+    text, in that order. Not with ffprobe, which stops at the first damage."""
     done = ffbin.run(
-        [ffbin.ffmpeg_exe(), "-v", "repeat+error", "-copyts", *options,
+        [ffbin.ffmpeg_exe(), "-v", "repeat+level+info", "-nostats", "-copyts", *options,
          *(["-ss", f"{start:.6f}"] if start else []), "-i", path, "-to", f"{end:.6f}",
-         "-map", "0:v:0", "-fps_mode", "passthrough", "-enc_time_base", "1:1000000",
-         "-f", "framecrc", "-"],
+         "-map", "0:v:0", "-vf", "showinfo=checksum=0", "-fps_mode", "passthrough",
+         "-enc_time_base", "1:1000000", "-f", "null", "-"],
         decodes_s=end - start, capture_output=True, text=True, errors="replace")
     ffbin.check_not_killed(done.args[0], done.returncode)
-    # "<stream>, <dts>, <pts>, <duration>, <size>, <checksum>"
-    return ([int(line.split(",")[2]) / 1e6
-             for line in done.stdout.splitlines() if line and not line.startswith("#")],
-            done.stderr.splitlines())
+    said, base = [], 0.0
+    for line in done.stderr.splitlines():
+        if re.search(r"\[error\]|\[fatal\]|corrupt", line):  # an MPEG-TS packet: a warning
+            said.append(line)
+        elif found := re.search(r"config in time_base: (\d+/\d+)", line):
+            base = _ratio(found[1])
+        elif found := re.search(r"Parsed_showinfo.* pts: *(-?\d+) ", line):
+            said.append(int(found[1]) * base)
+    return said
 
 
-def damaged(path: str, start: float, end: float, offset: float = 0.0
-            ) -> tuple[float, float] | None:
+def damaged(path: str, start: float, end: float) -> tuple[float, float] | None:
     """The times between which the picture of [start, end] is damaged for longer
-    than BREAK_S. Decodes that part. A picture that is held leaves the same gap,
-    but the decoder has nothing to complain of."""
+    than BREAK_S. Decodes that part. A picture that is held leaves the same gap."""
+    source = probe(path)
+    offset, lists_all = source["start_time"], "mp4" in source["container"]
     # Of an MPEG-TS a seek can land behind the keyframe that `start` needs, which
     # leaves a gap in a whole file.
     first = max(0.0, keyframe_before(path, start, offset) - 1)
-    times, complaints = _decode(path, first, end + offset)
-    before, after = longest_gap(
-        [start, *(t - offset for t in times if start < t - offset < end), end])
-    if not complaints or after - before <= BREAK_S:
+
+    def decode(*options):
+        said = _decode(path, first, end + offset, *options)
+        shown = [t - offset for t in said if not isinstance(t, str)]
+        # The place can begin ahead of the part. And a TV recording can begin in
+        # the middle of a GOP, which has no picture.
+        begin = max((t for t in shown if t <= start), default=start if first or lists_all
+                    else min(shown, default=start))
+        return said, [place for place in gaps([begin, *(t for t in shown if begin < t < end), end])
+                      if place[1] - max(place[0], start) > BREAK_S]
+
+    said, places = decode()
+    if not places or not any(isinstance(line, str) for line in said):
         return None
-    # The complaints can be about a place ahead of the part, or about a seek into
-    # the middle of a GOP. One thread, so that the decoder is not far ahead.
-    upto = before - 0.3
-    ahead = _decode(path, first, upto + offset, "-threads", "1")[1] if upto > first else []
-    if len(_decode(path, first, end + offset, "-threads", "1")[1]) <= len(ahead):
-        return None
-    return before, after
+    if lists_all:  # the frames of a damaged place too, so it holds a picture where it lists none
+        listed = [t - offset for t in _packet_pts(path, start + offset, end + offset)]
+        return next((place for place in places
+                     if any(place[0] + .001 < t < place[1] - .001 for t in listed)), None)
+    # Of any other file, a complaint counts when it comes during the gap or right
+    # before, and not one about a place ahead of the part. The decoder reads some
+    # frames ahead of the one it gives out, and with one thread not many.
+    said, places = decode("-threads", "1")
+    for place in places:
+        after = -math.inf
+        for what in said:
+            if not isinstance(what, str):
+                after = max(after, what - offset)
+            elif place[0] - 0.3 < after < place[1]:
+                return place
+    return None
 
 
 # ffmpeg's filters that read how a packet is built. For H.264 and H.265 the one
