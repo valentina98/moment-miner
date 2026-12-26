@@ -561,7 +561,10 @@ def test_a_renamed_video_keeps_its_captions_in_search(tmp_path, synthetic_video)
 
 
 @requires_ffmpeg
-def test_a_video_that_is_moved_back_gets_its_segments_back(tmp_path, synthetic_video):
+@pytest.mark.parametrize("killed_in", [None, "moment_miner.store.SegmentStore.move",
+                                       "moment_miner.manifest.Manifest.take_over"])
+def test_a_video_that_is_moved_back_gets_its_segments_back(
+        tmp_path, synthetic_video, monkeypatch, killed_in):
     data_dir, there, away = tmp_path / "data", tmp_path / "v", tmp_path / "n"
     there.mkdir(), away.mkdir()
     index = lambda folder: _mm(data_dir, "index", str(folder), "--backend", "mock", "--no-asr",
@@ -573,6 +576,12 @@ def test_a_video_that_is_moved_back_gets_its_segments_back(tmp_path, synthetic_v
     second = first.rename(away / "a.mp4")
     assert f"found again: {second} (was {first})" in index(away)
     second.rename(first)
+    if killed_in:
+        def killed(*args):
+            raise KeyboardInterrupt
+        with monkeypatch.context() as m:
+            m.setattr(killed_in, killed)
+            assert "found again" not in index(there)
     back = index(there)
     assert f"found again: {first} (was {second})" in back and "'indexed': 0" in back
     assert set(_paths_in(data_dir, "mock")) == {str(first), str(there / "b.mp4")}
