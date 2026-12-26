@@ -1,4 +1,5 @@
 """One reading of a video gives the frames of its index and the pictures of its captions."""
+import re
 import subprocess
 import time
 
@@ -41,10 +42,11 @@ def test_one_reading_gives_the_frames_of_the_index_and_the_pictures_of_the_capti
         assert np.array_equal(stills, want) and len(want) == len(times(t0, t1))
 
 
-@pytest.mark.parametrize("shown", ["lt(t,5)+gt(t,20)", "not(mod(n,45))"])
-def test_a_video_that_stands_still_is_read_like_any_other(tmp_path, monkeypatch, shown):
+@pytest.mark.parametrize("shown, stands_in", [
+    ("lt(t,5)+gt(t,20)", {0, 4, 8, 12, 16}), ("not(mod(n,45))", set(range(0, 40, 4)))])
+def test_a_video_that_stands_still_is_read_like_any_other(tmp_path, monkeypatch, shown, stands_in):
     """ffmpeg repeats the last frame over a gap, more often than its pipe holds,
-    before it comes to the next picture."""
+    before it comes to the next picture. The stills in the gap are left to a seek."""
     path = _made(tmp_path / "a.mp4", 44, 15, "800x450", "-vf", f"select='{shown}'",
                  "-fps_mode", "vfr")
     monkeypatch.setattr(ffbin, "TIMEOUT_S", 10)
@@ -54,9 +56,46 @@ def test_a_video_that_stands_still_is_read_like_any_other(tmp_path, monkeypatch,
     for t0, t1, got, stills in frames.windows_and_stills(path, spans, still_times, 640):
         assert np.array_equal(got, alone.pop((t0, t1)))
         if (t0, t1) != spans[-1]:
-            assert np.array_equal(stills, frames.extract_stills(path, still_times(t0, t1), 640))
+            assert stills is None if t0 in stands_in else np.array_equal(
+                stills, frames.extract_stills(path, still_times(t0, t1), 640))
             seen += 1
     assert not alone and seen == len(spans) - 1
+
+
+def _slides(path, late=0):
+    """Five plain pictures, each brighter than the one before it and shown for ten
+    seconds, the first `late` seconds after the sound."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "color=black:size=160x90:rate=1/10:duration=50,geq=lum='30+N*40':cb=128:cr=128",
+                    "-f", "lavfi", "-i", "sine=duration=52", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-vf", f"settb=1/1000,setpts=PTS+{late}/TB", "-fps_mode", "passthrough",
+                    "-enc_time_base:v", "1:1000", "-c:a", "aac", str(path)], check=True)
+    return str(path)
+
+
+def _numbers(stills):
+    return [round((float(still.mean()) * 219 / 255 + 16 - 30) / 40) + 1 for still in stills]
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name", ["a.mp4", "a.mkv"])
+def test_a_still_is_the_picture_shown_at_its_time(tmp_path, name):
+    path = _slides(tmp_path / name)
+    shown = lambda *times, **options: _numbers(frames.extract_stills(path, times, 640, **options))
+    assert shown(0.5, 9.7, 10.0, 12.0) == [1, 2]
+    assert shown(18.5, 19.5, 20.5, 21.5) == [2, 3]
+    assert shown(19.5, 20.5, 21.5, for_each=True) == [2, 3, 3]
+    assert shown(49.5, 51.5) == [5]
+    # The pass over the whole video leaves them to be read on their own.
+    found = frames.windows_and_stills(path, [(0.0, 8.0), (12.0, 20.0)], still_times, 640)
+    assert [stills for *_, stills in found] == [None, None]
+
+
+@requires_ffmpeg
+def test_a_picture_that_starts_after_the_sound_has_the_times_of_the_file(tmp_path):
+    path = _slides(tmp_path / "a.mp4", late=3)
+    shown = lambda *times: _numbers(frames.extract_stills(path, times, 640))
+    assert shown(1.0) == [1] and shown(12.0) == [1] and shown(14.0) == [2]
 
 
 def _changes_after_14_s(tmp_path, second):
@@ -113,6 +152,107 @@ def test_the_pictures_leave_out_the_frames_no_other_needs_only_as_a_seek_does(tm
 
     assert np.array_equal(*both(1.0))
     assert np.array_equal(*both(10.0)), "too close together for a reading that leaves frames out"
+
+
+@pytest.mark.parametrize("keyframes", [12, 40, 200])
+@pytest.mark.parametrize("name, codec", [("a.ts", "libx264"), ("a.mpg", "mpeg2video")])
+def test_a_video_without_an_index_gives_the_pictures_it_gives_as_an_mp4(
+        tmp_path, name, codec, keyframes):
+    """MPEG files, in which a seek lands on a later keyframe than in others."""
+    mp4, path = str(tmp_path / "a.mp4"), str(tmp_path / name)
+    for command in (["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=12.4",
+                     "-f", "lavfi", "-i", "sine=duration=12.4", "-c:v", codec, "-g", str(keyframes),
+                     "-bf", "2", "-pix_fmt", "yuv420p", "-c:a", "mp2", mp4],
+                    ["-i", mp4, "-c", "copy", path]):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *command], check=True, capture_output=True)
+    for times in ([0.5, 6.55, 9.2, 12.3], [40.0]):
+        assert np.array_equal(frames.extract_stills(path, times, 640),
+                              frames.extract_stills(mp4, times, 640)), times
+    both = [{(t0, t1): (f, s) for t0, t1, f, s in frames.windows_and_stills(
+        video, [(4.0, 12.0), (4.4, 12.4)], still_times, 640)} for video in (path, mp4)]
+    for span, (want_frames, want_stills) in both[1].items():
+        got_frames, got_stills = both[0][span]
+        assert len(got_frames) == 8 and np.array_equal(got_frames, want_frames), span
+        assert np.array_equal(got_stills, want_stills), span
+        assert np.array_equal(frames.extract_stills(path, still_times(*span), 640), want_stills)
+
+
+def _numbered(path, seconds, *command, rate=2, late=0):
+    """A plain picture every 1 / `rate` seconds, each two steps of gray brighter than the
+    one before it, the first `late` seconds after the sound, or as `command` makes it."""
+    mp4 = str(path.with_suffix(".mp4"))
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"color=black:size=160x90:rate={rate}:duration={seconds},"
+                    "geq=lum='20+N*2':cb=128:cr=128",
+                    "-f", "lavfi", "-i", f"sine=duration={seconds + late}",
+                    "-vf", f"settb=1/1000,setpts=PTS+{late}/TB", "-fps_mode", "passthrough",
+                    "-enc_time_base:v", "1:1000",
+                    "-c:v", "libx264", "-g", "10", "-pix_fmt", "yuv420p", "-c:a", "mp2", mp4],
+                   check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", mp4, "-c", "copy", *command, str(path)],
+                   check=True)
+    return str(path)
+
+
+def _gray(stills):
+    return [round((float(still.mean()) * 219 / 255 + 16 - 20) / 2) for still in stills]
+
+
+def test_the_picture_of_a_stream_whose_sound_starts_first_is_the_same_in_a_pass_and_a_seek(tmp_path):
+    path = _numbered(tmp_path / "a.ts", 14, rate=10, late=1.5)
+    for t0, t1, got, stills in frames.windows_and_stills(
+            path, [(0.0, 8.0), (4.0, 12.0)], still_times, 640):
+        assert len(got) == 8 and np.array_equal(got, frames.extract_frames(path, t0, t1))
+    want = frames.extract_stills(path, still_times(4.0, 12.0), 640)
+    assert _gray(stills) == _gray(want) == [30 + 10 * i for i in range(8)]
+
+
+def test_a_pass_goes_on_after_a_jump_in_the_times_of_joined_recordings(tmp_path):
+    first = _numbered(tmp_path / "a.ts", 12, rate=5)
+    second = _numbered(tmp_path / "b.ts", 12, "-output_ts_offset", "100", rate=5)
+    joined = tmp_path / "both.ts"
+    joined.write_bytes(open(first, "rb").read() + open(second, "rb").read())
+    [(_, _, got)] = frames.extract_windows(str(joined), [(12.0, 20.0)], n=8, win=8.0)
+    assert _gray(got) == [2 + 5 * i for i in range(8)]
+
+
+@pytest.mark.parametrize("name, first", [("a.flv", 0), ("a.avi", 2)])
+def test_a_slow_video_whose_seek_lands_after_the_time_gives_the_picture_shown(tmp_path, name, first):
+    """AVI counts from the first picture decoded, which is shown `first` seconds later."""
+    path = _numbered(tmp_path / name, 24, "-an", rate=1)
+    stills = frames.extract_stills(path, [4.5 + i for i in range(8)], 640)
+    assert _gray(stills) == [4 - first + i for i in range(8)]
+
+
+def test_a_still_of_a_standing_picture_reads_no_further_than_the_next_one(tmp_path, monkeypatch):
+    path, said, run = _numbered(tmp_path / "a.mkv", 40), [], ffbin.run
+
+    def loud(cmd, **options):
+        done = run([*cmd[:-1], "-v", "verbose", cmd[-1]] if "-update" in cmd else cmd, **options)
+        said.append(done.stderr if "-update" in cmd else b"")
+        return done
+    monkeypatch.setattr(ffbin, "run", loud)
+    assert [_gray(frames.extract_stills(path, [3.2], 640)) for _ in range(2)] == [[6], [6]]
+    [decoded] = re.findall(rb"(\d+) frames decoded", b"".join(said))  # Once for the two.
+    assert int(decoded) < 40, "of 80"
+
+
+def test_a_damaged_place_costs_no_still_after_it(tmp_path):
+    path = _numbered(tmp_path / "a.ts", 40, rate=5)
+    data = bytearray((tmp_path / "a.ts").read_bytes())
+    data[len(data) // 2:len(data) * 5 // 8] = bytes(len(data) // 8)
+    (tmp_path / "a.ts").write_bytes(data)
+    for t in (22.3, 24.5, 27.3, 30.3):
+        assert len(frames.extract_stills(path, [t], 640)) == 1, t
+    assert len(frames.extract_frames(path, 30.0, 38.0)) == 8
+
+
+def test_a_replaced_stream_with_other_times_gives_its_own_stills(tmp_path):
+    path = _numbered(tmp_path / "a.ts", 10)
+    before = _gray(frames.extract_stills(path, [2.6], 640))
+    _numbered(tmp_path / "a.ts", 10, "-output_ts_offset", "100")
+    assert probe(path)["start_time"] > 100
+    assert _gray(frames.extract_stills(path, [2.6], 640)) == before == [5]
 
 
 def test_the_whole_video_is_read_by_one_ffmpeg_and_its_last_segment_by_a_second(

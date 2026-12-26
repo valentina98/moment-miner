@@ -30,7 +30,8 @@ def test_a_still_keeps_its_shape_and_only_a_large_one_shrinks(synthetic_video, p
 
 @requires_ffmpeg
 @pytest.mark.parametrize("name, codec", [
-    ("a.mp4", "libx264"), ("a.mkv", "libx264"), ("a.avi", "mpeg4"), ("a.webm", "libvpx")])
+    ("a.mp4", "libx264"), ("a.mkv", "libx264"), ("a.avi", "mpeg4"), ("a.webm", "libvpx"),
+    ("a.ts", "libx264")])
 def test_past_the_last_frame_the_still_is_that_frame(tmp_path, name, codec):
     from moment_miner.frames import extract_stills
 
@@ -41,7 +42,7 @@ def test_past_the_last_frame_the_still_is_that_frame(tmp_path, name, codec):
     [last] = extract_stills(path, [3.75], 160)
     [still] = extract_stills(path, [5.5, 6.5], 160)
     assert np.array_equal(still, last)
-    assert len(extract_stills(path, [3.5, 5.5], 160)) == 1
+    assert np.array_equal(extract_stills(path, [3.5, 5.5], 160)[1:], [last])
     assert np.array_equal(extract_stills(path, [3.75, 5.5, 6.5], 160, for_each=True), [last] * 3)
     assert np.array_equal(*(extract_stills(path, [t], 160, rotation=90) for t in (3.75, 5.5)))
 
@@ -64,12 +65,27 @@ def test_a_still_of_two_overlapping_segments_is_decoded_once(synthetic_video, mo
 @requires_ffmpeg
 def test_a_still_that_a_drive_did_not_give_is_asked_for_again(synthetic_video, monkeypatch):
     from moment_miner import ffbin
-    from moment_miner.frames import extract_stills
+    from moment_miner.frames import _start, extract_stills
 
+    _start(str(synthetic_video))
     with monkeypatch.context() as gone:
         gone.setattr(ffbin, "run", lambda *args, **kwargs: SimpleNamespace(stdout=b""))
         assert len(extract_stills(str(synthetic_video), [0.5], 160)) == 0
     assert len(extract_stills(str(synthetic_video), [0.5], 160)) == 1
+
+
+@requires_ffmpeg
+def test_a_drive_that_gives_nothing_once_does_not_move_a_still(synthetic_video, monkeypatch):
+    from moment_miner import ffbin
+    from moment_miner.frames import extract_stills
+
+    path, run = str(synthetic_video), ffbin.run
+    first = [lambda *args, **kwargs: SimpleNamespace(stdout=b"")]
+    monkeypatch.setattr(ffbin, "run", lambda cmd, **kwargs: (
+        first.pop() if "-frames:v" in cmd and first else run)(cmd, **kwargs))
+    [still] = extract_stills(path, [2.5], 160)
+    [before], [there] = (extract_stills(path, [t], 160) for t in (2.45, 2.5))
+    assert not first and any(np.array_equal(still, near) for near in (before, there))
 
 
 @requires_ffmpeg

@@ -16,6 +16,7 @@ import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe, ffprobe_exe
+from .probe import keyframe_before, probe
 
 # Keep the short side at or above the embedding processor's input: SigLIP2-256
 # resizes to a flat 256x256 with no crop, so a 180-row raster is upsampled 1.42x
@@ -70,6 +71,50 @@ def _needed_only(path: str, every: float) -> list[str]:
     return ["-skip_frame", "noref"] if _longest_hole(path) <= every / 5 else []
 
 
+# MPEG files have no index, so that a seek can land on the keyframe after the time it is given.
+WITHOUT_INDEX = {".ts", ".mts", ".m2ts", ".mpg", ".mpeg"}
+_start_time = functools.lru_cache(maxsize=256)(lambda path, changed: probe(path)["start_time"])
+
+
+def _start(path: str) -> float:
+    """The time in the file at which it starts, asked for once unless the file changes."""
+    return _start_time(path, os.stat(path).st_mtime_ns)
+
+
+def _keyframe(path: str, t: float) -> float:
+    """The last keyframe before `t`, or a time from which it is likely to be found."""
+    try:
+        # Far back when the sound goes on for minutes after the last picture.
+        for lookback in (3.0, 30.0):
+            found = keyframe_before(path, t, _start(path), lookback, missing=None)
+            if found is not None:
+                return found
+    except subprocess.CalledProcessError:  # The place is damaged, but ffmpeg may read on after it.
+        return t - 3
+    return 0.0
+
+
+def _from(path: str, t: float, seconds: float | None = None) -> tuple[list[str], str]:
+    """ffmpeg's options to read `path` from `t` on, up to `seconds` of it, in front of
+    its `-i`, and what its filters have to begin with."""
+    if Path(path).suffix.lower() not in WITHOUT_INDEX:
+        return ["-ss", f"{t:.3f}", *(["-t", f"{seconds:.3f}"] if seconds else [])], ""
+    # A second of room makes it the keyframe before `t` at the latest, and the filter
+    # drops what comes too early. Without -copyts ffmpeg shifts the times of a file
+    # whose sound is left out. They count from the file's start, but the seek from 0.
+    seek = max(0.0, _keyframe(path, t) - 1)
+    at = t + _start(path) - 0.001
+    end = f":end={at + seconds:.6f}" if seconds else ""
+    return (["-copyts", *(["-ss", f"{seek:.3f}"] if seek else [])],
+            f"trim=start={at:.6f}{end},setpts=PTS-{at:.6f}/TB,")
+
+
+def _fps(path: str, fps: float) -> str:
+    """The filter that gives `fps` frames a second from the start of what is read, also
+    where the first picture comes later."""
+    return f"fps={fps:.6f}" + ":start_time=0" * (Path(path).suffix.lower() in WITHOUT_INDEX)
+
+
 def extract_frames(
     path: str, t0: float, t1: float, n: int = 8,
     w: int = FRAME_W, h: int = FRAME_H, rotation: int | None = None,
@@ -79,12 +124,13 @@ def extract_frames(
     `rotation` here and below: see `Manifest.rotation`. `stills` takes in the
     pictures it asks for from the same decoding."""
     dur = max(t1 - t0, 0.1)
+    seek, first = _from(path, t0, dur)
     proc = ffbin.run(
         [ffmpeg_exe(), "-v", "error", *_needed_only(path, dur / n),
-         "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}",
-         *ffbin.turn(rotation), "-i", path, "-vf", f"fps={n / dur:.6f},scale={w}:{h}",
+         *seek, *ffbin.turn(rotation), "-i", path,
+         "-vf", f"{first}{_fps(path, n / dur)},scale={w}:{h}",
          "-frames:v", str(n), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
-         *(stills.options if stills else ())],
+         *(stills.options(first) if stills else ())],
         capture_output=True, check=True, pass_fds=stills.pass_fds if stills else (),
     )
     buf = np.frombuffer(proc.stdout, np.uint8)
@@ -126,34 +172,46 @@ def _read_time(file) -> tuple[float, int] | None:
     return None
 
 
+# A picture that is still shown this many seconds after the time of a still is the
+# still itself; over a shorter time the next one is as good, and cheaper to find.
+STANDS_S = 0.25
+
+
 # Neighbouring segments overlap, so that most of a segment's stills are also its
 # neighbour's: twice the default eight are kept.
 @functools.lru_cache(maxsize=16)
-def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, ...]) -> bytes:
-    """The frame at `t` as a PPM file. `changed`, the time of the file, keeps a
-    still of another file apart. Without a frame it is an EOFError, which is not
-    kept: `t` is past the last one, or a drive gave nothing for a moment."""
+def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, ...]
+           ) -> tuple[bytes, bool]:
+    """The frame shown at `t` as a PPM file, and whether it stands there. `changed`, the
+    time of the file, keeps a still of another file apart. Without one it is an
+    EOFError, which is not kept: a drive can give nothing for a moment."""
+    seek, first = _from(path, float(t))
     ppm = ffbin.run(
-        [ffmpeg_exe(), "-v", "error", *options, "-ss", t, "-i", path,
-         "-vf", _fitted(max_side), "-frames:v", "1", *_AS_PPM, "-"],
+        # Not -t, which counts from the first frame that comes, however late that is.
+        [ffmpeg_exe(), "-v", "error", *options, *seek, "-i", path,
+         "-vf", f"{first}trim=end={STANDS_S},{_fitted(max_side)}", "-frames:v", "1", *_AS_PPM, "-"],
         capture_output=True, check=True,
     ).stdout
-    if not ppm:
-        raise EOFError(f"no frame at {t} s")
-    return ppm
-
-
-def _last_picture(path: str, t: float, max_side: int, options: list[str]) -> bytes:
-    """The last frame of a video that has none from `t` on, as a PPM file; empty without one."""
+    if ppm:
+        return ppm, False
+    until = f"trim=end={float(t) + _start(path) + 0.001:.6f},"
     with tempfile.TemporaryDirectory() as folder:
-        out = Path(folder) / "last.ppm"
-        # Without the accurate seek ffmpeg gives all frames from the last keyframe on.
-        ffbin.run(
-            [ffmpeg_exe(), "-v", "error", *options, "-noaccurate_seek", "-ss", f"{t:.3f}", "-i", path,
-             "-an", "-vf", _fitted(max_side), "-fps_mode", "passthrough",
-             "-f", "image2", "-update", "1", "-c:v", "ppm", "-pix_fmt", "rgb24", str(out)],
-            capture_output=True, check=True)
-        return out.read_bytes() if out.exists() else b""
+        out = Path(folder) / "still.ppm"
+        # The last frame up to `t`, or the first of all when that comes later. Without
+        # the accurate seek ffmpeg gives every frame from the keyframe on. FLV and AVI can
+        # seek to one that is shown after `t`, so it is looked for further back as well.
+        for back, up_to_t, only in ((0, until, []), (30, until, []), (float(t), until, []),
+                                    (float(t), "", ["-frames:v", "1"])):
+            if back:
+                seek, _ = _from(path, max(0.0, float(t) - back))
+            ffbin.run(
+                [ffmpeg_exe(), "-v", "error", *options, "-noaccurate_seek", "-copyts", *seek,
+                 "-i", path, "-an", "-vf", up_to_t + _fitted(max_side), "-fps_mode", "passthrough",
+                 *only, "-f", "image2", "-update", "1", "-c:v", "ppm", "-pix_fmt", "rgb24", str(out)],
+                capture_output=True, check=True)
+            if out.exists():
+                return out.read_bytes(), True
+    raise EOFError(f"no frame at {t} s")
 
 
 def extract_stills(path: str, times, max_side: int, rotation: int | None = None,
@@ -165,26 +223,20 @@ def extract_stills(path: str, times, max_side: int, rotation: int | None = None,
 
     A seek per still rather than a pass over the span: on a 4K 50 fps
     source, eight seeks into an 8 s window take 4.0 s and one pass over it
-    4.7 s, and at fewer stills a second the gap grows. A time past the last frame yields nothing, so there
-    can be fewer than `times`. When all are past it, the one still is the last frame, which is shown
-    until the video ends; with `for_each` it stands for every time past it.
+    4.7 s, and at fewer stills a second the gap grows. A picture that stands, as a slide
+    does and the last one of a video until its end, comes once for all `times` in a row
+    that show it, because each still is paid for, or once for each of them with `for_each`.
     """
-    out, past = [], 0
+    stills = []
     options = (*_needed_only(path, min((b - a for a, b in zip(times, times[1:])), default=1.0)),
                *ffbin.turn(rotation))
     changed = os.stat(path).st_mtime_ns
     for t in times:
-        try:
-            ppm = _still(path, changed, f"{t:.3f}", max_side, options)
-        except EOFError:
-            past += 1
-            continue
-        past = 0
-        out.append(_read_ppm(io.BytesIO(ppm)))
-    more = past if for_each else int(not out)
-    if more and (ppm := _last_picture(path, times[-1], max_side, ffbin.turn(rotation))):
-        out += [_read_ppm(io.BytesIO(ppm))] * more
-    return out
+        with suppress(EOFError):
+            ppm, stands = _still(path, changed, f"{t:.3f}", max_side, options)
+            if for_each or not stands or stills[-1:] != [ppm]:
+                stills.append(ppm)
+    return [_read_ppm(io.BytesIO(ppm)) for ppm in stills]
 
 
 # How many segments may wait for a picture while the frames are read on, 3 MB each.
@@ -208,19 +260,11 @@ class _Stills:
         self._step = step
         # A picture is the first frame that is not before its time. The
         # millisecond is what the times are rounded by.
-        could_be_one = (f"settb=1/1000000,select='not(n)+gt(floor((t+0.001)/{step:.9f}-0.5),"
-                        f"floor((prev_t-0.001)/{step:.9f}-0.5))'")
-        as_they_come = ["-fps_mode", "passthrough", "-enc_time_base", "1:1000000"]
+        self._could_be_one = (f"settb=1/1000000,select='not(n)+gt(floor((t+0.001)/{step:.9f}-0.5),"
+                              f"floor((prev_t-0.001)/{step:.9f}-0.5))'")
+        self._max_side = max_side
         pictures, into_pictures = os.pipe()
         times, into_times = os.pipe()
-        self.options = [
-            "-vf", f"{could_be_one},{_fitted(max_side)}", *as_they_come, *_AS_PPM,
-            f"pipe:{into_pictures}",
-            # ffmpeg stretches every picture to the shape of the first one. Here it
-            # does not, and one column more gives 640x360 and 360x640 another size.
-            "-an", "-autoscale", "0",
-            "-vf", f"{could_be_one},{_fitted(max_side)}:flags=neighbor,format=gray,pad=iw+1",
-            *as_they_come, "-f", "framecrc", f"pipe:{into_times}"]
         self.pass_fds = (into_pictures, into_times)
         self._open = True
         self._arrived = queue.SimpleQueue(), queue.SimpleQueue()
@@ -230,6 +274,19 @@ class _Stills:
         self._ended = False
         for out, read, arrived in zip((times, pictures), (_read_time, _read_ppm), self._arrived):
             threading.Thread(target=self._receive, args=(out, read, arrived), daemon=True).start()
+
+    def options(self, first: str = "") -> list[str]:
+        """What ffmpeg is told to write besides the frames; `first`: see `_from`."""
+        into_pictures, into_times = self.pass_fds
+        shown = f"{first}{self._could_be_one},{_fitted(self._max_side)}"
+        as_they_come = ["-fps_mode", "passthrough", "-enc_time_base", "1:1000000"]
+        return [
+            "-vf", shown, *as_they_come, *_AS_PPM, f"pipe:{into_pictures}",
+            # ffmpeg stretches every picture to the shape of the first one. Here it
+            # does not, and one column more gives 640x360 and 360x640 another size.
+            "-an", "-autoscale", "0",
+            "-vf", f"{shown}:flags=neighbor,format=gray,pad=iw+1",
+            *as_they_come, "-f", "framecrc", f"pipe:{into_times}"]
 
     @staticmethod
     def _receive(out: int, read, arrived: queue.SimpleQueue) -> None:
@@ -275,17 +332,17 @@ class _Stills:
         return True
 
     def take(self, i: int, n: int) -> list[np.ndarray] | None:
-        """Pictures `i` to `i + n - 1`, those after the last frame left out, or None when
-        that is all of them or one has another shape than the first of the video. Asked for in
-        the order of time: the ones before `i` are let go. Waits for them, which
-        nobody may do while ffmpeg has frames left to write."""
+        """Pictures `i` to `i + n - 1`, or None when the video stands still at one of them
+        or one has another shape than the first of the video. Asked for in the order of
+        time: the ones before `i` are let go. Waits for them, which nobody may do while
+        ffmpeg has frames left to write."""
         while not self.there(i + n):
             if not self._next(ffbin.TIMEOUT_S):
                 raise ffbin.FFmpegTimeout(f"ffmpeg produced no picture in {ffbin.TIMEOUT_S:.0f} s")
         self._held = [(t, picture) for t, picture in self._held if t >= self._time(i)]
-        found = [picture for k in range(i, i + n)
-                 for picture in [p for t, p in self._held if t >= self._time(k)][:1]]
-        return None if not found or any(picture is None for picture in found) else found
+        found = [next((p for t, p in self._held if 0 <= t - self._time(k) < STANDS_S), None)
+                 for k in range(i, i + n)]
+        return None if any(picture is None for picture in found) else found
 
 
 def _stream_frames(path: str, fps: float, w: int, h: int, options=(),
@@ -297,11 +354,17 @@ def _stream_frames(path: str, fps: float, w: int, h: int, options=(),
     embedding a window between frames is not a stall. `stills`: see
     `extract_frames`.
     """
+    first = ""
+    if Path(path).suffix.lower() in WITHOUT_INDEX:
+        # Counted from the start of the file as in `_from`, and not of the picture. Not
+        # with -copyts: ffmpeg would leave the jump in the times of two joined recordings.
+        about = probe(path)
+        first = f"setpts=PTS+{about['video_start'] - about['start_time']:.6f}/TB,"
     proc = subprocess.Popen(
         [ffmpeg_exe(), "-v", "error", *options, "-i", path,
-         "-vf", f"fps={fps:.6f},scale={w}:{h}",
+         "-vf", f"{first}{_fps(path, fps)},scale={w}:{h}",
          "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
-         *(stills.options if stills else ())],
+         *(stills.options(first) if stills else ())],
         stdin=ffbin.NO_INPUT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         pass_fds=stills.pass_fds if stills else (),
     )
