@@ -589,28 +589,26 @@ class Manifest:
             self.conn.execute(
                 f"DELETE FROM {table} WHERE video_id = ? AND NOT EXISTS"
                 " (SELECT 1 FROM videos WHERE id = ? AND path != ?)", (vid, vid, path))
-        self.conn.execute(
-            "DELETE FROM model_settings WHERE path IN"
+        held_here = (
+            "FROM model_settings WHERE path IN"
             " (SELECT path FROM videos WHERE id = ? AND path != ?) AND indexed_at <"
             " COALESCE((SELECT last.indexed_at FROM model_settings last"
             "  WHERE last.path = ? AND last.backend = model_settings.backend),"
-            "  (SELECT indexed_at FROM videos WHERE path = ?))",
-            (vid, path, path, path))
+            "  (SELECT indexed_at FROM videos WHERE path = ?))")
+        for what in ("INSERT OR IGNORE INTO unfinished SELECT path, backend, NULL", "DELETE"):
+            self.conn.execute(f"{what} {held_here}", (vid, path, path, path))
         self.conn.execute(
             "UPDATE videos SET status = 'pending' WHERE id = ? AND path != ? AND status = 'done'"
-            " AND NOT EXISTS (SELECT 1 FROM model_settings m"
-            "  WHERE m.path = videos.path AND m.backend = videos.backend)", (vid, path))
+            " AND path NOT IN (SELECT path FROM model_settings)", (vid, path))
 
     def reset(self, folder: str | Path, backend: str):
         """`backend` has to index all videos under folder again, also when
         another model's run comes first."""
-        prefix = _prefix(folder)
-        under = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        prefix, under = _prefix(folder), "instr(path, ?) = 1"
         with self.conn:
-            self._not_done("path LIKE ? ESCAPE '\\'", under, backend)
-            self.conn.execute(
-                "DELETE FROM model_settings WHERE path LIKE ? ESCAPE '\\' AND backend = ?",
-                (under, backend))
+            self._not_done(under, prefix, backend)
+            self.conn.execute(f"DELETE FROM model_settings WHERE {under} AND backend = ?",
+                              (prefix, backend))
 
     def forget_settings(self, path: str, backend: str):
         """`backend`'s segments of `path`, which are also those of identical
@@ -633,6 +631,16 @@ class Manifest:
             " AND NOT (status = 'done' AND EXISTS (SELECT 1 FROM model_settings"
             "  WHERE path = videos.path AND backend != ?))",
             ("error" if error else "pending", error, value, backend))
+
+    def forget_failures(self, settings: dict):
+        """What a model failed on under other settings, such as another window,
+        does not count where it holds an index under these."""
+        with self.conn:
+            self.conn.execute(
+                "DELETE FROM unfinished WHERE EXISTS (SELECT 1 FROM model_settings m"
+                " WHERE m.path = unfinished.path AND m.backend = unfinished.backend AND "
+                + " AND ".join(f"m.{c} = ?" for c in SETTINGS_COLUMNS) + ")",
+                [settings[c] for c in SETTINGS_COLUMNS])
 
     def unfinished(self, path: str, backend: str) -> sqlite3.Row | None:
         """What `backend` did not finish on a video: its `error`, which is None

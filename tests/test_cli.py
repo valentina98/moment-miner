@@ -902,6 +902,10 @@ def test_a_model_that_fails_is_tried_again_unasked_and_costs_no_other_its_index(
         assert failed.exit_code == 1 and "1 video(s) could not be read" in failed.output
         assert errors()
         assert "'indexed': 0" in (first := index("--backend", "mock")).output and first.exit_code == 0
+        if options and fails_at == "reading":  # It still holds the segments to be replaced.
+            bought = _mm(data_dir, "caption", str(synthetic_video.parent), "--backend", "second",
+                         "--model", "mock")
+            assert "waits for `mm index`" in bought.output and "'captioned': 0" in bought.output
         again = index("--backend", "second")
         assert again.exit_code == 0 and "'indexed': 1" in again.output, again.output
         assert "failed last time (MemoryError" in again.output and not errors()
