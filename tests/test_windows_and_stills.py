@@ -115,6 +115,29 @@ def test_the_pictures_leave_out_the_frames_no_other_needs_only_as_a_seek_does(tm
     assert np.array_equal(*both(10.0)), "too close together for a reading that leaves frames out"
 
 
+@pytest.mark.parametrize("keyframes", [12, 40, 200])
+@pytest.mark.parametrize("name, codec", [("a.ts", "libx264"), ("a.mpg", "mpeg2video")])
+def test_a_video_without_an_index_gives_the_pictures_it_gives_as_an_mp4(
+        tmp_path, name, codec, keyframes):
+    """MPEG files, in which a seek lands on a later keyframe than in others."""
+    mp4, path = str(tmp_path / "a.mp4"), str(tmp_path / name)
+    for command in (["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=12.4",
+                     "-f", "lavfi", "-i", "sine=duration=12.4", "-c:v", codec, "-g", str(keyframes),
+                     "-bf", "2", "-pix_fmt", "yuv420p", "-c:a", "mp2", mp4],
+                    ["-i", mp4, "-c", "copy", path]):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *command], check=True, capture_output=True)
+    for times in ([0.5, 6.55, 9.2, 12.3], [40.0]):
+        assert np.array_equal(frames.extract_stills(path, times, 640),
+                              frames.extract_stills(mp4, times, 640)), times
+    both = [{(t0, t1): (f, s) for t0, t1, f, s in frames.windows_and_stills(
+        video, [(4.0, 12.0), (4.4, 12.4)], still_times, 640)} for video in (path, mp4)]
+    for span, (want_frames, want_stills) in both[1].items():
+        got_frames, got_stills = both[0][span]
+        assert len(got_frames) == 8 and np.array_equal(got_frames, want_frames), span
+        assert np.array_equal(got_stills, want_stills), span
+        assert np.array_equal(frames.extract_stills(path, still_times(*span), 640), want_stills)
+
+
 def test_the_whole_video_is_read_by_one_ffmpeg_and_its_last_segment_by_a_second(
         tmp_path, monkeypatch):
     path = _made(tmp_path / "a.mp4", 23.4, 15)
