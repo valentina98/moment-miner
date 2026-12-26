@@ -2,6 +2,8 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 
+from ..frames import FRAME_H, FRAME_W
+
 
 class EmbeddingBackend(ABC):
     """Maps text and video segments into one shared vector space.
@@ -12,6 +14,7 @@ class EmbeddingBackend(ABC):
 
     name: str
     dim: int
+    frame_size: tuple[int, int] = FRAME_W, FRAME_H
     _last: dict[bytes, np.ndarray] = {}
 
     @abstractmethod

@@ -234,15 +234,18 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
     click.echo(f"scan: {counts}")
     for parent, n in sorted(Counter(str(Path(p).parent) for p in skipped).items()):
         click.echo(f"skipped: {n} video(s) matching --skip in {on_host(parent)}")
-    settings = index_settings(be.name, window, stride)
+    settings = index_settings(be.name, window, stride, frame_size=be.frame_size)
+    manifest.forget_failures(settings)
     pending = [r for r in (map(manifest.video, manifest.paths(folder)) if reindex
                            else manifest.pending(settings, folder)) if r["path"] not in gone]
     store = SegmentStore(data_dir, be.name)
     # The status is one for all models: a video that failed with another one
     # can still hold segments of this one, and so can a new copy of a video.
+    # What this one began or failed on, somebody has asked for already.
     again = [] if yes or reindex else [
         r for r in pending
-        if (r["status"] == "done" or manifest.settings_differ(r, settings))
+        if (r["status"] == "done" and not manifest.unfinished(r["path"], be.name)
+            or manifest.settings_differ(r, settings))
         and (max_duration is None or r["duration"] <= max_duration)]
     if again and store.count():
         # A model that holds segments of a video but no settings for them
@@ -1826,7 +1829,8 @@ def status(data_dir, show_errors):
                        "captions of two sets. Run it again if it was stopped.")
     if show_errors:
         for row in manifest.errors():
-            click.echo(f"  {on_host(row['path'])}: {row['error']}")
+            which = f"failed with {row['backend']}: " if row["backend"] else ""
+            click.echo(f"  {on_host(row['path'])}: {which}{row['error']}")
         for row in speechless:
             if row["error"]:
                 click.echo(f"  {on_host(row['path'])}: indexed without speech: {row['error']}")

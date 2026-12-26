@@ -437,7 +437,7 @@ def extract_windows(
 
 
 def windows_and_stills(path: str, spans, times_of, max_side: int, n: int = 8, win: float = 8.0,
-                       rotation: int | None = None):
+                       rotation: int | None = None, w: int = FRAME_W, h: int = FRAME_H):
     """What `extract_windows` yields and, as a fourth value, the span's pictures
     at `times_of(t0, t1)`, the centres of equal slices of it, in the shape
     `extract_stills` gives them. The frames are the same to the byte, because
@@ -448,7 +448,7 @@ def windows_and_stills(path: str, spans, times_of, max_side: int, n: int = 8, wi
     Pictures that lie on no grid the pass over the video can take them from are
     sought one by one. None instead of the pictures says that they could not be
     had in time."""
-    return _windows(path, spans, n, win, FRAME_W, FRAME_H, rotation, times_of, max_side)
+    return _windows(path, spans, n, win, w, h, rotation, times_of, max_side)
 
 
 def _windows(path, spans, n, win, w, h, rotation, times_of=None, max_side=0):

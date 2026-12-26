@@ -182,6 +182,25 @@ def _three_videos_and(tmp_path, monkeypatch, happens, during="b.mp4"):
 
 
 @requires_ffmpeg
+def test_a_model_gets_the_picture_size_it_asks_for(tmp_path, synthetic_video):
+    class Larger(MockBackend):
+        name, frame_size = "larger", (640, 360)
+
+        def embed_segment(self, frames):
+            shapes.append(frames.shape)
+            return super().embed_segment(frames)
+
+    shapes, manifest = [], Manifest(tmp_path / "mm.db")
+    manifest.scan(synthetic_video.parent)
+    index_pending(manifest, SegmentStore(tmp_path / "data", "larger"), Larger(), use_asr=False,
+                  log=lambda *_: None)
+    assert shapes == [(8, 360, 640, 3)] * 2
+    assert manifest.pending(index_settings("larger", frame_size=(640, 360))) == []
+    # Another size is another index.
+    assert len(manifest.pending(index_settings("larger"))) == 1
+
+
+@requires_ffmpeg
 def test_a_drive_that_drops_out_stops_the_run_and_leaves_the_rest_to_do(tmp_path, monkeypatch):
     manifest, store, result = _three_videos_and(
         tmp_path, monkeypatch, lambda folder: folder.rename(tmp_path / "unplugged"))
@@ -645,7 +664,7 @@ def test_a_video_whose_segments_could_not_be_stored_is_indexed_again(indexable, 
     """Also when another model indexes it in between."""
     manifest, store, be, video = indexable
     index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
-    manifest.reset(Path(video).parent, "other")
+    manifest.reset(Path(video).parent, be.name)
 
     def full(rows):
         raise OSError("No space left on device")

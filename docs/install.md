@@ -42,6 +42,7 @@ pytest
 | Extra in `pyproject.toml` | For |
 |---|---|
 | `siglip` | indexing and search |
+| `gemma` | the same with `--backend gemma`, on a graphics card |
 | `asr` | speech recognition |
 | `caption` | `mm caption`, `mm process` and `mm mark` |
 | `smartcut` | cuts on the exact frame |

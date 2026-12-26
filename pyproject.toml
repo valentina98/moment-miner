@@ -29,6 +29,8 @@ caption = ["anthropic>=1.0", "brotli>=1.2", "openai>=3.0", "pillow>=10.0"]
 # A local text classifier for `mm probe`: 421M, Apache-2.0, CPU-only here.
 rank = ["laya>=0.1"]
 siglip = ["torch>=2.2", "transformers>=4.49", "pillow>=10.0"]
+# `mm index --backend gemma`; torchvision prepares its pictures.
+gemma = ["torch>=2.2", "torchvision", "transformers>=5.27", "pillow>=10.0"]
 # Pinned: smartcut was deprecated 2026-02 and PyAV is an exact pin of its own.
 smartcut = ["smartcut==1.7"]
 dev = ["pytest>=8.0"]

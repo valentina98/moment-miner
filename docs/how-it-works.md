@@ -79,6 +79,16 @@ Indexing and search work on your machine. Only the paid commands send anything a
 
 ## Models
 
-The embedding model is behind one interface, `moment_miner/embeddings/base.py`. `siglip` is the one in use; `mock` is for the tests. A new one must return vectors of length 1, because search relies on it.
+The embedding model is behind one interface, `moment_miner/embeddings/base.py`. A new one must return vectors of length 1, because search relies on it.
+
+| `--backend` | Model | |
+|---|---|---|
+| `siglip` | SigLIP2 base | the default. Looks at the 8 frames of a segment one by one and stores their average |
+| `gemma` | EmbeddingGemma 2 | reads the 8 frames together, as a video. Finds more, but needs a graphics card |
+| `mock` | none | for the tests |
+
+Measured on 620 segments of public home videos (DiDeMo) with 281 search texts: with `gemma` the right moment was among the first ten for 77% of the texts, with `siglip` for 72%, and its rank was better (MRR 0.55 against 0.49). On a rented RTX 3090 `gemma` took 0.23 s a segment and `siglip` 0.03 s; on a laptop without a graphics card `gemma` took 200 s and `siglip` 14 to 18 s.
+
+Each model has an index of its own in the data folder, so `mm index FOLDER --backend gemma` (`make index GPUS=--gpus=all ARGS="--backend gemma"`) leaves the one of `siglip` as it is. Captions and speech are stored once, for all models: what was added since a model's last run is found with it after its next `mm index`. Give the same `--backend` to every command that reads the index: `mm search`, `mm eval`, `mm serve`, `mm caption`, `mm mark`, `mm probe`. `mm locate` and `mm rotate-suggest` judge single frames, and that has only been tested with `siglip`.
 
 Similar projects: [SentrySearch](https://github.com/ssrajadh/sentrysearch), [video-search-engine](https://github.com/AkashKumar7902/video-seach-engine), [VideoRAG](https://arxiv.org/abs/2502.01549).

@@ -861,12 +861,54 @@ def test_a_no_leaves_the_segments_as_they_are_beside_a_new_copy_or_another_model
     assert SegmentStore(data_dir, "mock").segments() == first
     (folder / "copy.mp4").unlink()
 
-    # The status is one for all models.
+    # Nor does a run that failed.
     manifest = Manifest(data_dir / "manifest.db")
-    manifest.mark_error(str(synthetic_video), "another model failed")
+    manifest.mark_error(str(synthetic_video), "cannot be read", "mock")
     no = index("n\n", "--window", "4")
     assert "(settings differ: win 8.0 -> 4.0), which replaces the segments they have" in no.output
     assert SegmentStore(data_dir, "mock").segments() == first
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("fails_at", ["reading", "writing"])
+def test_a_model_that_fails_is_tried_again_unasked_and_costs_no_other_its_index(
+        tmp_path, synthetic_video, monkeypatch, fails_at):
+    from moment_miner.embeddings.mock import MockBackend
+    from moment_miner.store import SegmentStore
+
+    class Second(MockBackend):
+        name = "second"
+
+    def fail(*_):
+        raise MemoryError("the graphics card is full")
+
+    def index(*options):
+        return CliRunner().invoke(main, ["--data-dir", str(data_dir), "index", str(synthetic_video.parent),
+                                         "--no-asr", "--no-estimate", *options], input="")
+
+    def errors():
+        result = CliRunner().invoke(main, ["--data-dir", str(data_dir), "status", "--errors"])
+        assert "done: 1 videos" in result.output
+        return "failed with second: MemoryError: the graphics card is full" in result.output
+
+    data_dir = _indexed(tmp_path, synthetic_video)
+    monkeypatch.setattr("moment_miner.embeddings.get_backend",
+                        lambda name: Second() if name == "second" else MockBackend())
+    broken = (Second, "embed_segment") if fails_at == "reading" else (SegmentStore, "add")
+    for options in (), ("--reindex",):
+        with monkeypatch.context() as m:
+            m.setattr(*broken, fail)
+            failed = index("--backend", "second", "--yes", *options)
+        assert failed.exit_code == 1 and "1 video(s) could not be read" in failed.output
+        assert errors()
+        assert "'indexed': 0" in (first := index("--backend", "mock")).output and first.exit_code == 0
+        if options and fails_at == "reading":  # It still holds the segments to be replaced.
+            bought = _mm(data_dir, "caption", str(synthetic_video.parent), "--backend", "second",
+                         "--model", "mock")
+            assert "waits for `mm index`" in bought.output and "'captioned': 0" in bought.output
+        again = index("--backend", "second")
+        assert again.exit_code == 0 and "'indexed': 1" in again.output, again.output
+        assert "failed last time (MemoryError" in again.output and not errors()
 
 
 @requires_ffmpeg
