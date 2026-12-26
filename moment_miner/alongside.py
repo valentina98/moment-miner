@@ -15,7 +15,7 @@ from .captions import (MAX_STILL_SIDE, STOP_AFTER, CaptionBackend, CaptionCache,
                        MissingCaptionCredentials, ModelRefused, still_times)
 from .frames import extract_windows, windows_and_stills
 from .indexer import segment_id
-from .manifest import Manifest
+from .manifest import Manifest, is_another_file
 from .timefmt import fmt_ts
 
 
@@ -106,7 +106,10 @@ class CaptionsAlongside:
     def _lacking(self, path: str, spans) -> dict[float, dict]:
         if not self.started or self.stopped:
             return {}
-        video = self.manifest.video(path)["id"]
+        known = self.manifest.video(path)
+        if is_another_file(known):  # Changed since the scan, so the next run indexes it.
+            return {}
+        video = known["id"]
         segments = [{"id": segment_id(video, t0), "video_id": video, "path": path,
                      "t0": t0, "t1": t1} for t0, t1 in spans]
         return {s["t0"]: s for s in segments
