@@ -14,7 +14,7 @@ from moment_miner.manifest import Manifest
 from moment_miner.store import SegmentStore
 
 from .conftest import requires_ffmpeg
-from .test_batches import _succeeded, api  # noqa: F401
+from .test_batches import _left_on_the_way, _succeeded, api  # noqa: F401
 from .test_captions import (CAPTION, SPEND_LIMIT, FailsAt, Recording, Refuses, _api, _bought,
                             _error, _fts, _mm)
 
@@ -506,6 +506,74 @@ def test_after_a_batch_that_may_have_been_sent_no_more_are_bought(
     assert len(api.sent) == 1 and len(_rows(tmp_path / "data")) == 7
     assert "1 caption(s) are on the way: the same command with --batch" in result.output
     assert "6 segment(s) have no caption" in result.output
+
+
+def test_second_answers_on_the_way_are_named_fetched_and_asked_for_no_third_time(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    from moment_miner.captions import ClaudeCaptionBackend
+
+    # Two captions fit into the budget at a time, so a third one makes the run fetch.
+    monkeypatch.setattr(ClaudeCaptionBackend, "batch_request", (
+        lambda self, stills, span, real=ClaudeCaptionBackend.batch_request: (
+            real(self, stills, span)[0], 0.4)))
+
+    def answer(n):
+        api.ended = n < 2
+        return _succeeded("only one part" if n < 4 else CAPTION)
+
+    api.answer = answer
+    short = archive / "c"
+    assert CliRunner().invoke(main, [
+        "--data-dir", str(tmp_path / "data"), "index", str(short), "--backend", "mock", "--no-asr",
+        "--no-estimate"]).exit_code == 0
+    _left_on_the_way(monkeypatch, tmp_path, short)
+    assert len(api.sent) == 4 and len(_captions(tmp_path)) == 2
+    plain = _both(monkeypatch, tmp_path, short)
+    assert plain.exit_code == 1, plain.output
+    assert "2 caption(s) are on the way: the same command with --batch" in plain.output
+    assert "have no caption" not in plain.output
+    api.ended, api.answer = True, lambda n: _succeeded(CAPTION)
+    result = _both(monkeypatch, tmp_path, archive, "--batch")
+    assert result.exit_code == 0, result.output
+    assert len(api.sent) == 4 + 5 and len(_captions(tmp_path)) == 7
+
+
+def test_incomplete_captions_are_kept_when_no_more_are_bought(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    from moment_miner.captions import ClaudeCaptionBackend
+
+    # Two at a time may cost $0.80 of $1, so the first two come while the videos are read.
+    monkeypatch.setattr(ClaudeCaptionBackend, "batch_request", (
+        lambda self, stills, span, real=ClaudeCaptionBackend.batch_request: (
+            real(self, stills, span)[0], 0.4)))
+    monkeypatch.setattr(batches, "POLL_S", 0)
+    api.answer = lambda n: _succeeded("only one part")
+    api.create_status = [200, None]
+    result = _both(monkeypatch, tmp_path, archive, "--batch")
+    assert result.exit_code == 1 and "It may have been made all the same" in result.output
+    assert len(api.sent) == 2 and len(_captions(tmp_path)) == 2
+    assert "5 segment(s) have no caption" in result.output
+
+
+def test_an_incomplete_caption_of_a_video_that_was_not_indexed_is_kept(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    from moment_miner.captions import ClaudeCaptionBackend
+
+    monkeypatch.setattr(ClaudeCaptionBackend, "batch_request", (
+        lambda self, stills, span, real=ClaudeCaptionBackend.batch_request: (
+            real(self, stills, span)[0], 0.4)))
+    monkeypatch.setattr(batches, "POLL_S", 0)
+    api.answer = lambda n: _succeeded("only one part")
+    real = Manifest.mark_done
+
+    def fails(self, path, *args, **kwargs):
+        if path.endswith("long.mp4"):
+            raise RuntimeError("the index is gone")
+        return real(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(Manifest, "mark_done", fails)
+    _both(monkeypatch, tmp_path, archive, "--batch")
+    assert len(_captions(tmp_path)) == 7
 
 
 # --- profiles -------------------------------------------------------------
