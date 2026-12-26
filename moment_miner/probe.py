@@ -149,26 +149,21 @@ def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> 
     Decodes, because an MP4 lists every packet up front: one whose tail is
     zeros, as an interrupted copy can leave it, still names them all.
     """
-    return max((t + lasts for t, lasts in _decoded(path, start, end, offset)[0]), default=None)
-
-
-def _decoded(path: str, start: float, end: float, offset: float, decodes_s: float = 0.0
-             ) -> tuple[list[tuple[float, float]], str]:
-    """When each frame that decodes in [start, end] is shown and for how long,
-    and what the decoder complains of."""
     # Not check=True: a damaged file is what this is for.
     done = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          # pkt_duration_time is the older ffprobe's name for duration_time.
          "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
          "-of", "json", "-read_intervals", f"{start + offset:.6f}%{end + offset:.6f}", path],
-        decodes_s=decodes_s, capture_output=True, text=True, errors="replace",
+        capture_output=True, text=True,
     )
     ffbin.check_not_killed(done.args[0], done.returncode)
-    return [(float(f["best_effort_timestamp_time"]) - offset,
-             float(f.get("duration_time") or f.get("pkt_duration_time") or 0))
-            for f in json.loads(done.stdout or "{}").get("frames", [])
-            if "best_effort_timestamp_time" in f], done.stderr
+    out = done.stdout
+    return max(
+        (float(f["best_effort_timestamp_time"])
+         + float(f.get("duration_time") or f.get("pkt_duration_time") or 0) - offset
+         for f in json.loads(out or "{}").get("frames", []) if "best_effort_timestamp_time" in f),
+        default=None)
 
 
 def longest_gap(times: list[float]) -> tuple[float, float]:
@@ -181,11 +176,26 @@ def longest_gap(times: list[float]) -> tuple[float, float]:
 def damaged(path: str, start: float, end: float, offset: float = 0.0
             ) -> tuple[float, float] | None:
     """The times between which the picture of [start, end] is damaged for longer
-    than BREAK_S. Decodes that part. A picture that is held leaves the same gap,
-    but the decoder has nothing to complain of."""
-    frames, complaints = _decoded(path, start, end, offset, decodes_s=end - start)
-    before, after = longest_gap([start, *(t for t, _ in frames if start < t < end), end])
-    return (before, after) if complaints.strip() and after - before > BREAK_S else None
+    than BREAK_S. Decodes that part, with ffmpeg, because ffprobe stops at the
+    first damage. A picture that is held leaves the same gap, but the decoder has
+    nothing to complain of."""
+    # Of an MPEG-TS a seek can land behind the keyframe that `start` needs, which
+    # leaves a gap and a complaint in a whole file. From a second before it on, only
+    # the complaint is left.
+    # shortcut: such a file with a picture held for long is taken for damaged; tell
+    # the two complaints apart once somebody has one.
+    first = max(0.0, keyframe_before(path, start, offset) - 1)
+    done = ffbin.run(
+        [ffbin.ffmpeg_exe(), "-v", "error", "-copyts", *(["-ss", f"{first:.6f}"] if first else []),
+         "-i", path, "-to", f"{end + offset:.6f}", "-map", "0:v:0", "-fps_mode", "passthrough",
+         "-enc_time_base", "1:1000000", "-f", "framecrc", "-"],
+        decodes_s=end - first, capture_output=True, text=True, errors="replace")
+    ffbin.check_not_killed(done.args[0], done.returncode)
+    # "<stream>, <dts>, <pts>, <duration>, <size>, <checksum>"
+    times = [int(line.split(",")[2]) / 1e6 - offset
+             for line in done.stdout.splitlines() if line and not line.startswith("#")]
+    before, after = longest_gap([start, *(t for t in times if start < t < end), end])
+    return (before, after) if done.stderr.strip() and after - before > BREAK_S else None
 
 
 # ffmpeg's filters that read how a packet is built. For H.264 and H.265 the one
@@ -254,16 +264,23 @@ def keyframe_before(path: str, t: float, offset: float = 0.0, lookback: float = 
                     missing: float | None = 0.0) -> float | None:
     """Latest keyframe timestamp <= t. `offset` is the file's `start_time`.
 
-    Widens the search window once for long-GOP files before giving up
-    and returning `missing`.
+    Looks close to `t` first, because ffprobe stops at a damaged place on the
+    way, and widens the search window for long-GOP files before giving up and
+    returning `missing`.
     """
-    for lb in (lookback, lookback * 10):
+    for lb in (2.0, lookback, lookback * 10):
         start = max(0.0, t - lb)
-        candidates = [p - offset for p in _packet_pts(path, start + offset, t + 0.5 + offset, True)
-                      if p - offset <= t + 1e-3]
+        last = start == 0.0 or lb > lookback
+        try:
+            keyframes = _packet_pts(path, start + offset, t + 0.5 + offset, True)
+        except subprocess.CalledProcessError:  # a seek into a damaged place
+            if last:
+                raise
+            continue
+        candidates = [p - offset for p in keyframes if p - offset <= t + 1e-3]
         if candidates:
             return max(candidates)
-        if start == 0.0:
+        if last:
             break
     return missing
 

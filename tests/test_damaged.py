@@ -25,8 +25,9 @@ def videos(tmp_path_factory):
     ffmpeg("-i", "plain.mp4", "-vf", "select='not(between(t,4,6))'", "-fps_mode", "vfr",
            "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-b:v", "2M", "held.mp4")
     for name in ("plain", "held"):
-        ffmpeg("-i", f"{name}.mp4", "-c", "copy", f"{name}.mkv")
-        for suffix in (".mp4", ".mkv"):
+        for suffix in (".mkv", ".ts"):
+            ffmpeg("-i", f"{name}.mp4", "-c", "copy", name + suffix)
+        for suffix in (".mp4", ".mkv", ".ts"):
             data = bytearray((folder / (name + suffix)).read_bytes())
             at, long = int(len(data) * .4), int(len(data) * .15)
             data[at:at + long] = bytes(long)
@@ -34,7 +35,7 @@ def videos(tmp_path_factory):
     return folder
 
 
-@pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
+@pytest.mark.parametrize("suffix", [".mp4", ".mkv", ".ts"])
 @pytest.mark.parametrize("way", WAYS)
 def test_a_clip_across_a_damaged_place_is_refused(videos, tmp_path, way, suffix):
     if way == "default":
@@ -47,6 +48,8 @@ def test_a_clip_across_a_damaged_place_is_refused(videos, tmp_path, way, suffix)
     with pytest.raises(RuntimeError):
         export_clip(video, 3.0, 5.0, str(tmp_path / f"into{suffix}"), **WAYS[way])
     assert not list(tmp_path.iterdir())
+    if (way, suffix) == ("default", ".ts"):
+        return  # It cannot open such a file at all, and says so.
     # The parts beside it are there.
     for start, end in ((0.5, 2.5), (8.0, 9.5)):
         export_clip(video, start, end, str(tmp_path / f"{start}{suffix}"), **WAYS[way])
@@ -59,6 +62,13 @@ def test_a_picture_that_is_held_is_no_damage(videos, tmp_path, way, suffix):
         pytest.importorskip("smartcut")
     export_clip(str(videos / f"held{suffix}"), 3.0, 7.0, str(tmp_path / f"clip{suffix}"),
                 **WAYS[way])
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_seek_behind_the_keyframe_is_no_damage(videos, tmp_path, way):
+    if way == "default":
+        pytest.importorskip("smartcut")
+    export_clip(str(videos / "plain.ts"), 2.5, 4.0, str(tmp_path / "clip.ts"), **WAYS[way])
 
 
 def test_the_message_names_the_place_and_the_way_out(videos, tmp_path):
