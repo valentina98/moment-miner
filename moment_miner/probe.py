@@ -461,11 +461,14 @@ def seek_delay(path: str, t: float) -> float:
     """How far past the keyframe at `t` a seek in an MP4 or MOV must aim to
     find it. ffmpeg searches by decode time, and takes every frame to be
     decoded as long before it is shown as the first one; with uneven frame
-    times a keyframe can be decoded later than that."""
+    times a keyframe can be decoded later than that.
+
+    In an MPEG-TS it seeks 3/23 s early instead, and H.265 can decode a keyframe
+    still earlier: negative by as much as that is short."""
     out = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0",
-         "-read_intervals", f"%+#1,{t:.6f}%{t + 0.5:.6f}", path],
+         "-read_intervals", f"%+#1,{t - 2:.6f}%{t + 0.5:.6f}", path],
         capture_output=True, text=True, check=True,
     ).stdout
     frames = [(float(shown), float(shown) - float(decoded))
@@ -473,7 +476,10 @@ def seek_delay(path: str, t: float) -> float:
               if "N/A" not in (shown, decoded)]
     if not frames:
         return 0.0
-    return max(0.0, frames[0][1] - min(frames, key=lambda f: abs(f[0] - t))[1])
+    ahead = min(frames, key=lambda f: abs(f[0] - t))[1]
+    if probe(path)["container"] == "mpegts":
+        return min(0.0, 3 / 23 - ahead)
+    return max(0.0, frames[0][1] - ahead)
 
 
 def keyframe_after(path: str, t: float, lookahead: float = 30.0) -> float | None:
