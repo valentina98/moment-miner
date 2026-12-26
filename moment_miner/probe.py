@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 
@@ -167,6 +168,116 @@ def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> 
         default=None)
 
 
+def longest_gap(times: list[float]) -> tuple[float, float]:
+    """The two frames next to each other, in the order they are shown, that are
+    furthest apart; (0, 0) for fewer than two."""
+    times = sorted(times)
+    return max(zip(times, times[1:]), key=lambda pair: pair[1] - pair[0], default=(0.0, 0.0))
+
+
+def _decode(path: str, start: float, end: float, *options: str) -> list[float | str]:
+    """What ffmpeg says while it decodes from `start`, which counts from 0, to
+    `end`, one of the file's own: the time of each frame, and its complaints as
+    text, in that order. Not with ffprobe, which stops at the first damage."""
+    done = ffbin.run(
+        [ffbin.ffmpeg_exe(), "-v", "repeat+level+info", "-nostats", "-copyts", *options,
+         *(["-ss", f"{start:.6f}"] if start else []), "-i", path, "-to", f"{end:.6f}",
+         "-map", "0:v:0", "-vf", "showinfo=checksum=0", "-fps_mode", "passthrough",
+         "-enc_time_base", "1:1000000", "-f", "null", "-"],
+        decodes_s=end - start, capture_output=True, text=True, errors="replace")
+    ffbin.check_not_killed(done.args[0], done.returncode)
+    if "allocate memory" in done.stderr:  # it goes on without the frames
+        raise ffbin.FFmpegKilled("ffmpeg did not get the memory it needs")
+    said, base = [], 0.0
+    for line in done.stderr.splitlines():
+        # Of a damaged MPEG-TS packet it only warns.
+        if re.search(r"\[error\]|\[fatal\]|\[warning\] .*corrupt", line):
+            said.append(line)
+        elif found := re.search(r"config in time_base: (\d+/\d+)", line):
+            base = _ratio(found[1])
+        elif found := re.search(r"Parsed_showinfo.* pts: *(-?\d+) ", line):
+            said.append(int(found[1]) * base)
+    return said
+
+
+def damaged(path: str, start: float, end: float) -> tuple[float, float] | None:
+    """The times between which the picture of [start, end] is damaged for longer
+    than BREAK_S. Decodes that part. A picture that is held leaves the same gap."""
+    source = probe(path)
+    offset, lists_all = source["start_time"], "mp4" in source["container"]
+    # Of an MPEG-TS a seek can land behind the keyframe that `start` needs, which
+    # leaves a gap in a whole file.
+    first = max(0.0, keyframe_before(path, start, offset) - 1)
+
+    def decode(*options):
+        said = _decode(path, first, end + offset, *options)
+        shown = [t - offset for t in said if not isinstance(t, str)]
+        # The place can begin ahead of the part. And a TV recording can begin in
+        # the middle of a GOP, which has no picture.
+        begin = max((t for t in shown if t <= start), default=start if first or lists_all
+                    else min(shown, default=start))
+        shown = [begin, *sorted(t for t in shown if begin < t < end), end]
+        return said, [(before, after) for before, after in zip(shown, shown[1:])
+                      if after - max(before, start) > BREAK_S]
+
+    said, places = decode()
+    if not places or not any(isinstance(line, str) for line in said):
+        return None
+    if lists_all:  # the frames of a damaged place too, so it holds a picture where it lists none
+        listed = [t - offset for t in _packet_pts(path, start + offset, end + offset)]
+        return next((place for place in places
+                     if any(place[0] + .001 < t < place[1] - .001 for t in listed)), None)
+    # Of any other file, a complaint counts when it comes during the gap or right
+    # before, and not one about a place ahead of the part. The decoder reads some
+    # frames ahead of the one it gives out, and with one thread not many.
+    # shortcut: damage in the few frames behind a held picture counts as well,
+    # until ffmpeg says in its complaints which frame they are about.
+    said, places = decode("-threads", "1")
+    for place in places:
+        after = -math.inf
+        for what in said:
+            if not isinstance(what, str):
+                after = max(after, what - offset)
+            elif place[0] - 0.3 < after < place[1]:
+                return place
+    return None
+
+
+# ffmpeg's filters that read how a packet is built. For H.264 and H.265 the one
+# that only splits it into its units, so that nothing unusual inside one counts.
+_PARSERS = {"h264": "filter_units=pass_types=0-31", "hevc": "filter_units=pass_types=0-63",
+            "prores": "prores_metadata", "vp9": "vp9_metadata",
+            "av1": "filter_units=pass_types=1-15"}
+
+
+def malformed(path: str, length: float, packets: int) -> bool:
+    """Whether one of the picture's `packets` is not built as its codec says. An
+    MP4 lists those of a damaged place as if they were whole. Reads all of the
+    file, `length` seconds, and decodes nothing. Also True for a codec that
+    ffmpeg can only decode to find out, such as MJPEG and MPEG-4, which are
+    quick to decode."""
+    parser = _PARSERS.get(probe(path)["codec"])
+    if parser is None:
+        return True
+    done = ffbin.run([ffbin.ffmpeg_exe(), "-v", "error", "-i", path, "-map", "0:v:0", "-c", "copy",
+                      "-bsf:v", parser, "-f", "framecrc", "-"], decodes_s=length,
+                     capture_output=True, text=True, errors="replace")
+    ffbin.check_not_killed(done.args[0], done.returncode)
+    # A packet of AV1 that is all zeros is left out without a word.
+    passed = sum(not line.startswith("#") for line in done.stdout.splitlines())
+    return bool(done.stderr.strip()) or passed < packets
+
+
+def packet_times(path: str, length: float) -> list[float]:
+    """When each frame of a file of `length` seconds is shown, by its packets; not
+    all say it."""
+    out = ffbin.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "packet=pts_time", "-of", "json", path],
+        decodes_s=length, capture_output=True, text=True, check=True).stdout
+    return [float(p["pts_time"]) for p in json.loads(out).get("packets", []) if "pts_time" in p]
+
+
 def _ratio(value: str | None) -> float:
     """ffprobe rationals ("25/1"); 0.0 when absent or degenerate."""
     if not value:
@@ -208,16 +319,23 @@ def keyframe_before(path: str, t: float, offset: float = 0.0, lookback: float = 
                     missing: float | None = 0.0) -> float | None:
     """Latest keyframe timestamp <= t. `offset` is the file's `start_time`.
 
-    Widens the search window once for long-GOP files before giving up
-    and returning `missing`.
+    Looks close to `t` first, because ffprobe stops at a damaged place on the
+    way, and widens the search window for long-GOP files before giving up and
+    returning `missing`.
     """
-    for lb in (lookback, lookback * 10):
+    for lb in (2.0, lookback, lookback * 10):
         start = max(0.0, t - lb)
-        candidates = [p - offset for p in _packet_pts(path, start + offset, t + 0.5 + offset, True)
-                      if p - offset <= t + 1e-3]
+        last = start == 0.0 or lb > lookback
+        try:
+            keyframes = _packet_pts(path, start + offset, t + 0.5 + offset, True)
+        except subprocess.CalledProcessError:  # a seek into a damaged place
+            if last:
+                raise
+            continue
+        candidates = [p - offset for p in keyframes if p - offset <= t + 1e-3]
         if candidates:
             return max(candidates)
-        if start == 0.0:
+        if last:
             break
     return missing
 

@@ -26,7 +26,7 @@ The default cut also refuses H.264 video with RGB color, which some screen recor
 
 A screen recording can show one frame for minutes, until something changes. A clip that starts or ends in that time shows the frame there too.
 
-After every default or `--re-encode` cut, `mm cut` checks that the picture begins and ends when it should. A clip that fails is not kept, and an error is shown. To check a cut, compare its frames with the source. A clip can be several frames out and still have the right length.
+After every default or `--re-encode` cut, `mm cut` checks that the picture begins and ends when it should. A clip that fails is not kept, and an error is shown. A clip across a damaged place of more than half a second is refused with every way of cutting, and the error names the place, so that you can cut the parts before and after it. To check a cut, compare its frames with the source. A clip can be several frames out and still have the right length.
 
 An iPhone can store spatial sound as a second track beside the stereo one, in a format that ffmpeg cannot read. Every cut leaves that track out, and `mm cut` says so.
 
