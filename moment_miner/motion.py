@@ -15,7 +15,9 @@ it is measured inside `index_pending` at all: extraction is ~20% of index time,
 and a separate pass would pay it twice. The *value* is stored on the segment's
 row in `segments_<backend>`, so `--static`/`--moving` filters inside the search
 query itself. It does not depend on the embedding, so the price is one copy per
-backend, and adding or dropping the tag is a schema change on the vectors.
+backend, and adding or dropping the tag is a schema change on the vectors. A
+backend's own picture size moves it little: by 0.011 at most on 13 clips read at
+456x256 and at 683x384.
 
 **Calibrated 2026-09-06 on 29 full-length windows across both corpora.** Cut
 clips (`footage/cuts/`, 19 windows) are almost all locked-off: 17 score 0.011

@@ -66,16 +66,17 @@ class CaptionsAlongside:
             self._on_its_own(self.batches.flush)
         self._asker.shutdown()
 
-    def read(self, path: str, spans, n: int, win: float, rotation: int | None):
+    def read(self, path: str, spans, n: int, win: float, rotation: int | None, w: int, h: int):
         """What `extract_windows` yields, to the byte."""
         self.waited = 0.0
         spans = list(spans)
         lacking = self._on_its_own(self._lacking, path, spans) or {}
         if not lacking:
-            yield from extract_windows(path, spans, n=n, win=win, rotation=rotation)
+            yield from extract_windows(path, spans, n=n, win=win, rotation=rotation, w=w, h=h)
             return
         for t0, t1, frames, stills in windows_and_stills(
-                path, spans, self.times, MAX_STILL_SIDE, n=n, win=win, rotation=rotation):
+                path, spans, self.times, MAX_STILL_SIDE, n=n, win=win, rotation=rotation,
+                w=w, h=h):
             # One that gave fewer frames is left for later: the file may break
             # off there, or the drive may be about to go.
             if (t0 in lacking and frames is not None and len(frames) == n

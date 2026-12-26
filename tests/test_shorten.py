@@ -401,7 +401,7 @@ def test_a_video_not_judged_whole_is_named_and_not_listed(world, state, reason):
     elif state == "changed":
         world.video.touch()
     elif state == "failed":
-        world.manifest.mark_error(str(world.video), "boom")
+        world.manifest.mark_error(str(world.video), "boom", "mock")
     elif state == "gone":
         world.video.unlink()
     output = world.shorten()
