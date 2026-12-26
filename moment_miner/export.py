@@ -188,7 +188,7 @@ def _size(path: str, start: float, end: float, source: dict) -> tuple[int, int]:
     sizes = picture_sizes(path, start, end, source["start_time"], _indexed(source))
     if len(sizes) > 1:
         (_, *before), (t, *after) = sizes[:2]
-        raise RuntimeError("the picture changes its size from {}x{} to {}x{} at {:.2f} s; cut the "
+        raise RuntimeError("the picture changes its size from {}x{} to {}x{} at {:.3f} s; cut the "
                            "parts before and after that on their own".format(*before, *after, t))
     return sizes[0][1:] if sizes else (source["width"], source["height"])
 
@@ -881,7 +881,8 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     if encode.size:
         filters.append("scale={}:{}".format(*encode.size))
     size = _size(path, start, end, source)
-    ahead = picture_sizes(path, seek, start, offset, _indexed(source))
+    # A second more, because in an MKV with B-frames ffmpeg seeks a little further back.
+    ahead = picture_sizes(path, max(0.0, seek - 1), start, offset, _indexed(source))
     if {size} != {(source["width"], source["height"]), *(s[1:] for s in ahead)}:
         # ffmpeg gives the clip the size of the first frame it decodes, which can
         # be one from before `start`. Where nobody turned the video, it has turned

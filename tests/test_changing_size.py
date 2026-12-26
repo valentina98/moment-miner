@@ -26,6 +26,7 @@ def videos(tmp_path_factory):
     ffmpeg("-display_rotation", "90", "-i", "video.mp4", "-c", "copy", "turned.mp4")
     ffmpeg("-i", "concat:a.ts|b.ts|a.ts", "-c", "copy", "-bsf:v",
            "setts=pts=N/25/TB+PTS-DTS:dts=N/25/TB", "there_and_back.mp4")
+    ffmpeg("-i", "there_and_back.mp4", "-c", "copy", "there_and_back.mkv")
     return folder
 
 
@@ -47,10 +48,12 @@ def test_a_clip_encoded_again_has_the_size_of_its_part(videos, tmp_path, suffix)
         assert _sizes(clip) == [size] * round((end - start) * 25)
 
 
-def test_a_clip_from_after_the_old_size_is_back_has_that_size(videos, tmp_path):
-    clip = tmp_path / "clip.mp4"
-    # 480x270 up to 10 s; what ffmpeg decodes for this clip begins at 9 s.
-    export_clip(str(videos / "there_and_back.mp4"), 10.5, 11.5, str(clip), encode=Encode())
+@pytest.mark.parametrize("suffix, start", [(".mp4", 10.5), (".mkv", 11.5)])
+def test_a_clip_from_after_the_old_size_is_back_has_that_size(videos, tmp_path, suffix, start):
+    clip = tmp_path / f"clip{suffix}"
+    # 480x270 up to 10 s; what ffmpeg decodes for these clips begins at 9 s.
+    export_clip(str(videos / f"there_and_back{suffix}"), start, start + 1, str(clip),
+                encode=Encode())
     assert _sizes(clip) == ["320,240"] * 25
 
 
@@ -66,7 +69,7 @@ def test_a_turned_picture_is_not_squashed(videos, tmp_path, rotation, size):
 def test_a_clip_across_the_change_is_refused_and_told_where_it_is(videos, tmp_path, suffix):
     video, clip = str(videos / f"video{suffix}"), str(tmp_path / f"clip{suffix}")
     for way in ({}, {"encode": Encode()}):
-        with pytest.raises(RuntimeError, match=r"from 320x240 to 480x270 at 4\.00 s"):
+        with pytest.raises(RuntimeError, match=r"from 320x240 to 480x270 at 4\.000 s"):
             export_clip(video, 2.5, 5.5, clip, **way)
     # Up to the change and from it on are parts of one size.
     export_clip(video, 2.5, 4.0, clip, encode=Encode())
