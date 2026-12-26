@@ -15,6 +15,7 @@ from moment_miner.probe import interlaced, probe
 from moment_miner.rotate import read_list, suggest, turned
 
 from .conftest import requires_ffmpeg
+from .test_windows_and_stills import _changes_after_14_s
 
 pytestmark = requires_ffmpeg
 RED, BLUE = [255, 0, 0], [0, 0, 255]
@@ -282,6 +283,11 @@ def test_the_suggested_turn_is_the_one_that_puts_a_video_upright(tmp_path, store
     video = lying(tmp_path / "a.mp4", stored=stored)
     got, stills = suggest(str(video), Sees())
     assert got == by and all(is_upright(f) for f in turned(stills, got))
+
+
+def test_a_video_that_is_turned_midway_gets_no_suggestion(tmp_path):
+    with pytest.raises(RuntimeError, match="changes its shape"):
+        suggest(_changes_after_14_s(tmp_path, ["-s", "360x640"]), Sees())
 
 
 def test_the_list_that_is_suggested_is_the_one_that_turns_the_videos(tmp_path, video, monkeypatch):

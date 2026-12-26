@@ -247,8 +247,8 @@ class CaptionBackend(ABC):
     output_tokens: int = 0
 
     @abstractmethod
-    def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
-        """(k, h, w, 3) uint8 stills of one segment -> one value per axis."""
+    def caption(self, frames: list[np.ndarray], span: float) -> dict[str, str]:
+        """(h, w, 3) uint8 stills of one segment -> one value per axis."""
 
     def ask(self, images: list[np.ndarray], text: str, max_tokens: int) -> str:
         """Any images and a question -> the reply's text, for a pass that is
@@ -267,7 +267,7 @@ class MockCaptionBackend(CaptionBackend):
     name = "mock"
     axes: tuple[str, ...] = ("action", "who", "scene", "light", "things")
 
-    def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
+    def caption(self, frames: list[np.ndarray], span: float) -> dict[str, str]:
         known = {"action": f"mock caption of {len(frames)} frames",
                  "who": "one person", "scene": f"over {span:.1f}s", "light": "daylight"}
         return {a: known.get(a, f"mock {a}") for a in self.axes}
@@ -456,10 +456,10 @@ class HostedCaptionBackend(CaptionBackend):
         # which would let one more request through at the budget.
         self.spent_usd = round(self.spent_usd + cost, 10)
 
-    def _content(self, frames: np.ndarray, span: float) -> list[dict]:
+    def _content(self, frames: list[np.ndarray], span: float) -> list[dict]:
         return self._message(frames, self.prompt.format(n=len(frames), span=span))
 
-    def caption(self, frames: np.ndarray, span: float) -> dict[str, str]:
+    def caption(self, frames: list[np.ndarray], span: float) -> dict[str, str]:
         content = self._content(frames, span)
         self.preflight()
         text = self._ask(content)
@@ -557,13 +557,13 @@ class ClaudeCaptionBackend(HostedCaptionBackend):
     def left_usd(self) -> float:
         return self._paid_budget_usd - self.spent_usd
 
-    def batch_request(self, frames: np.ndarray, span: float) -> tuple[dict, float]:
+    def batch_request(self, frames: list[np.ndarray], span: float) -> tuple[dict, float]:
         """One caption as a request of a batch, and the most it can cost."""
         content = self._content(frames, span)
         # A model counts an image in tiles of 28 px, a part-filled one as a
         # whole; a token of text is a character or more.
-        h, w = frames.shape[1:3]
-        tokens = len(frames) * (w + 28) * (h + 28) / 750 + len(content[-1]["text"])
+        tokens = (sum((w + 28) * (h + 28) for h, w, _ in (f.shape for f in frames)) / 750
+                  + len(content[-1]["text"]))
         per_input, per_output = model_price(self.model, tokens)
         return ({"params": {"model": self.model, "max_tokens": self.max_tokens,
                             "messages": [{"role": "user", "content": content}]}},

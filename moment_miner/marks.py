@@ -216,8 +216,8 @@ def kept_numbers(reply: str, n: int) -> set[int]:
     return kept
 
 
-def grids(stills: np.ndarray) -> list[np.ndarray]:
-    """(n, h, w, 3) stills -> pages of COLS x COLS numbered tiles, numbers
+def grids(stills: list[np.ndarray]) -> list[np.ndarray]:
+    """(h, w, 3) stills -> pages of COLS x COLS numbered tiles, numbers
     running on from one page to the next. A still keeps its shape inside its
     tile, on white."""
     from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -241,7 +241,7 @@ def grids(stills: np.ndarray) -> list[np.ndarray]:
     return pages
 
 
-def ask(backend: CaptionBackend, stills: np.ndarray, dur: float,
+def ask(backend: CaptionBackend, stills: list[np.ndarray], dur: float,
         footage: str = "", keep: str = "", prompt: str = PROMPT) -> str:
     """`footage` names the kind of video ("parkour"), `keep` what to look for
     in it ("moves, tricks"); without them the question fits any video."""

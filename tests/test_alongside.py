@@ -1,7 +1,9 @@
 """`mm process`: both commands' work from one reading of each video."""
+import contextlib
 import subprocess
 import time
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -17,6 +19,7 @@ from .conftest import requires_ffmpeg
 from .test_batches import _left_on_the_way, _succeeded, api  # noqa: F401
 from .test_captions import (CAPTION, SPEND_LIMIT, FailsAt, Recording, Refuses, _api, _bought,
                             _error, _fts, _mm)
+from .test_windows_and_stills import _changes_after_14_s
 
 pytestmark = requires_ffmpeg
 BOTH = "process"
@@ -94,7 +97,7 @@ def test_the_pictures_a_caption_is_asked_with_are_those_of_a_seek(archive, tmp_p
     want = [frames.extract_stills(str(path), still_times(*span), 640, by)
             for path, by, seconds in ((archive / "a/b/long.mp4", None, 23.4), (turned, 90, 10.4))
             for span in indexer.windows(seconds)]
-    assert [s.shape for s, _ in asked] == [(8, 360, 640, 3)] * 5 + [(8, 640, 360, 3)] * 2
+    assert [np.shape(s) for s, _ in asked] == [(8, 360, 640, 3)] * 5 + [(8, 640, 360, 3)] * 2
     assert all(np.array_equal(got, w) for (got, _), w in zip(asked, want, strict=True))
 
 
@@ -179,7 +182,7 @@ def test_after_a_yes_to_no_captions_none_are_bought(archive, tmp_path, monkeypat
     assert "7 segment(s) have no caption" in result.output and len(_rows(tmp_path / "data")) == 7
 
 
-def test_a_segment_without_a_picture_costs_nothing_and_is_not_missed(tmp_path, monkeypatch):
+def test_segments_after_the_last_picture_are_captioned_from_it(tmp_path, monkeypatch):
     """One frame every ten seconds: the last segments have frames, repeated from
     before, but no picture of their own time."""
     folder = tmp_path / "slides"
@@ -190,11 +193,34 @@ def test_a_segment_without_a_picture_costs_nothing_and_is_not_missed(tmp_path, m
     with _api(monkeypatch, _bought(CAPTION)) as seen:
         result = _both(monkeypatch, tmp_path, folder)
         rows = _rows(tmp_path / "data")
-        assert result.exit_code == 0 and "no frames decoded, skipped" in result.output
-        assert len(seen) == len(_captions(tmp_path)) < len(rows)
-        bought = len(seen)
-        again = _both(monkeypatch, tmp_path, folder)
-        assert again.exit_code == 0 and len(seen) == bought, again.output
+        assert result.exit_code == 0, result.output
+        assert len(seen) == len(_captions(tmp_path)) == len(rows)
+        for command in (BOTH, "caption"):
+            again = _mm(monkeypatch, tmp_path, command, folder, answer="n\n")
+            assert again.exit_code == 0 and "Spend up to" not in again.output, again.output
+        assert len(seen) == len(rows)
+
+
+@pytest.mark.parametrize("batch", [(), ("--batch",)])
+def test_a_video_that_is_turned_midway_gets_a_caption_for_every_segment(
+        tmp_path, monkeypatch, api, batch):  # noqa: F811
+    from moment_miner.captions import ClaudeCaptionBackend
+
+    folder = tmp_path / "phone"
+    folder.mkdir()
+    Path(_changes_after_14_s(tmp_path, ["-s", "360x640"])).replace(folder / "a.mkv")
+    asked = {}
+    for asks in ("caption", "batch_request"):
+        def seen(self, stills, span, real=getattr(ClaudeCaptionBackend, asks)):
+            asked[len(asked)] = [still.shape[:2] for still in stills]
+            return real(self, stills, span)
+        monkeypatch.setattr(ClaudeCaptionBackend, asks, seen)
+    with contextlib.nullcontext() if batch else _api(monkeypatch, _bought(CAPTION)):
+        result = _both(monkeypatch, tmp_path, folder, *batch)
+    assert result.exit_code == 0, result.output
+    assert len(_captions(tmp_path)) == len(_rows(tmp_path / "data")) == len(asked)
+    lies, stands = (360, 640), (640, 360)
+    assert [lies] * 6 + [stands] * 2 in asked.values() and [stands] * 8 in asked.values()
 
 
 def test_without_a_budget_the_captions_are_skipped_and_the_videos_indexed(
