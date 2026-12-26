@@ -117,6 +117,19 @@ def test_nothing_worth_keeping_puts_a_video_on_the_list_and_leaves_it_there(worl
 
 
 @requires_ffmpeg
+def test_the_stills_of_a_video_that_is_turned_midway_stand_side_by_side(world, monkeypatch):
+    import numpy as np
+    from PIL import Image
+
+    monkeypatch.setattr("moment_miner.shorten.extract_stills", lambda *args: [
+        np.zeros((h, w, 3), np.uint8) for h, w in ((240, 320), (240, 320), (320, 180))])
+    world.mark()
+    world.shorten()
+    [strip] = world.out.glob("free-space_*/001.jpg")
+    assert Image.open(strip).size == (320 + 320 + 180, 320)
+
+
+@requires_ffmpeg
 def test_a_whole_shorter_version_lists_its_original_and_is_checked_once(world, monkeypatch):
     world.joined()
     output = world.shorten()

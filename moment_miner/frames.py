@@ -5,10 +5,12 @@ import math
 import os
 import queue
 import subprocess
+import tempfile
 import threading
 import time
 from collections import deque
 from contextlib import suppress
+from pathlib import Path
 
 import numpy as np
 
@@ -141,15 +143,30 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
     return ppm
 
 
-def extract_stills(path: str, times, max_side: int, rotation: int | None = None) -> np.ndarray:
-    """One RGB frame at each of `times` → (k, h, w, 3) uint8, upright and in
+def _last_picture(path: str, t: float, max_side: int, options: list[str]) -> bytes:
+    """The last frame of a video that has none from `t` on, as a PPM file; empty without one."""
+    with tempfile.TemporaryDirectory() as folder:
+        out = Path(folder) / "last.ppm"
+        # Without the accurate seek ffmpeg gives all frames from the last keyframe on.
+        ffbin.run(
+            [ffmpeg_exe(), "-v", "error", *options, "-noaccurate_seek", "-ss", f"{t:.3f}", "-i", path,
+             "-an", "-vf", _fitted(max_side), "-fps_mode", "passthrough",
+             "-f", "image2", "-update", "1", "-c:v", "ppm", "-pix_fmt", "rgb24", str(out)],
+            capture_output=True, check=True)
+        return out.read_bytes() if out.exists() else b""
+
+
+def extract_stills(path: str, times, max_side: int, rotation: int | None = None) -> list[np.ndarray]:
+    """One RGB frame at each of `times`, (h, w, 3) uint8, upright and in
     the shape of the stored frame (non-square pixels are not stretched),
-    shrunk only when a side is over `max_side`. A caption model takes any shape, so nothing is fitted to a box.
+    shrunk only when a side is over `max_side`. A caption model takes any shape, so nothing is
+    fitted to a box, and the shape can change within a video.
 
     A seek per still rather than a pass over the span: on a 4K 50 fps
     source, eight seeks into an 8 s window take 4.0 s and one pass over it
-    4.7 s, and at fewer stills a second the gap grows. A time past the last frame yields nothing, so k can
-    be less than len(times).
+    4.7 s, and at fewer stills a second the gap grows. A time past the last frame yields nothing, so there
+    can be fewer than `times`. When all are past it, the one still is the last frame, which is shown
+    until the video ends.
     """
     out = []
     options = (*_needed_only(path, min((b - a for a, b in zip(times, times[1:])), default=1.0)),
@@ -161,11 +178,9 @@ def extract_stills(path: str, times, max_side: int, rotation: int | None = None)
         except EOFError:
             continue
         out.append(_read_ppm(io.BytesIO(ppm)))
-    return _stacked(out)
-
-
-def _stacked(pictures: list[np.ndarray]) -> np.ndarray:
-    return np.stack(pictures) if pictures else np.empty((0, 0, 0, 3), np.uint8)
+    if not out and (ppm := _last_picture(path, times[-1], max_side, ffbin.turn(rotation))):
+        out = [_read_ppm(io.BytesIO(ppm))]
+    return out
 
 
 # How many segments may wait for a picture while the frames are read on, 3 MB each.
@@ -255,9 +270,9 @@ class _Stills:
                 return False
         return True
 
-    def take(self, i: int, n: int) -> np.ndarray | None:
-        """Pictures `i` to `i + n - 1`, those after the last frame left out, or
-        None when one has another shape than the first of the video. Asked for in
+    def take(self, i: int, n: int) -> list[np.ndarray] | None:
+        """Pictures `i` to `i + n - 1`, those after the last frame left out, or None when
+        that is all of them or one has another shape than the first of the video. Asked for in
         the order of time: the ones before `i` are let go. Waits for them, which
         nobody may do while ffmpeg has frames left to write."""
         while not self.there(i + n):
@@ -266,7 +281,7 @@ class _Stills:
         self._held = [(t, picture) for t, picture in self._held if t >= self._time(i)]
         found = [picture for k in range(i, i + n)
                  for picture in [p for t, p in self._held if t >= self._time(k)][:1]]
-        return None if any(picture is None for picture in found) else _stacked(found)
+        return None if not found or any(picture is None for picture in found) else found
 
 
 def _stream_frames(path: str, fps: float, w: int, h: int, options=(),
@@ -390,7 +405,7 @@ def _windows(path, spans, n, win, w, h, rotation, times_of=None, max_side=0):
         lacks = _needed_only(path, every) and not _needed_only(path, step)
         return None if lacks else _Stills(step, max_side), step
 
-    def sought(t0: float, t1: float) -> np.ndarray | None:
+    def sought(t0: float, t1: float) -> list[np.ndarray] | None:
         with suppress(Exception):  # The frames of the span can be used all the same.
             return extract_stills(path, times_of(t0, t1), max_side, rotation) if times_of else None
 
@@ -409,7 +424,7 @@ def _windows(path, spans, n, win, w, h, rotation, times_of=None, max_side=0):
         def there(t0: float) -> bool:
             return not on_grid(t0) or stills.there(round((t0 + win) / step))
 
-        def pictures(t0: float, t1: float) -> np.ndarray | None:
+        def pictures(t0: float, t1: float) -> list[np.ndarray] | None:
             return (stills.take(round(t0 / step), round(win / step)) if on_grid(t0)
                     else sought(t0, t1))
 
