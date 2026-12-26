@@ -1019,7 +1019,7 @@ def test_the_segments_of_a_copy_elsewhere_are_read_from_a_file_that_fits_them(tm
     if case == "both named, the holder is another file":
         holder.write_text("another")
 
-    store = types.SimpleNamespace(segments=lambda: [dict(r) for r in stored])
+    store = types.SimpleNamespace(table_name="segments_mock", segments=lambda: [dict(r) for r in stored])
     folder = tmp_path if case.startswith("both named") else here.parent
     logged = []
     videos = _indexed_videos(manifest, store, folder, logged.append, may_be_empty=True)
