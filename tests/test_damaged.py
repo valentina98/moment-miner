@@ -1,0 +1,79 @@
+"""Clips across a place in the middle of a video that cannot be decoded."""
+import subprocess
+
+import pytest
+
+from moment_miner.export import Encode, export_clip, join_project, write_project
+
+from .conftest import requires_ffmpeg
+
+pytestmark = requires_ffmpeg
+WAYS = {"default": {}, "no-smart": {"smart": False}, "re-encode": {"encode": Encode()}}
+
+
+@pytest.fixture(scope="module")
+def videos(tmp_path_factory):
+    """`plain`, 10 s, and `held`, in which one picture is held for 2 s; beside each
+    a `_damaged` one, with zeros from 40 % of the file on."""
+    folder = tmp_path_factory.mktemp("videos")
+
+    def ffmpeg(*args):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True, cwd=folder)
+
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=duration=10:size=320x240:rate=25,noise=alls=20",
+           "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-b:v", "2M", "plain.mp4")
+    ffmpeg("-i", "plain.mp4", "-vf", "select='not(between(t,4,6))'", "-fps_mode", "vfr",
+           "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-b:v", "2M", "held.mp4")
+    for name in ("plain", "held"):
+        ffmpeg("-i", f"{name}.mp4", "-c", "copy", f"{name}.mkv")
+        for suffix in (".mp4", ".mkv"):
+            data = bytearray((folder / (name + suffix)).read_bytes())
+            at, long = int(len(data) * .4), int(len(data) * .15)
+            data[at:at + long] = bytes(long)
+            (folder / f"{name}_damaged{suffix}").write_bytes(data)
+    return folder
+
+
+@pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
+@pytest.mark.parametrize("way", WAYS)
+def test_a_clip_across_a_damaged_place_is_refused(videos, tmp_path, way, suffix):
+    if way == "default":
+        pytest.importorskip("smartcut")
+    video = str(videos / f"plain_damaged{suffix}")
+    with pytest.raises(RuntimeError):
+        export_clip(video, 3.0, 7.0, str(tmp_path / f"across{suffix}"), **WAYS[way])
+    assert not list(tmp_path.iterdir())
+    # Nor may it end in the damaged place.
+    with pytest.raises(RuntimeError):
+        export_clip(video, 3.0, 5.0, str(tmp_path / f"into{suffix}"), **WAYS[way])
+    assert not list(tmp_path.iterdir())
+    # The parts beside it are there.
+    for start, end in ((0.5, 2.5), (8.0, 9.5)):
+        export_clip(video, start, end, str(tmp_path / f"{start}{suffix}"), **WAYS[way])
+
+
+@pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
+@pytest.mark.parametrize("way", WAYS)
+def test_a_picture_that_is_held_is_no_damage(videos, tmp_path, way, suffix):
+    if way == "default":
+        pytest.importorskip("smartcut")
+    export_clip(str(videos / f"held{suffix}"), 3.0, 7.0, str(tmp_path / f"clip{suffix}"),
+                **WAYS[way])
+
+
+def test_the_message_names_the_place_and_the_way_out(videos, tmp_path):
+    with pytest.raises(RuntimeError, match=r"damaged between [34]\.\d\d and [56]\.\d\d s.*before "
+                                           "and after it"):
+        # A constant frame rate fills the gap with copies of the last picture.
+        export_clip(str(videos / "plain_damaged.mp4"), 3.0, 7.0, str(tmp_path / "clip.mp4"),
+                    encode=Encode(fps=30))
+
+
+def test_a_joined_video_is_refused_as_well(videos, tmp_path):
+    pytest.importorskip("smartcut")
+    project = videos / "joined.llc"
+    write_project(project, str(videos / "plain_damaged.mkv"),
+                  [{"start": 0.5, "end": 1.5, "name": ""}, {"start": 3.0, "end": 7.0, "name": ""}])
+    with pytest.raises(Exception, match="damaged between"):
+        join_project(project, tmp_path)
+    assert not list(tmp_path.iterdir())

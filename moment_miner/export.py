@@ -20,9 +20,9 @@ from .ffbin import ffmpeg_exe
 from .guard import WriteRefused, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
-from .probe import (BREAK_S, frames_around, has_picture, interlaced, keyframe_before,
-                    last_frame_end, last_packet, may_lack_its_end, picture_span, probe,
-                    seek_delay, unreadable_sound)
+from .probe import (BREAK_S, damaged, frames_around, has_picture, interlaced, keyframe_before,
+                    last_frame_end, last_packet, longest_gap, malformed, may_lack_its_end,
+                    packet_times, picture_span, probe, seek_delay, unreadable_sound)
 
 
 class NameTaken(click.ClickException):
@@ -140,12 +140,14 @@ def export_clip(
                                                    ("h265", ".avi")):
             out = str(Path(out).with_suffix(".mp4"))
     with _new_clip(out, note) as part:
+        said = ""
         if encode:
-            _reencode(path, start, end, part, encode, source, codec, rotation)
+            said = _reencode(path, start, end, part, encode, source, codec, rotation)
         elif smart:
             smart_cut(path, [(start, end)], part, rotation)
         else:
             _stream_copy(path, start, end, part, rotation)
+        _check_undamaged(path, [(start, end)], part, said)
     return out, start, end
 
 
@@ -170,6 +172,24 @@ def _check_there(path: str, end: float) -> None:
             return
     raise RuntimeError("the end of the video's file is missing, and this part with it; "
                        "copy the video again")
+
+
+def _check_undamaged(path: str, spans: list[tuple[float, float]], out: str,
+                     complaints: str = "") -> None:
+    """Refuse the clip `out` when a place in the middle of its `spans` is damaged:
+    it lacks the picture there, and looks like any other until it is played.
+    `complaints` are those of the encoding. The spans are decoded only when
+    something about the clip is suspicious."""
+    times = packet_times(out)
+    asked = min(times, default=0.0) + sum(end - start for start, end in spans)
+    before, after = longest_gap([*times, asked])
+    if not (complaints.strip() or after - before > BREAK_S or malformed(out)):
+        return
+    offset = probe(path)["start_time"]
+    for start, end in spans:
+        if place := damaged(path, start, end, offset):
+            raise RuntimeError("the video is damaged between {:.2f} and {:.2f} s, and the clip "
+                               "would lack that; cut the parts before and after it".format(*place))
 
 
 @contextmanager
@@ -738,8 +758,9 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
 
 
 def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
-              source: dict, codec: str, rotation: int | None = None) -> None:
-    """The clip encoded again with ffmpeg, from the exact start frame.
+              source: dict, codec: str, rotation: int | None = None) -> str:
+    """The clip encoded again with ffmpeg, from the exact start frame. Returns
+    what ffmpeg complained of on the way.
 
     Both ends are exact because ffmpeg starts to decode ahead of the keyframe
     before `start` and drops what precedes `start`, apart from a frame that is
@@ -855,6 +876,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         begins = math.inf if keyframe is None else following - start
     _check_picture(out, begins, end - start, encode.fps or source["fps"],
                    encode.audio and source["has_audio"])
+    return result.stderr
 
 
 def shift_timecode(timecode: str, fps: float, seconds: float) -> str:
@@ -1078,6 +1100,7 @@ def join_project(project: str | Path, out_dir: str | Path, find=None,
         try:
             _check_there(video, parts[-1][1])
             smart_cut(video, parts, part, rotation(video))
+            _check_undamaged(video, parts, part)
         except Exception as e:
             raise click.ClickException(f"{on_host(project)}: {e}") from e
     return out, video, parts
