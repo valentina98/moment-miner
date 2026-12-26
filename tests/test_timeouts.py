@@ -1,4 +1,7 @@
+import os
 import shutil
+import subprocess
+import sys
 import time
 import types
 
@@ -128,6 +131,27 @@ def test_a_call_that_stops_writing_is_killed(tmp_path, monkeypatch):
     with pytest.raises(ffbin.FFmpegTimeout, match="wrote nothing"):
         ffbin.run_while_growing(["sh", "-c", f"echo x > {out}; exec sleep 60"], out)
     assert time.monotonic() - t < 5
+
+
+def test_a_stopped_mm_leaves_no_ffmpeg_working(tmp_path):
+    pid, out = tmp_path / "pid", tmp_path / "out.bin"
+    script = tmp_path / "ffmpeg"
+    script.write_text(f"#!/bin/sh\necho $$ > {pid}.part; mv {pid}.part {pid}\nexec sleep 60\n")
+    script.chmod(0o755)
+    mm = subprocess.Popen([sys.executable, "-c", (
+        "import signal\nfrom moment_miner import ffbin\n"
+        "signal.signal(signal.SIGTERM, signal.default_int_handler)\n"
+        f"ffbin.run_while_growing([{str(script)!r}], {str(out)!r})")], stderr=subprocess.DEVNULL)
+    try:
+        end = time.monotonic() + 30
+        while not pid.exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        mm.terminate()
+        mm.wait(timeout=30)
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid.read_text()), 0)
+    finally:
+        mm.kill()
 
 
 @requires_ffmpeg
