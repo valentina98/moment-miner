@@ -49,6 +49,9 @@ HOST_PATHS = -e MM_HOST_PATHS="/videos=$(abspath $(VIDEOS))$(if $(OUT),;/out=$(a
 OUT_OPT = $(if $(OUT),-o $(abspath $(OUT)),)
 LABELS_OPT = $(call no_space,LABELS)$(if $(LABELS),--labels $(abspath $(LABELS)),)
 PORT     ?= 7700
+# Who can reach `serve`, which asks for no password: this computer only.
+# LISTEN=0.0.0.0 opens it to everyone in the network.
+LISTEN   ?= 127.0.0.1
 # Left empty, these leave the option to PROFILE or to the command's own default.
 TEMPLATE ?=
 CAPTION_MODEL ?=
@@ -181,7 +184,7 @@ probe: image
 	$(call no_space,PROMPTS)$(if $(filter jev,$(RANKER)),$(RUN) $(ASK),$(RUN_NO_KEYS)) -v "$(abspath $(PROMPTS))":/prompts.txt:ro $(IMAGE) probe /prompts.txt --axis $(AXIS) --ranker $(RANKER) -k $(K) $(PROFILE_OPT) $(ARGS)
 
 serve: image
-	$(RUN_NO_KEYS) -p $(PORT):$(PORT) $(IMAGE) serve --host 0.0.0.0 --port $(PORT) $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) -p $(LISTEN):$(PORT):$(PORT) $(IMAGE) serve --host 0.0.0.0 --port $(PORT) $(PROFILE_OPT) $(ARGS)
 
 shell: dev-image
 	$(RUN) -it --entrypoint bash $(IMAGE):dev

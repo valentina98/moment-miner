@@ -87,7 +87,7 @@ For the others, and to see every option, open a shell in the container with `mak
 
 A paid command needs an API key, `--allow-paid` and a limit, `--paid-budget-usd`. The key is `ANTHROPIC_API_KEY` for the default model, `OPENAI_API_KEY` with `--model gpt-6-luna` (`--rerank-model gpt-6-luna` for a search), or `TYPESAFE_API_KEY` for `--ranker jev`. It says what it will buy and waits for a yes; `--yes` skips the question. `mm search --rerank` spends about $0.0005 with the default model and does not ask. For `make`, keys go into the file `.env`: `cp .env.example .env`, then write yours into it.
 
-`make serve` answers on port 7700: `curl "localhost:7700/search?q=kong+vault&k=5"`. `k` goes up to 100. It asks for no password and listens to the whole network, so run it only where you trust everyone.
+`make serve` answers on port 7700: `curl "localhost:7700/search?q=kong+vault&k=5"`. `k` goes up to 100. Only your computer can reach it. It asks for no password, so `LISTEN=0.0.0.0`, which opens it to everyone in the network, is only for a network you trust.
 
 ## Profiles
 
