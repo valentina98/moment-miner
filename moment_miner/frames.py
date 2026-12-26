@@ -16,6 +16,7 @@ import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe, ffprobe_exe
+from .probe import keyframe_before, probe
 
 # Keep the short side at or above the embedding processor's input: SigLIP2-256
 # resizes to a flat 256x256 with no crop, so a 180-row raster is upsampled 1.42x
@@ -70,6 +71,27 @@ def _needed_only(path: str, every: float) -> list[str]:
     return ["-skip_frame", "noref"] if _longest_hole(path) <= every / 5 else []
 
 
+# MPEG files have no index, so that a seek can land on the keyframe after the time it is given.
+WITHOUT_INDEX = {".ts", ".mts", ".m2ts", ".mpg", ".mpeg"}
+_start_time = functools.lru_cache(maxsize=256)(lambda path: probe(path)["start_time"])
+
+
+def _from(path: str, t: float, seconds: float | None = None) -> tuple[list[str], str]:
+    """ffmpeg's options to read `path` from `t` on, up to `seconds` of it, in front of
+    its `-i`, and what its filters have to begin with."""
+    if Path(path).suffix.lower() not in WITHOUT_INDEX:
+        return ["-ss", f"{t:.3f}", *(["-t", f"{seconds:.3f}"] if seconds else [])], ""
+    # A second of room makes it the keyframe before `t` at the latest, and the filter
+    # drops what comes too early. Without -copyts ffmpeg shifts the times of a file
+    # whose sound is left out. They count from the file's start, but the seek from 0.
+    start = _start_time(path)
+    seek = max(0.0, keyframe_before(path, t, start, lookback=3.0) - 1)
+    at = t + start - 0.001
+    end = f":end={at + seconds:.6f}" if seconds else ""
+    return (["-copyts", *(["-ss", f"{seek:.3f}"] if seek else [])],
+            f"trim=start={at:.6f}{end},setpts=PTS-{at:.6f}/TB,")
+
+
 def extract_frames(
     path: str, t0: float, t1: float, n: int = 8,
     w: int = FRAME_W, h: int = FRAME_H, rotation: int | None = None,
@@ -79,12 +101,13 @@ def extract_frames(
     `rotation` here and below: see `Manifest.rotation`. `stills` takes in the
     pictures it asks for from the same decoding."""
     dur = max(t1 - t0, 0.1)
+    seek, first = _from(path, t0, dur)
     proc = ffbin.run(
         [ffmpeg_exe(), "-v", "error", *_needed_only(path, dur / n),
-         "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}",
-         *ffbin.turn(rotation), "-i", path, "-vf", f"fps={n / dur:.6f},scale={w}:{h}",
+         *seek, *ffbin.turn(rotation), "-i", path,
+         "-vf", f"{first}fps={n / dur:.6f},scale={w}:{h}",
          "-frames:v", str(n), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
-         *(stills.options if stills else ())],
+         *(stills.options(first) if stills else ())],
         capture_output=True, check=True, pass_fds=stills.pass_fds if stills else (),
     )
     buf = np.frombuffer(proc.stdout, np.uint8)
@@ -133,9 +156,10 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
     """The frame at `t` as a PPM file. `changed`, the time of the file, keeps a
     still of another file apart. Without a frame it is an EOFError, which is not
     kept: `t` is past the last one, or a drive gave nothing for a moment."""
+    seek, first = _from(path, float(t))
     ppm = ffbin.run(
-        [ffmpeg_exe(), "-v", "error", *options, "-ss", t, "-i", path,
-         "-vf", _fitted(max_side), "-frames:v", "1", *_AS_PPM, "-"],
+        [ffmpeg_exe(), "-v", "error", *options, *seek, "-i", path,
+         "-vf", first + _fitted(max_side), "-frames:v", "1", *_AS_PPM, "-"],
         capture_output=True, check=True,
     ).stdout
     if not ppm:
@@ -149,7 +173,7 @@ def _last_picture(path: str, t: float, max_side: int, options: list[str]) -> byt
         out = Path(folder) / "last.ppm"
         # Without the accurate seek ffmpeg gives all frames from the last keyframe on.
         ffbin.run(
-            [ffmpeg_exe(), "-v", "error", *options, "-noaccurate_seek", "-ss", f"{t:.3f}", "-i", path,
+            [ffmpeg_exe(), "-v", "error", *options, "-noaccurate_seek", *_from(path, t)[0], "-i", path,
              "-an", "-vf", _fitted(max_side), "-fps_mode", "passthrough",
              "-f", "image2", "-update", "1", "-c:v", "ppm", "-pix_fmt", "rgb24", str(out)],
             capture_output=True, check=True)
@@ -204,19 +228,11 @@ class _Stills:
         self._step = step
         # A picture is the first frame that is not before its time. The
         # millisecond is what the times are rounded by.
-        could_be_one = (f"settb=1/1000000,select='not(n)+gt(floor((t+0.001)/{step:.9f}-0.5),"
-                        f"floor((prev_t-0.001)/{step:.9f}-0.5))'")
-        as_they_come = ["-fps_mode", "passthrough", "-enc_time_base", "1:1000000"]
+        self._could_be_one = (f"settb=1/1000000,select='not(n)+gt(floor((t+0.001)/{step:.9f}-0.5),"
+                              f"floor((prev_t-0.001)/{step:.9f}-0.5))'")
+        self._max_side = max_side
         pictures, into_pictures = os.pipe()
         times, into_times = os.pipe()
-        self.options = [
-            "-vf", f"{could_be_one},{_fitted(max_side)}", *as_they_come, *_AS_PPM,
-            f"pipe:{into_pictures}",
-            # ffmpeg stretches every picture to the shape of the first one. Here it
-            # does not, and one column more gives 640x360 and 360x640 another size.
-            "-an", "-autoscale", "0",
-            "-vf", f"{could_be_one},{_fitted(max_side)}:flags=neighbor,format=gray,pad=iw+1",
-            *as_they_come, "-f", "framecrc", f"pipe:{into_times}"]
         self.pass_fds = (into_pictures, into_times)
         self._open = True
         self._arrived = queue.SimpleQueue(), queue.SimpleQueue()
@@ -226,6 +242,19 @@ class _Stills:
         self._ended = False
         for out, read, arrived in zip((times, pictures), (_read_time, _read_ppm), self._arrived):
             threading.Thread(target=self._receive, args=(out, read, arrived), daemon=True).start()
+
+    def options(self, first: str = "") -> list[str]:
+        """What ffmpeg is told to write besides the frames; `first`: see `_from`."""
+        into_pictures, into_times = self.pass_fds
+        shown = f"{first}{self._could_be_one},{_fitted(self._max_side)}"
+        as_they_come = ["-fps_mode", "passthrough", "-enc_time_base", "1:1000000"]
+        return [
+            "-vf", shown, *as_they_come, *_AS_PPM, f"pipe:{into_pictures}",
+            # ffmpeg stretches every picture to the shape of the first one. Here it
+            # does not, and one column more gives 640x360 and 360x640 another size.
+            "-an", "-autoscale", "0",
+            "-vf", f"{shown}:flags=neighbor,format=gray,pad=iw+1",
+            *as_they_come, "-f", "framecrc", f"pipe:{into_times}"]
 
     @staticmethod
     def _receive(out: int, read, arrived: queue.SimpleQueue) -> None:
@@ -297,7 +326,7 @@ def _stream_frames(path: str, fps: float, w: int, h: int, options=(),
         [ffmpeg_exe(), "-v", "error", *options, "-i", path,
          "-vf", f"fps={fps:.6f},scale={w}:{h}",
          "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
-         *(stills.options if stills else ())],
+         *(stills.options() if stills else ())],
         stdin=ffbin.NO_INPUT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         pass_fds=stills.pass_fds if stills else (),
     )
