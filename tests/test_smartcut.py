@@ -237,7 +237,8 @@ def test_a_cut_that_stops_midway_leaves_no_file(tmp_path, monkeypatch, stop):
 
     monkeypatch.setattr(export, "smart_cut", half_written)
     monkeypatch.setattr(export, "may_lack_its_end", lambda _: False)
-    with pytest.raises(type(stop)):
+    monkeypatch.setattr(export, "_check_size", lambda *_: None)
+    with pytest.raises(type(stop), match=str(stop)):
         export_clip(str(tmp_path / "src.mp4"), 1.0, 2.0, str(tmp_path / "clip.mp4"))
     assert list(tmp_path.iterdir()) == []
 
