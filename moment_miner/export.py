@@ -627,7 +627,12 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
     _complete_cutter(VideoCutter)
 
     media_container.av_open = _open_known
-    container = media_container.MediaContainer(path)
+    try:
+        container = media_container.MediaContainer(path)
+    except OSError as e:
+        raise RuntimeError(f"smart cut failed: it cannot read this file to its end ({e.strerror}), "
+                           "as when a place in it is damaged; try single clips with --no-smart "
+                           "or --re-encode") from e
     container.av_container = container.av_container.of
 
     def exact(t: float) -> Fraction:
