@@ -630,10 +630,12 @@ def caption_indexed(
             by_path = _indexed_videos(manifest, store, folder, log, may_be_empty=True)
         feeds_search = feeds_search and caption_set == cache.search_set
         # A segment that `mm index --window` gave another end meanwhile has no caption.
+        # Of those with a part missing, an earlier run can have stored the caption.
+        stored = batches.bought | batches.incomplete
         if not unwritable:
             outdated = {r["id"] for rows in by_path.values() for r in rows
-                        if r["id"] in batches.bought and cache.get(r) is None}
-        done |= (batches.bought | batches.no_frames) - outdated
+                        if r["id"] in stored and cache.get(r) is None}
+        done |= (stored | batches.no_frames) - outdated
         here = {r["id"] for rows in by_path.values() for r in rows}
         if feeds_search and (elsewhere := len(batches.bought - here)):
             log(f"{elsewhere} of the captions belong to videos outside {on_host(folder)}: "
