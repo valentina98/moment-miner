@@ -22,7 +22,8 @@ from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
 from .probe import (BREAK_S, damaged, frames_around, has_picture, interlaced, keyframe_before,
                     last_frame_end, last_packet, longest_gap, malformed, may_lack_its_end,
-                    packet_times, picture_span, probe, seek_delay, unreadable_sound)
+                    packet_times, picture_sizes, picture_span, probe, seek_delay,
+                    unreadable_sound)
 
 
 class NameTaken(click.ClickException):
@@ -144,6 +145,7 @@ def export_clip(
         if encode:
             said = _reencode(path, start, end, part, encode, source, codec, rotation)
         elif smart:
+            _check_size(path, [(start, end)])
             smart_cut(path, [(start, end)], part, rotation)
         else:
             _stream_copy(path, start, end, part, rotation)
@@ -172,6 +174,35 @@ def _check_there(path: str, end: float) -> None:
             return
     raise RuntimeError("the end of the video's file is missing, and this part with it; "
                        "copy the video again")
+
+
+def _indexed(source: dict) -> bool:
+    """Whether a seek finds the keyframe before a time, as in every file but an
+    MPEG-TS or MPEG-PS."""
+    return not source["container"].startswith("mpeg")
+
+
+def _size(path: str, start: float, end: float, source: dict) -> tuple[int, int]:
+    """The size of the picture in this part, which a TV recording or a shared
+    screen can change on the way. Refuses a part in which it does: a clip has one."""
+    sizes = picture_sizes(path, start, end, source["start_time"], _indexed(source))
+    if len(sizes) > 1:
+        (_, *before), (t, *after) = sizes[:2]
+        raise RuntimeError("the picture changes its size from {}x{} to {}x{} at {:.3f} s; cut the "
+                           "parts before and after that on their own".format(*before, *after, t))
+    return sizes[0][1:] if sizes else (source["width"], source["height"])
+
+
+def _check_size(path: str, spans: list[tuple[float, float]]) -> None:
+    """Refuse a cut that smartcut would give another size: it encodes in that of
+    the video's start."""
+    source = probe(path)
+    for start, end in spans:
+        size = _size(path, start, end, source)
+        if size != (source["width"], source["height"]):
+            raise RuntimeError("the picture is {}x{} here and {}x{} at the video's start, which the "
+                               "default cut cannot do; cut single clips with --re-encode, or with "
+                               "--no-smart".format(*size, source["width"], source["height"]))
 
 
 def _check_undamaged(path: str, spans: list[tuple[float, float]], out: str,
@@ -848,6 +879,15 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         filters.append("scale=interl=1")
     if encode.size:
         filters.append("scale={}:{}".format(*encode.size))
+    size = _size(path, start, end, source)
+    # A second more, because in an MKV with B-frames ffmpeg seeks a little further back.
+    ahead = picture_sizes(path, max(0.0, seek - 1), start, offset, _indexed(source))
+    if {size} != {(source["width"], source["height"]), *(s[1:] for s in ahead)}:
+        # ffmpeg gives the clip the size of the first frame it decodes, which can
+        # be one from before `start`. Where nobody turned the video, it has turned
+        # the picture by now as the file says.
+        turned = rotation is None and source["rotation"] % 180
+        filters.insert(0, "scale={}:{}".format(*(size[::-1] if turned else size)))
     cmd += ["-vf", ",".join(filters)]
     if encode.fps:
         cmd += ["-r", f"{encode.fps:g}"]
@@ -1098,6 +1138,7 @@ def join_project(project: str | Path, out_dir: str | Path, find=None,
     with _new_clip(out, note) as part:
         try:
             _check_there(video, parts[-1][1])
+            _check_size(video, parts)
             smart_cut(video, parts, part, rotation(video))
             _check_undamaged(video, parts, part)
         except Exception as e:
