@@ -664,7 +664,7 @@ def test_a_video_whose_segments_could_not_be_stored_is_indexed_again(indexable, 
     """Also when another model indexes it in between."""
     manifest, store, be, video = indexable
     index_pending(manifest, store, be, use_asr=False, log=lambda *_: None)
-    manifest.reset(Path(video).parent, "other")
+    manifest.reset(Path(video).parent, be.name)
 
     def full(rows):
         raise OSError("No space left on device")
