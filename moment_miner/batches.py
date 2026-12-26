@@ -68,6 +68,10 @@ class Batches:
         """Before `add`; `buy` does it itself."""
         self.backend, self.log, self.answered = backend, log, answered
         self.conn.executescript(_SCHEMA)
+        if "first_kept" not in [c["name"] for c in self.conn.execute("PRAGMA table_info(batched)")]:
+            raise RuntimeError(
+                f"{on_host(self.cache.path)}: its table `batched` has no column `first_kept`, so this "
+                "version cannot note a batch in it. Nothing was sent.")
 
     def on_the_way(self, without: tuple[str, ...] = ()) -> dict[str, float]:
         """The segments whose captions are bought but not here yet: `t1` by id,
@@ -291,6 +295,10 @@ class Batches:
             if not filled and why != CANCELED and r["id"] in self.once_more:
                 self.again.append(self.once_more[r["id"]])
                 if text and self.cache.get(r) is None:
+                    # Committed with the caption: a run stopped before it forgets
+                    # the batch reads it again, and knows its own caption then.
+                    self.conn.execute("UPDATE batched SET first_kept = 1 WHERE batch = ?"
+                                      " AND request = ?", (batch, request))
                     self._store(r, text, axes, filled)
             elif r["id"] in self.incomplete and not text:
                 pass  # The first reply stays.
