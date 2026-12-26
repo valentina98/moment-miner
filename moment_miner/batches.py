@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS batched (
     model TEXT NOT NULL,
     axes TEXT NOT NULL,
     most_usd REAL NOT NULL,
+    first_kept INTEGER NOT NULL,  -- 1: asked for a second time, and the first answer is stored
     PRIMARY KEY (batch, request)
 );
 """
@@ -123,6 +124,9 @@ class Batches:
             if batches:
                 log(f"{len(batches)} captions are on the way in {len(set(batches))} batch(es) and "
                     "will be paid for: --batch without --force fetches them")
+            if final := self.incomplete - set(self.on_the_way()):
+                log(f"{len(final)} captions are stored with a part missing: only `mm caption "
+                    "--force` buys them again")
         if self.lost:
             raise RuntimeError("; ".join(f"{b} cannot be read: {why}" for b, why in self.lost.items())
                                + ". Use the API key it was sent with, or give it up with "
@@ -221,9 +225,10 @@ class Batches:
         try:
             with self.conn:
                 self.conn.executemany(
-                    "INSERT INTO batched VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO batched VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     [(batch, str(i), self.cache.caption_set, r["id"], r["t0"], r["t1"], stills,
-                      self.backend.name, ",".join(self.backend.axes), usd)
+                      self.backend.name, ",".join(self.backend.axes), usd,
+                      r["id"] in self.incomplete)
                      for i, (r, stills, _, usd) in enumerate(chunk)])
                 # Committed with the batch, and all at once: a run that stops
                 # then goes on without --force.
@@ -274,6 +279,9 @@ class Batches:
         for request, message, why in self.backend.batch_replies(batch, model):
             r = rows[request]
             axes = tuple(r["axes"].split(","))
+            if r["first_kept"] and r["id"] not in self.incomplete:  # by an earlier run
+                self.incomplete.add(r["id"])
+                self.backend.unfilled += 1
             if message and self.answered:
                 self.answered(r["stills"])
             text = None if why else reply_text(message)
@@ -286,7 +294,8 @@ class Batches:
                     self._store(r, text, axes, filled)
             elif r["id"] in self.incomplete and not text:
                 pass  # The first reply stays.
-            elif text is not None and (filled or self.last_round or r["id"] in self.second_ask):
+            elif text is not None and (filled or self.last_round or r["id"] in self.second_ask
+                                       or r["id"] in self.incomplete):
                 self._store(r, text, axes, filled)
                 stored += 1
             else:

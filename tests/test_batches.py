@@ -217,6 +217,7 @@ def test_incomplete_captions_are_kept_when_the_budget_ends_before_the_second_ask
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
                  "--paid-budget-usd", "0.0045")
     assert result.exit_code == 1 and "--paid-budget-usd is used up" in result.output
+    assert "2 captions are stored with a part missing: only `mm caption --force`" in result.output
     assert len(api.sent) == 2 and len(_fts(store, "flip")) == 2
     again = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert again.exit_code == 0 and "'captioned': 0, 'reused': 2" in again.output
@@ -254,15 +255,18 @@ def test_an_incomplete_caption_is_kept_when_its_stills_cannot_be_read_again(
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("second, action, unfilled", [
+    (_succeeded(CAPTION), "kong vault", 0), (_succeeded("wall spin"), "wall spin", 2),
+    ({"type": "expired"}, "wall flip", 2)])
 def test_a_run_stopped_during_the_second_ask_keeps_the_first_answer_until_it_comes(
-        tmp_path, synthetic_video, monkeypatch, api):
+        tmp_path, synthetic_video, monkeypatch, api, second, action, unfilled):
     _indexed(tmp_path, synthetic_video)
 
     def answer(n):
         api.ended = n < 2  # The second ask is still on its way when the run waits for it.
         if n == 2:  # Stored already, because a run that is killed stores nothing more.
             assert {r["action"] for r in _values(tmp_path)} == {"wall flip"}
-        return _succeeded("wall flip" if n < 2 else CAPTION)
+        return _succeeded("wall flip") if n < 2 else second
 
     api.answer = answer
     _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
@@ -270,8 +274,8 @@ def test_a_run_stopped_during_the_second_ask_keeps_the_first_answer_until_it_com
     assert {r["action"] for r in _values(tmp_path)} == {"wall flip"}
     api.ended = True
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
-    assert result.exit_code == 0, result.output
-    assert {r["action"] for r in _values(tmp_path)} == {CAPTION.split(",")[0]}
+    assert result.exit_code == 0 and f"'unfilled': {unfilled}" in result.output, result.output
+    assert {r["action"] for r in _values(tmp_path)} == {action}
     assert len(api.sent) == 4
 
 
@@ -601,7 +605,7 @@ def test_what_is_on_the_way_is_kept_by_caption_set(tmp_path, monkeypatch):
     assert b.on_the_way() == {}
     cache.conn.executescript(batches._SCHEMA)
     with contextlib.closing(cache.conn), cache.conn:
-        cache.conn.execute("INSERT INTO batched VALUES ('m', '0', 'a', 'v:0.0', 0, 8, 8, 'x', 'y', 0.1)")
+        cache.conn.execute("INSERT INTO batched VALUES ('m', '0', 'a', 'v:0.0', 0, 8, 8, 'x', 'y', 0.1, 0)")
         assert b.on_the_way() == {"v:0.0": 8}
         assert batches.Batches(CaptionCache(tmp_path, "b")).on_the_way() == {}
         # A batch lost now is still charged to the run that sent it.
@@ -613,7 +617,7 @@ def test_what_is_on_the_way_is_kept_by_caption_set(tmp_path, monkeypatch):
         # What another run sends counts at once.
         cache.conn.commit()
         with contextlib.closing(sqlite3.connect(cache.path)) as other, other:
-            other.execute("INSERT INTO batched VALUES ('n', '0', 'a', 'v:8.0', 8, 16, 8, 'x', 'y', 0.2)")
+            other.execute("INSERT INTO batched VALUES ('n', '0', 'a', 'v:8.0', 8, 16, 8, 'x', 'y', 0.2, 0)")
         assert b._left() == pytest.approx(0.7)
         b.forget("n")
         assert b._left() == 0.9
@@ -621,7 +625,7 @@ def test_what_is_on_the_way_is_kept_by_caption_set(tmp_path, monkeypatch):
         # this one learns that it has ended or after.
         for ended in (True, False):
             cache.conn.execute(
-                "INSERT OR REPLACE INTO batched VALUES ('m', '0', 'a', 'v:0.0', 0, 8, 8, 'x', 'y', 0.1)")
+                "INSERT OR REPLACE INTO batched VALUES ('m', '0', 'a', 'v:0.0', 0, 8, 8, 'x', 'y', 0.1, 0)")
             b.buy(types.SimpleNamespace(batch_ended=lambda batch: b.forget(batch) or ended), [], 1.0)
             assert b.on_the_way() == {} and not b.bought
 

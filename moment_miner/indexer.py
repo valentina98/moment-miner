@@ -577,8 +577,9 @@ def caption_indexed(
     to_buy, sent, replaced = captions_to_buy(cache, batches, wanted, ends, batch, force, drop_batch)
     if sent and not batch:
         log(_on_the_way(cache, sent))
-    # Bought during the indexing, with a part missing: asked for once more.
-    incomplete = [r for r in wanted if r["id"] in batches.incomplete]
+    # Stored during the indexing with a part missing: asked for once more.
+    second = {r["id"] for r in batches.again} & batches.incomplete
+    incomplete = [r for r in wanted if r["id"] in second]
     # The captions this run is to make, whether each has an older one, and which
     # are done: made, or without a frame to show.
     ids = {r["id"] for r in to_buy} | (set(sent) if batch else set())
