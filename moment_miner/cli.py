@@ -968,8 +968,8 @@ def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_
         if missing is None:
             missing = len(lacking() - coming)
         if missing:
-            left_out.append(f"{missing} segment(s) have no caption: the same command, or "
-                            "`mm caption`, buys them")
+            left_out.append(f"{missing} segment(s) have no caption: the same command" + (
+                " with --batch buys them" if coming else ", or `mm caption`, buys them"))
     finally:
         if paid:
             paid.record()
