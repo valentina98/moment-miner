@@ -42,6 +42,7 @@ def probe(path: str) -> dict:
         "video_duration": float(v.get("duration") or _duration_tag(v) or 0),
         # MPEG-TS timestamps do not start at 0.
         "start_time": float(info["format"].get("start_time") or 0),
+        "video_start": float(v.get("start_time") or info["format"].get("start_time") or 0),
         # When the camera was set. Reported, never depended on: a camera with
         # an unset clock writes a wrong time rather than none.
         "shot_at": (info["format"].get("tags") or {}).get("creation_time"),
