@@ -180,7 +180,8 @@ def _last_picture(path: str, t: float, max_side: int, options: list[str]) -> byt
         return out.read_bytes() if out.exists() else b""
 
 
-def extract_stills(path: str, times, max_side: int, rotation: int | None = None) -> list[np.ndarray]:
+def extract_stills(path: str, times, max_side: int, rotation: int | None = None,
+                   for_each: bool = False) -> list[np.ndarray]:
     """One RGB frame at each of `times`, (h, w, 3) uint8, upright and in
     the shape of the stored frame (non-square pixels are not stretched),
     shrunk only when a side is over `max_side`. A caption model takes any shape, so nothing is
@@ -190,9 +191,9 @@ def extract_stills(path: str, times, max_side: int, rotation: int | None = None)
     source, eight seeks into an 8 s window take 4.0 s and one pass over it
     4.7 s, and at fewer stills a second the gap grows. A time past the last frame yields nothing, so there
     can be fewer than `times`. When all are past it, the one still is the last frame, which is shown
-    until the video ends.
+    until the video ends; with `for_each` it stands for every time past it.
     """
-    out = []
+    out, past = [], 0
     options = (*_needed_only(path, min((b - a for a, b in zip(times, times[1:])), default=1.0)),
                *ffbin.turn(rotation))
     changed = os.stat(path).st_mtime_ns
@@ -200,10 +201,13 @@ def extract_stills(path: str, times, max_side: int, rotation: int | None = None)
         try:
             ppm = _still(path, changed, f"{t:.3f}", max_side, options)
         except EOFError:
+            past += 1
             continue
+        past = 0
         out.append(_read_ppm(io.BytesIO(ppm)))
-    if not out and (ppm := _last_picture(path, times[-1], max_side, ffbin.turn(rotation))):
-        out = [_read_ppm(io.BytesIO(ppm))]
+    more = past if for_each else int(not out)
+    if more and (ppm := _last_picture(path, times[-1], max_side, ffbin.turn(rotation))):
+        out += [_read_ppm(io.BytesIO(ppm))] * more
     return out
 
 

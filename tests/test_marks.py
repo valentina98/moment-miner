@@ -299,7 +299,7 @@ def test_requests_that_keep_failing_end_the_run(tmp_path, synthetic_video, monke
     from moment_miner.indexer import mark_indexed
 
     # 480 stills that no model looks at: decoding them takes two minutes.
-    monkeypatch.setattr(indexer, "extract_stills", lambda path, times, *_: np.zeros(
+    monkeypatch.setattr(indexer, "extract_stills", lambda path, times, *_, **__: np.zeros(
         (len(times), TILE_H, TILE_W, 3), np.uint8))
 
     class Down(Replies):
@@ -429,7 +429,7 @@ def test_a_still_that_does_not_decode_leaves_the_video_unmarked(tmp_path, synthe
     import moment_miner.indexer as indexer
 
     real = indexer.extract_stills
-    monkeypatch.setattr(indexer, "extract_stills", lambda *args: real(*args)[1:])
+    monkeypatch.setattr(indexer, "extract_stills", lambda *args, **kw: real(*args, **kw)[1:])
     manifest, store = _indexed(tmp_path, synthetic_video)
     backend = Replies("best 1-10")
     counts = indexer.mark_indexed(manifest, store, backend, synthetic_video.parent,
@@ -469,6 +469,25 @@ def test_the_tail_after_the_last_whole_second_gets_a_still(tmp_path, synthetic_v
     assert counts["errors"] == 0 and "11 stills" in backend.asked[0][2]
     marks = MarkStore(tmp_path / "data")
     assert marks.of(store.segments()[0]["video_id"]) == Mark(10.5, [(0.0, 10.0)], (10.0, 10.5))
+
+
+@requires_ffmpeg
+def test_the_seconds_after_the_last_picture_are_marked_from_it(tmp_path, synthetic_video):
+    """A slide show of five pictures, each shown for ten seconds."""
+    import subprocess
+
+    from moment_miner.indexer import mark_indexed
+
+    clip = tmp_path / "slides" / "a.mp4"
+    clip.parent.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc=duration=50:size=160x120:rate=1/10", "-c:v", "libx264", str(clip)],
+                   check=True, capture_output=True)
+    manifest, store = _indexed(tmp_path, clip)
+    backend = Replies("best 1-50")
+    counts = mark_indexed(manifest, store, backend, clip.parent,
+                          data_dir=tmp_path / "data", log=lambda *a: None)
+    assert counts["errors"] == 0 and "50 stills" in backend.asked[0][2]
 
 
 @requires_ffmpeg

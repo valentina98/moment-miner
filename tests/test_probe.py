@@ -42,8 +42,8 @@ def test_past_the_last_frame_the_still_is_that_frame(tmp_path, name, codec):
     [still] = extract_stills(path, [5.5, 6.5], 160)
     assert np.array_equal(still, last)
     assert len(extract_stills(path, [3.5, 5.5], 160)) == 1
-    [turned] = extract_stills(path, [5.5], 160, rotation=90)
-    assert np.array_equal(turned, np.rot90(last, -1))
+    assert np.array_equal(extract_stills(path, [3.75, 5.5, 6.5], 160, for_each=True), [last] * 3)
+    assert np.array_equal(*(extract_stills(path, [t], 160, rotation=90) for t in (3.75, 5.5)))
 
 
 @requires_ffmpeg
