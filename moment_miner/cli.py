@@ -947,7 +947,7 @@ def index_and_caption(data_dir, folder, backend, model, allow_paid, paid_budget_
         elif not alongside.started:  # Nobody has said yes to buying any.
             if alongside.stopped:
                 left_out.append(f"no captions were bought: {alongside.stopped}")
-        elif lacking() or (batch and alongside.batches.rows()):
+        elif lacking() or (batch and (alongside.batches.rows() or alongside.batches.incomplete)):
             if paid:
                 paid.started = time.time()  # the indexing is no part of what captions take
             try:

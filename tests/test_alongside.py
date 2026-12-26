@@ -503,6 +503,27 @@ def test_incomplete_captions_are_kept_when_no_more_are_bought(
     assert "5 segment(s) have no caption" in result.output
 
 
+def test_an_incomplete_caption_of_a_video_that_was_not_indexed_is_kept(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    from moment_miner.captions import ClaudeCaptionBackend
+
+    monkeypatch.setattr(ClaudeCaptionBackend, "batch_request", (
+        lambda self, stills, span, real=ClaudeCaptionBackend.batch_request: (
+            real(self, stills, span)[0], 0.4)))
+    monkeypatch.setattr(batches, "POLL_S", 0)
+    api.answer = lambda n: _succeeded("only one part")
+    real = Manifest.mark_done
+
+    def fails(self, path, *args, **kwargs):
+        if path.endswith("long.mp4"):
+            raise RuntimeError("the index is gone")
+        return real(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(Manifest, "mark_done", fails)
+    _both(monkeypatch, tmp_path, archive, "--batch")
+    assert len(_captions(tmp_path)) == 7
+
+
 # --- profiles -------------------------------------------------------------
 
 def test_a_profile_for_the_two_commands_holds_for_both_at_once(archive, tmp_path, monkeypatch):

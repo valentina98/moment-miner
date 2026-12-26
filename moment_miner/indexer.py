@@ -577,6 +577,8 @@ def caption_indexed(
     to_buy, sent, replaced = captions_to_buy(cache, batches, wanted, ends, batch, force, drop_batch)
     if sent and not batch:
         log(_on_the_way(cache, sent))
+    # Bought during the indexing, with a part missing: asked for once more.
+    incomplete = [r for r in wanted if r["id"] in batches.incomplete]
     # The captions this run is to make, whether each has an older one, and which
     # are done: made, or without a frame to show.
     ids = {r["id"] for r in to_buy} | (set(sent) if batch else set())
@@ -598,12 +600,12 @@ def caption_indexed(
     for b in drop_batch:
         batches.forget(b)
     feeds_search = caption_set == cache.search_set
-    if batch and (to_buy or sent):
+    if batch and (to_buy or sent or incomplete):
         if index_lock:
             index_lock.release()
         try:
-            batches.buy(caption_backend, to_buy, stills_per_second, replaced=replaced,
-                        log=log, answered=answered, rotation=rotation)
+            batches.buy(caption_backend, to_buy + incomplete, stills_per_second,
+                        replaced=replaced, log=log, answered=answered, rotation=rotation)
         except RuntimeError as e:
             # Raised at the end: what has been fetched goes into the index first.
             refused = e
