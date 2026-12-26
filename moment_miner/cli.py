@@ -167,6 +167,32 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
     Never captions and never spends: `mm caption` does that. A video that was
     renamed or moved is not indexed again, and keeps its captions.
     """
+    _alone(data_dir, "index")
+    if left_out := _index(data_dir, folder, backend, window, stride, asr, asr_model,
+                          speech_language, reindex, estimate, skip, max_duration, yes):
+        raise click.ClickException("\n  ".join(["not everything was indexed:", *left_out]))
+
+
+def _log(msg):
+    """A line beside a progress bar. tqdm, not click.progressbar: click draws
+    nothing when stdout is not a terminal, and `make index` runs docker without
+    -t. Log lines still go through click.echo, which flushes; tqdm.write does
+    not, and a piped stdout would hold every line back until the run ends."""
+    from tqdm import tqdm
+
+    with tqdm.external_write_mode():
+        click.echo(msg)
+
+
+def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_language, reindex,
+           estimate, skip, max_duration, yes, alongside=None, confirm=None) -> list[str]:
+    """`mm index`; returns what could not be done, a sentence for each.
+
+    With `alongside`, a `CaptionsAlongside`, the captions are bought from the
+    same reading. `confirm(manifest, store, pending, other)` then asks the one
+    question of the run: `pending` holds (video id, path, seconds) of each video
+    to be indexed, and `other` says whether something else than captions, as
+    the speech of videos indexed earlier, needs a yes as well."""
     from tqdm import tqdm
 
     from .calibrate import add_indexed
@@ -174,7 +200,6 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
     from .embeddings import get_backend
     from .indexer import add_speech, index_pending, index_settings, refresh_segments
 
-    _alone(data_dir, "index")
     try:
         captions = CaptionCache(data_dir) if (data_dir / CAPTIONS_DB).exists() else None
     except RuntimeError as e:
@@ -196,8 +221,6 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
             f"no videos found under {on_host(folder)} -- is the drive mounted?")
     _follow_moved(manifest, counts, data_dir, folder)
     be = get_backend(backend)
-    if reindex:
-        manifest.reset(folder, be.name)
     excluded, hidden = counts.pop("excluded"), counts.pop("hidden")
     _forget(manifest, excluded, data_dir, "matches --skip")
     _forget(manifest, hidden, data_dir, "hidden, or deleted on its drive")
@@ -212,7 +235,8 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
     for parent, n in sorted(Counter(str(Path(p).parent) for p in skipped).items()):
         click.echo(f"skipped: {n} video(s) matching --skip in {on_host(parent)}")
     settings = index_settings(be.name, window, stride)
-    pending = [r for r in manifest.pending(settings, folder) if r["path"] not in gone]
+    pending = [r for r in (map(manifest.video, manifest.paths(folder)) if reindex
+                           else manifest.pending(settings, folder)) if r["path"] not in gone]
     store = SegmentStore(data_dir, be.name)
     # The status is one for all models: a video that failed with another one
     # can still hold segments of this one, and so can a new copy of a video.
@@ -228,7 +252,8 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
         again = [r for r in again if held.isdisjoint((r["path"], r["id"]))
                  or manifest.recorded_settings(r["path"], be.name)]
     kept = set()
-    if again and not _index_again(manifest, data_dir, be, again, settings, asr, estimate):
+    if again and not _index_again(manifest, data_dir, be, again, settings, asr, estimate,
+                                  ask=not confirm):
         kept = {r["id"] for r in again}
         pending = [r for r in pending if r["id"] not in kept]
         click.echo(f"left as is: {len(again)} video(s) indexed earlier")
@@ -243,33 +268,32 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
             and (max_duration is None or r["duration"] <= max_duration)}.values())
     # One whose speech failed was to have it, so it is tried again unasked.
     optional = [r for r in speechless if not r["error"]]
-    if optional and not yes and not _add_speech_too(optional):
+    if optional and not yes and not _add_speech_too(optional, ask=not confirm):
         click.echo(f"left without speech: {len(optional)} video(s) indexed earlier")
         speechless = [r for r in speechless if r["error"]]
     eta, segments, failed = (_estimate(manifest, data_dir, be, pending, window, stride, asr, max_duration)
                              if estimate and pending else (None, None, {}))
+    if confirm:
+        confirm(manifest, store, _lengths(manifest, pending, failed, max_duration),
+                bool(again or optional) and not yes)
+    if reindex:  # After the question, so that a no leaves the index as it is.
+        manifest.reset(folder, be.name)
     started = time.time()
-    # tqdm, not click.progressbar: click draws nothing when stdout is not a
-    # terminal, and `make index` runs docker without -t. Log lines still go
-    # through click.echo, which flushes; tqdm.write does not, and a piped
-    # stdout would hold every line back until the run ends.
-    def log(msg):
-        with tqdm.external_write_mode():
-            click.echo(msg)
-
     with tqdm(total=segments, unit="segment", disable=not pending, mininterval=1.0,
               dynamic_ncols=True) as bar:
         result = index_pending(
             manifest, store, be, use_asr=asr, asr_model=asr_model,
             speech_language=speech_language,
             captions=captions,
-            win=window, stride=stride, log=log, progress=bar.update,
+            win=window, stride=stride, log=_log, progress=bar.update,
             folder=folder,
             failed=failed,
             max_duration=max_duration,
             kept=kept,
-            timed=lambda segments, seconds: add_indexed(data_dir, be.name, segments, seconds),
+            timed=lambda segments, seconds: add_indexed(
+                data_dir, be.name, segments, seconds - (alongside.waited if alongside else 0)),
             gone=gone,
+            read=alongside and alongside.read,
         )
     minutes = (time.time() - started) / 60
     if speechless and not result["not_found"]:
@@ -306,8 +330,25 @@ def index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lang
         left_out.append(f"stopped, because the last {result['not_found']} video(s) cannot be found "
                         "any more -- is the drive still connected? The next `mm index` goes on "
                         "with them")
-    if left_out:
-        raise click.ClickException("\n  ".join(["not everything was indexed:", *left_out]))
+    return left_out
+
+
+def _lengths(manifest, pending, failed, max_duration) -> list[tuple[str, str, float]]:
+    """(video id, path, seconds) of the videos that the index pass will read."""
+    from .probe import probe
+
+    lengths = []
+    for row in pending:
+        path = row["path"]
+        # What the estimate has read. Without one, the file says it.
+        duration = manifest.video(path)["duration"]
+        if duration is None and path not in failed:
+            with suppress(Exception):  # The index pass says what is wrong with it.
+                duration = probe(path)["duration"]
+                manifest.note_length(path, duration)
+        if duration and (max_duration is None or duration <= max_duration):
+            lengths.append((row["id"], path, duration))
+    return lengths
 
 
 class _PaidRun:
@@ -330,8 +371,9 @@ class _PaidRun:
         self.counted = 0
         self.started = time.time()
 
-    def confirm(self, what: str, stills: list[int]):
-        """`stills` holds the number of them in each request to be sent."""
+    def confirm(self, what: str, stills: list[int], doing: str = "Spend"):
+        """`stills` holds the number of them in each request to be sent, `doing`
+        begins the question."""
         from .calibrate import load_rate
 
         rate = load_rate(self.data_dir, self.name(stills))
@@ -352,13 +394,13 @@ class _PaidRun:
                 takes = ", time not known"
             click.echo(f"estimate: {what}: {cost}{takes}, by what earlier runs here used")
             if usd > self.budget:
-                click.echo(f"that is over --paid-budget-usd {self.budget:g}: the run stops there, "
+                click.echo(f"that is over --paid-budget-usd {self.budget:g}: buying stops there, "
                            f"about {100 * self.budget / usd:.0f}% of the way")
         else:
             click.echo(f"estimate: {what}: cost not known, no earlier run like it here; "
                        "this one measures it")
         if not self.yes:
-            click.confirm(f"Spend up to ${self.budget:g}?", abort=True)
+            click.confirm(f"{doing} up to ${self.budget:g}?", abort=True)
         self.started = time.time()
 
     def answered(self, stills: int):
@@ -396,9 +438,10 @@ def _rate(data_dir, be, video):
     return rate
 
 
-def _index_again(manifest, data_dir, be, again, settings, asr, estimate) -> bool:
+def _index_again(manifest, data_dir, be, again, settings, asr, estimate, ask=True) -> bool:
     """Ask whether the videos in `again`, all indexed earlier, are to be
-    indexed under `settings` too: on an archive that takes hours."""
+    indexed under `settings` too: on an archive that takes hours. Without `ask`
+    this only names them, for a question that comes later."""
     from .indexer import windows
 
     reasons = Counter((manifest.why_pending(r, settings),
@@ -408,6 +451,8 @@ def _index_again(manifest, data_dir, be, again, settings, asr, estimate) -> bool
         click.echo(f"indexed earlier{' as an identical file elsewhere' if new_copy else ''}: "
                    f"{n} video(s) need indexing again ({reason})"
                    + (", which replaces the segments they have" if replaces else ""))
+    if not ask:
+        return True
     takes = ""
     if estimate:
         try:
@@ -423,11 +468,16 @@ def _index_again(manifest, data_dir, be, again, settings, asr, estimate) -> bool
                     "--yes indexes them again without asking")
 
 
-def _add_speech_too(videos) -> bool:
+def _add_speech_too(videos, ask=True) -> bool:
     """Ask whether to transcribe `videos`, all indexed without speech: speech
-    recognition is on by default, and on an archive it takes hours."""
+    recognition is on by default, and on an archive it takes hours. `ask` as in
+    `_index_again`."""
     minutes = sum(r["duration"] for r in videos) / 60
     click.echo(f"indexed without speech: {len(videos)} video(s), {minutes:.1f} min of video")
+    if not ask:
+        click.echo("their speech is added too, at about a minute per minute of video on a "
+                   "laptop's CPU; --no-asr leaves it out")
+        return True
     return _confirm("Add their speech, at about a minute per minute of video on a laptop's CPU? "
                     "No leaves them as they are and goes on with the others",
                     "--yes adds the speech without asking, --no-asr leaves it out",
@@ -709,27 +759,15 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
     --caption-set leaves it as it was. Captions are cached in the data
     folder, so a segment is never bought twice.
     """
-    from .captions import BATCH_SHARE, CaptionCache, get_caption_backend, model_price
     from .indexer import caption_indexed
 
-    if batch and not model.startswith("claude-"):
-        raise click.UsageError("--batch needs a Claude model")
     if drop_batch and not batch:
         raise click.UsageError("--drop-batch needs --batch")
-    try:
-        caption_backend = get_caption_backend(
-            model, allow_paid=allow_paid, prompt=caption_prompt,
-            paid_budget_usd=paid_budget_usd, data_dir=data_dir)
-    except (ValueError, OSError) as e:
-        # An unknown model or prompt, or a prompt file that cannot be read.
-        raise click.BadParameter(str(e), param_hint="--model / --caption-prompt") from e
+    caption_backend, paid = _caption_model(data_dir, model, allow_paid, paid_budget_usd,
+                                           caption_prompt, batch, yes)
     _alone(data_dir, "paid")
     index_lock = _alone(data_dir, "index")
     store = SegmentStore(data_dir, backend)
-    paid = None if model == "mock" else _PaidRun(
-        data_dir, caption_backend, lambda stills: f"{model} captions of {mode(stills)} stills",
-        paid_budget_usd, yes, lambda n: model_price(model, n),
-        share=BATCH_SHARE if batch else 1, takes="mostly within an hour" if batch else None)
     try:
         result = caption_indexed(
             Manifest(data_dir / "manifest.db"), store, caption_backend,
@@ -739,9 +777,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
             force=force, only_marked=only_marked, batch=batch, drop_batch=drop_batch,
             index_lock=index_lock, log=click.echo,
             confirm=paid and (lambda stills: paid.confirm(
-                f"{len(stills)} captions by {model} from {sum(stills)} stills"
-                + ("" if caption_set == CaptionCache(data_dir).search_set
-                   else f" for set {caption_set!r}, which search does not read"), stills)),
+                _what_is_bought(data_dir, caption_backend, caption_set, stills), stills)),
             answered=paid and paid.answered,
         )
     except click.Abort:
@@ -754,10 +790,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
         if paid:
             paid.record()
     click.echo(f"done: {result}")
-    click.echo(f"spent: ${caption_backend.spent_usd:.4f}")
-    if caption_set != (searched := CaptionCache(data_dir).search_set):
-        click.echo(f"set {caption_set!r} is kept in the cache only; search reads {searched!r} "
-                   f"until `mm caption-use {caption_set}`")
+    _say_spent(data_dir, caption_backend, caption_set)
     failed = []
     if result["without_caption"]:
         failed.append(f"{result['without_caption']} segment(s) got no caption: the same command"
@@ -770,6 +803,187 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
         failed.append("captions that an earlier run sent failed, see above")
     if failed:
         raise click.ClickException("\n  ".join(["not every caption was made:", *failed]))
+
+
+def _caption_model(data_dir, model, allow_paid, paid_budget_usd, caption_prompt, batch, yes):
+    """What buys the captions, and the `_PaidRun` around it; none for the mock."""
+    from .captions import BATCH_SHARE, get_caption_backend, model_price
+
+    if batch and not model.startswith("claude-"):
+        raise click.UsageError("--batch needs a Claude model")
+    try:
+        caption_backend = get_caption_backend(
+            model, allow_paid=allow_paid, prompt=caption_prompt,
+            paid_budget_usd=paid_budget_usd, data_dir=data_dir)
+    except (ValueError, OSError) as e:
+        # An unknown model or prompt, or a prompt file that cannot be read.
+        raise click.BadParameter(str(e), param_hint="--model / --caption-prompt") from e
+    return caption_backend, None if model == "mock" else _PaidRun(
+        data_dir, caption_backend, lambda stills: f"{model} captions of {mode(stills)} stills",
+        paid_budget_usd, yes, lambda n: model_price(model, n),
+        share=BATCH_SHARE if batch else 1, takes="mostly within an hour" if batch else None)
+
+
+def _what_is_bought(data_dir, caption_backend, caption_set, stills) -> str:
+    from .captions import CaptionCache
+
+    return (f"{len(stills)} captions by {caption_backend.name} from {sum(stills)} stills"
+            + ("" if caption_set == CaptionCache(data_dir).search_set
+               else f" for set {caption_set!r}, which search does not read"))
+
+
+def _say_spent(data_dir, caption_backend, caption_set) -> None:
+    from .captions import CaptionCache
+
+    click.echo(f"spent: ${caption_backend.spent_usd:.4f}")
+    if caption_set != (searched := CaptionCache(data_dir).search_set):
+        click.echo(f"set {caption_set!r} is kept in the cache only; search reads {searched!r} "
+                   f"until `mm caption-use {caption_set}`")
+
+
+# The options of both commands, but for those of `mm caption` that are about
+# segments indexed earlier, and `--no-estimate`, without which nobody could say
+# what the captions of the new videos cost.
+_BOTH = [*(p for p in index.params if p.name not in ("estimate", "yes")),
+         *(p for p in caption.params if p.name in (
+             "model", "allow_paid", "paid_budget_usd", "caption_set", "caption_prompt",
+             "stills_per_second", "batch"))]
+
+
+@main.command(params=_BOTH, epilog="Caption prompts: " + ", ".join(_prompt_names()))
+@click.option("--yes", is_flag=True,
+              help="Do not ask at the start; --paid-budget-usd still holds.")
+@click.pass_obj
+def process(data_dir, folder, backend, model, allow_paid, paid_budget_usd, caption_set,
+            caption_prompt, stills_per_second, batch, yes, **indexing):
+    """Do everything that is set up for the videos under FOLDER, all its
+    subfolders included: index them and, with a budget, caption them.
+
+    The budget is --allow-paid and --paid-budget-usd, here or in the profile's
+    `caption:` section. Without one the captions are skipped, and nothing is
+    spent.
+
+    Does what `mm index` and then `mm caption` do, whose options and profile
+    sections it takes, in less time, because each video is read once. Videos
+    indexed earlier get the captions they lack at the end.
+
+    Asks once, at the start, with an estimate of the time and the cost. When no
+    caption can be bought, the videos are indexed all the same, and `mm caption`
+    or the same command buys what is missing. A run that is stopped goes on
+    where it was, and no caption is bought twice.
+    """
+    from .alongside import CaptionsAlongside
+    from .captions import CaptionCache, still_times
+    from .indexer import (CaptionsOnTheWay, caption_indexed, captions_to_buy,
+                          segments_to_come)
+    from .batches import Batches
+
+    if model != "mock" and not allow_paid and paid_budget_usd is None:
+        click.echo("captions: skipped, no budget set; --allow-paid --paid-budget-usd DOLLARS "
+                   "buys them")
+        click.get_current_context().invoke(
+            index, folder=folder, backend=backend, yes=yes, **indexing)
+        return
+    caption_backend, paid = _caption_model(data_dir, model, allow_paid, paid_budget_usd,
+                                           caption_prompt, batch, yes)
+    _alone(data_dir, "paid")
+    index_lock = _alone(data_dir, "index")
+    try:
+        cache = CaptionCache(data_dir, caption_set)
+    except RuntimeError as e:
+        raise click.ClickException(str(e)) from e
+    alongside = CaptionsAlongside(
+        Manifest(data_dir / "manifest.db"), cache, caption_backend, stills_per_second, batch,
+        log=_log, answered=paid and paid.answered)
+
+    def confirm(manifest, store, pending, other):
+        wanted = segments_to_come(manifest, store, folder, pending,
+                                  indexing["window"], indexing["stride"])
+        ends = {}
+        for s in wanted:
+            ends[s["path"]] = max(ends.get(s["path"], 0), s["t1"])
+        try:
+            to_buy, sent, _ = captions_to_buy(cache, Batches(cache), wanted, ends, batch)
+        except CaptionsOnTheWay as e:
+            to_buy = []
+            alongside.stop(e)
+        except RuntimeError as e:
+            raise click.ClickException(str(e)) from e
+        if to_buy:
+            try:
+                caption_backend.preflight()
+                cache.check_writable()
+            except RuntimeError as e:
+                alongside.stop(e)
+        question = None
+        if alongside.stopped:
+            if pending or other:
+                question = "Index the videos without captions?"
+        elif to_buy and paid:
+            videos = {vid for vid, *_ in pending}
+            later = sum(s["video_id"] not in videos for s in to_buy)
+            if later < len(to_buy):
+                paid.takes = ("mostly within an hour of the last video" if batch
+                              else "bought while the videos are read") + (
+                    f", {later} of them afterwards for videos indexed earlier" if later else "")
+            paid.confirm(_what_is_bought(data_dir, caption_backend, caption_set, stills := [
+                len(still_times(s["t0"], s["t1"], stills_per_second)) for s in to_buy]), stills,
+                "Go on, and spend" if pending or other else "Spend")
+        elif other:
+            question = "Go on?"
+        if question and not yes and not _confirm(question, "--yes goes on without asking"):
+            raise click.Abort
+        if not alongside.stopped and (to_buy or batch and sent):
+            alongside.start(sent)
+
+    def lacking():
+        return {s["id"] for s in segments_to_come(
+            Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend), folder)
+            if cache.get(s) is None}
+
+    missing = None
+    try:
+        with alongside:
+            left_out = _index(data_dir, folder, backend, estimate=True, yes=yes,
+                              alongside=alongside, confirm=confirm, **indexing)
+        if alongside.bought:
+            unfilled = caption_backend.unfilled
+            click.echo(f"captions: {alongside.bought} bought while the videos were indexed"
+                       + (f", {unfilled} of them with a part missing" if unfilled else ""))
+        if alongside.unsure:
+            left_out.append(f"no more captions were bought: {alongside.stopped}")
+        elif not alongside.started:  # Nobody has said yes to buying any.
+            if alongside.stopped:
+                left_out.append(f"no captions were bought: {alongside.stopped}")
+        elif lacking() or (batch and alongside.batches.rows()):
+            if paid:
+                paid.started = time.time()  # the indexing is no part of what captions take
+            try:
+                result = caption_indexed(
+                    Manifest(data_dir / "manifest.db"), SegmentStore(data_dir, backend),
+                    caption_backend, folder, data_dir=data_dir, caption_set=caption_set,
+                    stills_per_second=stills_per_second, batch=batch, batches=alongside.batches,
+                    index_lock=index_lock, log=click.echo, answered=paid and paid.answered)
+                click.echo(f"captions: {result}")
+                # Without those that have no picture, which nobody can buy.
+                missing = result["without_caption"]
+            except RuntimeError as e:
+                left_out.append(str(e))
+        coming = lacking() & set(Batches(cache).on_the_way())
+        if coming:
+            left_out.append(f"{len(coming)} caption(s) are on the way: the same command with "
+                            "--batch fetches them")
+        if missing is None:
+            missing = len(lacking() - coming)
+        if missing:
+            left_out.append(f"{missing} segment(s) have no caption: the same command" + (
+                " with --batch buys them" if coming else ", or `mm caption`, buys them"))
+    finally:
+        if paid:
+            paid.record()
+    _say_spent(data_dir, caption_backend, caption_set)
+    if left_out:
+        raise click.ClickException("\n  ".join(["not everything was done:", *left_out]))
 
 
 @main.command()
@@ -1973,6 +2187,8 @@ def locate(data_dir, query, video, labels, videos, fps, locator_name, duration, 
 # The commands that rank moments: a profile named there also adds the axes its
 # caption prompt asks to what the words are matched in.
 SEARCHES = ("search", "eval", "serve")
+# A command that does the work of others takes their sections too, its own last.
+SECTIONS = {"process": ("index", "caption")}
 SEARCHED_AXES = "moment_miner.searched_axes"
 
 
@@ -2005,6 +2221,13 @@ def _profile(ctx, param, value):
             profile = load_profile(name, ctx.obj)
             sections = {cmd: _profile_section(ctx, cmd, keys) for cmd, keys in profile.items()}
             if one:
+                if ctx.info_name in SECTIONS and sections.get("caption", {}).get("only_marked"):
+                    raise ValueError(
+                        f"`mm {ctx.info_name}` captions every segment, but profile {name!r} has "
+                        "`only-marked: true`: run `mm index`, `mm mark` and `mm caption` instead")
+                for cmd in SECTIONS.get(ctx.info_name, ()):
+                    # A yes to one of them is none to all that this one does.
+                    defaults.update({k: v for k, v in sections.get(cmd, {}).items() if k != "yes"})
                 defaults.update(sections.get(ctx.info_name, {}))
             axes += profile_axes(
                 (profile.get("caption") or {}).get("caption-prompt", DEFAULT_PROMPT))
