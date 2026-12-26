@@ -524,12 +524,39 @@ def test_a_failed_join_is_reported_and_leaves_no_file(tmp_path, monkeypatch):
     assert list((tmp_path / "out").iterdir()) == []
 
 
+@requires_ffmpeg
+def test_all_frames_of_an_av1_clip_have_the_colors_of_the_source(tmp_path):
+    video = _made(tmp_path, "a.mp4", "-c:v", "libsvtav1", "-preset", "10", "-g", "50", "-pix_fmt", "yuv420p10le",
+                  "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc")
+    out, _, _ = export_clip(str(video), 1.6, 4.4, str(tmp_path / "clip.mp4"))
+    frames = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-of", "csv=p=0", "-show_entries",
+         "frame=pix_fmt,color_space,color_primaries,color_transfer", out],
+        check=True, capture_output=True, text=True).stdout.split()
+    assert frames == ["yuv420p10le,bt2020nc,bt2020,smpte2084"] * 70
+
+
 def _made(tmp_path, name, *options) -> Path:
     """12 s in 320x240, where no two frames look the same."""
     subprocess.run(
         ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=12:size=320x240:rate=25",
          *options, str(tmp_path / name)], check=True, capture_output=True)
     return tmp_path / name
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("options", [
+    ["-c:v", "libsvtav1", "-preset", "10"],
+    ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8"],
+    ["-c:v", "libx265", "-preset", "ultrafast", "-maxrate", "300k", "-bufsize", "300k",
+     "-x265-params", "strict-cbr=1"]])
+def test_the_ends_of_a_clip_are_as_good_as_its_middle_whatever_the_bit_rate(tmp_path, options):
+    video = _made(tmp_path, "a.mp4", "-vf", "noise=alls=8:allf=t", *options, "-b:v", "300k", "-g", "50")
+    out, _, _ = export_clip(str(video), 1.6, 4.4, str(tmp_path / "clip.mp4"))
+    clip, source = (np.frombuffer(_decoded(str(p), start, 2.8, "gray"), np.uint8).reshape(-1, 240 * 320)
+                    for p, start in ((out, 0), (video, 1.6)))
+    assert len(clip) == len(source) == 70
+    assert np.abs(clip.astype(int) - source).mean(1).max() < 1
 
 
 @requires_ffmpeg
