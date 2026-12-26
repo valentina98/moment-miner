@@ -561,6 +561,58 @@ def test_a_renamed_video_keeps_its_captions_in_search(tmp_path, synthetic_video)
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("killed_in", [None, "moment_miner.store.SegmentStore.move",
+                                       "moment_miner.manifest.Manifest.take_over"])
+def test_a_video_that_is_moved_back_gets_its_segments_back(
+        tmp_path, synthetic_video, monkeypatch, killed_in):
+    data_dir, there, away = tmp_path / "data", tmp_path / "v", tmp_path / "n"
+    there.mkdir(), away.mkdir()
+    index = lambda folder: _mm(data_dir, "index", str(folder), "--backend", "mock", "--no-asr",
+                               "--no-estimate").output
+    # A second video, because a folder whose every video is gone may be a drive that is away.
+    (there / "b.mp4").write_bytes(synthetic_video.read_bytes() + b"b")
+    first = synthetic_video.rename(there / "a.mp4")
+    assert "'indexed': 2" in index(there)
+    second = first.rename(away / "a.mp4")
+    assert f"found again: {second} (was {first})" in index(away)
+    second.rename(first)
+    if killed_in:
+        def killed(*args):
+            raise KeyboardInterrupt
+        with monkeypatch.context() as m:
+            m.setattr(killed_in, killed)
+            assert "found again" not in index(there)
+    back = index(there)
+    assert f"found again: {first} (was {second})" in back and "'indexed': 0" in back
+    assert set(_paths_in(data_dir, "mock")) == {str(first), str(there / "b.mp4")}
+    # What prune then removes takes nothing from it.
+    assert "removed: 1 video(s)" in _mm(data_dir, "prune", "--yes").output
+    assert "'indexed': 0" in index(there)
+    assert set(_paths_in(data_dir, "mock")) == {str(first), str(there / "b.mp4")}
+
+
+@requires_ffmpeg
+def test_a_video_whose_removal_was_killed_is_indexed_when_it_is_back(
+        tmp_path, synthetic_video, monkeypatch):
+    data_dir, folder = tmp_path / "data", synthetic_video.parent
+    synthetic_video.with_name("b.mp4").write_bytes(synthetic_video.read_bytes() + b"b")
+    index = lambda: _mm(data_dir, "index", str(folder), "--backend", "mock", "--no-asr",
+                        "--no-estimate")
+    assert "'indexed': 2" in index().output
+    before = _paths_in(data_dir, "mock")
+    synthetic_video.rename(tmp_path / "away.mp4")
+    with monkeypatch.context() as m:
+        def killed(*args):
+            raise KeyboardInterrupt
+        m.setattr("moment_miner.manifest.Manifest.forget", killed)
+        assert index().exit_code == 1
+    assert len(set(_paths_in(data_dir, "mock"))) == 1
+    (tmp_path / "away.mp4").rename(synthetic_video)
+    assert "'indexed': 1" in index().output
+    assert _paths_in(data_dir, "mock") == before
+
+
+@requires_ffmpeg
 def test_a_moved_video_is_not_embedded_again_by_any_model(tmp_path, synthetic_video, monkeypatch):
     from moment_miner.embeddings.mock import MockBackend
     from moment_miner.store import SegmentStore
@@ -1231,8 +1283,8 @@ def mounted(tmp_path, synthetic_video, monkeypatch):
             finally:
                 place.rename(tmp_path / folder)
 
-        def index(self, folder, *options):
-            return self.mm(folder, "index", str(place), "--backend", "mock", "--no-asr",
+        def index(self, folder, *options, only=None):
+            return self.mm(folder, "index", str(place / (only or "")), "--backend", "mock", "--no-asr",
                            "--no-estimate", *options)
 
         def segments(self):
@@ -1335,6 +1387,80 @@ def test_a_moved_folder_that_lost_a_video_is_taken_after_prune(mounted):
     (mounted.root / "moved" / "cam.mp4").unlink()
     shutil.copy2(mounted.root / "2026" / "b.mp4", mounted.root / "moved")
     assert "'indexed': 1" in mounted.index("moved").output
+
+
+@requires_ffmpeg
+def test_a_moved_folder_with_a_renamed_video_keeps_its_index(mounted):
+    mounted.index("2025")
+    first = mounted.segments()
+    shutil.copytree(mounted.root / "2025", mounted.root / "moved")
+    (mounted.root / "moved" / "a.mp4").rename(mounted.root / "moved" / "b.mp4")
+    moved = mounted.index("moved")
+    assert moved.exit_code == 0 and "'indexed': 0" in moved.output, moved.output
+    assert mounted.segments() == {("b.mp4" if name == "a.mp4" else name, v) for name, v in first}
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("now, only", [
+    (".Trash-1000/a.mp4", None),  # Deleted, which `mm index` does not read.
+    ("old/a.mp4", None),  # Left out by the pattern given below.
+    ("day2/a.mp4", "day1"),  # Out of the reach of a run on day1 alone.
+])
+def test_a_moved_folder_is_refused_when_the_run_cannot_move_a_video_of_it(mounted, now, only):
+    (mounted.root / "2025" / "day1").mkdir()
+    for name in ("a.mp4", "cam.mp4"):
+        (mounted.root / "2025" / name).rename(mounted.root / "2025" / "day1" / name)
+    mounted.index("2025")
+    first = mounted.segments()
+    moved = mounted.root / "moved"
+    shutil.copytree(mounted.root / "2025", moved)
+    (moved / now).parent.mkdir()
+    (moved / "day1" / "a.mp4").rename(moved / now)
+    refused = mounted.index("moved", "--skip", "old/", only=only)
+    assert refused.exit_code == 1 and "1 of its video(s) are not" in refused.output, refused.output
+    assert ("without SUB and --skip finds 1 of them" in refused.output) == (not now.startswith("."))
+    assert mounted.segments() == first
+
+
+@requires_ffmpeg
+def test_a_moved_folder_is_refused_when_a_renamed_video_has_lost_its_name_to_another(mounted):
+    mounted.index("2025")
+    first, moved = mounted.segments(), mounted.root / "moved"
+    shutil.copytree(mounted.root / "2025", moved)
+    (moved / "a.mp4").rename(moved / "b.mp4")
+    shutil.copy(mounted.root / "2026" / "b.mp4", moved / "a.mp4")
+    assert "1 of its video(s) are not in" in mounted.index("moved").output
+    assert mounted.segments() == first
+    assert "kept" not in mounted.mm("moved", "prune", answer="n\n").output
+
+
+@requires_ffmpeg
+def test_two_renamed_copies_that_two_models_indexed_are_both_found(tmp_path, synthetic_video):
+    from moment_miner.manifest import Manifest
+    copy = Path(shutil.copy(synthetic_video, tmp_path / "copy.mp4"))
+    manifest = Manifest(tmp_path / "mm.db")
+    manifest.scan(tmp_path)
+    paths = [str(synthetic_video), str(copy)]
+    copy.unlink()
+    now = synthetic_video.rename(synthetic_video.with_name("new.mp4"))
+    assert manifest.renamed(tmp_path, paths) == dict.fromkeys(paths, str(now))
+
+
+@requires_ffmpeg
+def test_prune_keeps_a_renamed_video_of_a_moved_folder_that_lost_another(mounted):
+    mounted.index("2025")
+    first = mounted.segments()
+    shutil.copytree(mounted.root / "2025", mounted.root / "moved")
+    (mounted.root / "moved" / "a.mp4").rename(mounted.root / "moved" / "b.mp4")
+    (mounted.root / "moved" / "cam.mp4").unlink()
+    assert "1 of its video(s) are not in" in mounted.index("moved").output
+    pruned = mounted.mm("moved", "prune", answer="y\n")
+    assert "kept: /footage/moved/a.mp4, now /footage/moved/b.mp4" in pruned.output
+    assert "removed: 1 video(s)" in pruned.output
+    assert "are on disk, some under another name" in mounted.mm("moved", "prune").output
+    moved = mounted.index("moved")
+    assert moved.exit_code == 0 and "'indexed': 0" in moved.output, moved.output
+    assert mounted.segments() == {("b.mp4", v) for name, v in first if name == "a.mp4"}
 
 
 @requires_ffmpeg

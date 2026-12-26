@@ -4,6 +4,7 @@ import sqlite3
 import stat
 import time
 from collections.abc import Iterable
+from contextlib import suppress
 from pathlib import Path
 
 import pathspec
@@ -119,6 +120,18 @@ def _prefix(folder: str | Path) -> str:
 
 def _is_hidden(name: str) -> bool:
     return name.startswith(".") or name.lower() in WINDOWS_OWN
+
+
+def _videos_in(root: str | Path, onerror=None) -> list[Path]:
+    """Every file under `root` with the name of a video. Not the hidden ones: a Mac
+    leaves a `._` file beside each video on a card, and deleted videos lie in
+    `.Trashes` or `.Trash-1000`. `onerror` gets a folder that cannot be listed,
+    which Path.rglob takes for an empty one."""
+    files = []
+    for parent, folders, names in os.walk(root, onerror=onerror):
+        folders[:] = [f for f in folders if not _is_hidden(f)]
+        files += [Path(parent, name) for name in names if not _is_hidden(name)]
+    return sorted(p for p in files if p.suffix.lower() in VIDEO_EXTS)
 
 
 def fingerprint(path: str, chunk: int = 1 << 20) -> str:
@@ -366,21 +379,13 @@ class Manifest:
         exported = set(self.exported())
         root = Path(folder).resolve()
         spec = pathspec.GitIgnoreSpec.from_lines(skip)
-        seen, skipped, unreadable, files = set(), set(), {}, []
+        seen, skipped, unreadable = set(), set(), {}
 
         def cannot_list(e: OSError) -> None:
             if not spec.match_file(Path(e.filename).relative_to(root).as_posix() + "/"):
                 unreadable[e.filename] = e.strerror
 
-        # Not Path.rglob: it takes a folder it cannot list for an empty one.
-        for parent, folders, names in os.walk(root, onerror=cannot_list):
-            # Hidden ones too: a Mac leaves a `._` file beside each video on a
-            # card, and deleted videos lie in `.Trashes` or `.Trash-1000`.
-            folders[:] = [f for f in folders if not _is_hidden(f)]
-            files += [Path(parent, name) for name in names if not _is_hidden(name)]
-        for p in sorted(files):
-            if p.suffix.lower() not in VIDEO_EXTS:
-                continue
+        for p in _videos_in(root, cannot_list):
             if on_host(p) in exported:
                 continue
             if spec.match_file(p.relative_to(root).as_posix()):
@@ -458,6 +463,23 @@ class Manifest:
             counts[why].append(p)
         return counts
 
+    def renamed(self, place: str | Path, paths: list[str]) -> dict[str, str]:
+        """Those of the videos `paths`, which are gone, whose content is under
+        `place` with another name that `scan` takes: that by theirs."""
+        # Several indexed paths can have had the same content.
+        gone, found, exported = {}, {}, set(self.exported())
+        for path in paths:
+            video = self.video(path)
+            gone.setdefault((video["size"], video["id"]), []).append(path)
+        sizes = {size for size, _ in gone}
+        for p in _videos_in(place) if gone else ():
+            with suppress(OSError, UnicodeError):  # One that cannot be read is not found.
+                str(p).encode()
+                size = os.stat(p).st_size
+                if size in sizes and on_host(p) not in exported:
+                    found.update(dict.fromkeys(gone.get((size, fingerprint(str(p))), ()), str(p)))
+        return found
+
     def paths(self, folder: str | Path | None = None) -> list[str]:
         """Every indexed video's path, or those under folder, or the one video
         it names."""
@@ -468,6 +490,19 @@ class Manifest:
         # A video is stored under its folder's real path and its own name.
         one = str(Path(folder).parent.resolve() / Path(folder).name)
         return [p for p in rows if p == one or p.startswith(prefix)]
+
+    def start_forget(self, path: str):
+        """The segments of `path` are about to be deleted. If the run is killed before
+        `forget`, it counts as never indexed, and so do the copies that shared them."""
+        with self.conn:
+            row = self.conn.execute(
+                "SELECT id FROM videos WHERE path = ?", (path,)).fetchone()
+            if row is None:
+                return
+            self._drop_content(row["id"], path)
+            self.conn.execute("DELETE FROM model_settings WHERE path = ?", (path,))
+            self.conn.execute("UPDATE videos SET status = 'pending', error = NULL, backend = NULL,"
+                              " indexed_at = NULL WHERE path = ?", (path,))
 
     def forget(self, path: str):
         """Drop a video that is no longer on disk."""
@@ -482,8 +517,9 @@ class Manifest:
 
     def identical(self, folder: str | Path) -> dict[str, list[str]]:
         """Each video under folder that no model has indexed yet, with the paths
-        under which the index holds the same content. The one indexed last is at
-        the end: its segments are those of all.
+        under which the index holds the same content, and each indexed one of which
+        a copy was indexed later, with those copies. The one indexed last is at the
+        end: its segments are those of all.
 
         Not when one of these was read in part, unless its time is the same: the
         damage can lie between the two ends that tell files apart, and this file
@@ -495,7 +531,10 @@ class Manifest:
                 # Not by its status, which is one for all models: the segments of
                 # one stay good when a run with another failed or was stopped.
                 " AND old.path IN (SELECT path FROM model_settings)"
-                " WHERE new.status = 'pending' AND new.backend IS NULL AND NOT EXISTS"
+                " WHERE (new.status = 'pending' AND new.backend IS NULL"
+                # Not by the time in `videos`, which `start_move` has set already.
+                "  OR (SELECT MAX(indexed_at) FROM model_settings WHERE path = new.path)"
+                "   < (SELECT MAX(indexed_at) FROM model_settings WHERE path = old.path)) AND NOT EXISTS"
                 "  (SELECT 1 FROM videos part WHERE part.id = new.id AND part.path != new.path"
                 "   AND part.mtime != new.mtime AND (part.unreadable_from IS NOT NULL"
                 "    OR part.path IN (SELECT path FROM partly_read)))"
@@ -521,11 +560,12 @@ class Manifest:
                 " (SELECT status, error, backend, duration, unreadable_from FROM videos WHERE path = ?)"
                 " WHERE path = ?", (now, old, path))
             self.conn.execute(
-                f"INSERT INTO model_settings (path, {columns}, indexed_at) SELECT ?, {columns}, ?"
+                f"INSERT OR REPLACE INTO model_settings (path, {columns}, indexed_at)"
+                f" SELECT ?, {columns}, ?"
                 f" FROM (SELECT {columns}, MAX(indexed_at) FROM model_settings"
-                f"  WHERE path IN ({', '.join('?' * len(known))})"
+                f"  WHERE path IN (?, {', '.join('?' * len(known))})"
                 f"  AND backend IN ({', '.join('?' * len(models))}) GROUP BY backend)",
-                (path, now, *known, *models))
+                (path, now, path, *known, *models))
             # Another video can have had the name.
             self.conn.execute("DELETE FROM partly_read WHERE path = ?", (path,))
             self.conn.execute("INSERT INTO partly_read SELECT ? FROM partly_read WHERE path = ?",
