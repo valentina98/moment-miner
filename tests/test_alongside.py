@@ -12,6 +12,7 @@ from click.testing import CliRunner
 from moment_miner import alongside, batches, calibrate, frames, indexer
 from moment_miner.captions import CaptionCache, MockCaptionBackend, still_times
 from moment_miner.cli import main
+from moment_miner.embeddings.mock import MockBackend
 from moment_miner.manifest import Manifest
 from moment_miner.store import SegmentStore
 
@@ -79,6 +80,30 @@ def test_the_index_and_the_captions_are_those_of_the_two_commands(archive, tmp_p
     # No picture is left behind.
     assert (sorted(p.name for p in (tmp_path / "data").iterdir())
             == sorted(p.name for p in (tmp_path / "two" / "data").iterdir()))
+
+
+def test_a_model_gets_the_picture_size_it_asks_for_and_the_captions_theirs(
+        archive, tmp_path, monkeypatch):
+    class Larger(MockBackend):
+        frame_size = 640, 360
+
+        def embed_segment(self, frames):
+            shapes.append(frames.shape)
+            return super().embed_segment(frames)
+
+    class Sees(MockCaptionBackend):
+        def caption(self, stills, span):
+            asked.append(stills.shape)
+            return super().caption(stills, span)
+
+    shapes, asked = [], []
+    monkeypatch.setattr("moment_miner.embeddings.get_backend", lambda name: Larger())
+    _with(monkeypatch, Sees())
+    assert _both(monkeypatch, tmp_path, archive).exit_code == 0
+    assert shapes == [(8, 360, 640, 3)] * 7 and asked == [(8, 360, 640, 3)] * 7
+    # The next run knows the size, so nothing is read again.
+    assert _both(monkeypatch, tmp_path, archive).exit_code == 0
+    assert len(shapes) == 7
 
 
 def test_the_pictures_a_caption_is_asked_with_are_those_of_a_seek(archive, tmp_path, monkeypatch):

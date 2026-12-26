@@ -234,7 +234,7 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
     click.echo(f"scan: {counts}")
     for parent, n in sorted(Counter(str(Path(p).parent) for p in skipped).items()):
         click.echo(f"skipped: {n} video(s) matching --skip in {on_host(parent)}")
-    settings = index_settings(be.name, window, stride)
+    settings = index_settings(be.name, window, stride, frame_size=be.frame_size)
     pending = [r for r in (map(manifest.video, manifest.paths(folder)) if reindex
                            else manifest.pending(settings, folder)) if r["path"] not in gone]
     store = SegmentStore(data_dir, be.name)

@@ -10,5 +10,8 @@ def get_backend(name: str, **kwargs) -> EmbeddingBackend:
     if name == "siglip":
         from .siglip import SiglipBackend
         return SiglipBackend(**kwargs)
-    raise click.BadParameter(f"unknown embedding backend: {name!r} (available: mock, siglip)",
+    if name == "gemma":
+        from .gemma import GemmaBackend
+        return GemmaBackend(**kwargs)
+    raise click.BadParameter(f"unknown embedding backend: {name!r} (available: gemma, mock, siglip)",
                              param_hint="--backend")
