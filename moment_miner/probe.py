@@ -149,21 +149,68 @@ def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> 
     Decodes, because an MP4 lists every packet up front: one whose tail is
     zeros, as an interrupted copy can leave it, still names them all.
     """
+    return max((t + lasts for t, lasts in _decoded(path, start, end, offset)[0]), default=None)
+
+
+def _decoded(path: str, start: float, end: float, offset: float, decodes_s: float = 0.0
+             ) -> tuple[list[tuple[float, float]], str]:
+    """When each frame that decodes in [start, end] is shown and for how long,
+    and what the decoder complains of."""
     # Not check=True: a damaged file is what this is for.
     done = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          # pkt_duration_time is the older ffprobe's name for duration_time.
          "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
          "-of", "json", "-read_intervals", f"{start + offset:.6f}%{end + offset:.6f}", path],
-        capture_output=True, text=True,
+        decodes_s=decodes_s, capture_output=True, text=True, errors="replace",
     )
     ffbin.check_not_killed(done.args[0], done.returncode)
-    out = done.stdout
-    return max(
-        (float(f["best_effort_timestamp_time"])
-         + float(f.get("duration_time") or f.get("pkt_duration_time") or 0) - offset
-         for f in json.loads(out or "{}").get("frames", []) if "best_effort_timestamp_time" in f),
-        default=None)
+    return [(float(f["best_effort_timestamp_time"]) - offset,
+             float(f.get("duration_time") or f.get("pkt_duration_time") or 0))
+            for f in json.loads(done.stdout or "{}").get("frames", [])
+            if "best_effort_timestamp_time" in f], done.stderr
+
+
+def longest_gap(times: list[float]) -> tuple[float, float]:
+    """The two frames next to each other, in the order they are shown, that are
+    furthest apart; (0, 0) for fewer than two."""
+    times = sorted(times)
+    return max(zip(times, times[1:]), key=lambda pair: pair[1] - pair[0], default=(0.0, 0.0))
+
+
+def damaged(path: str, start: float, end: float, offset: float = 0.0
+            ) -> tuple[float, float] | None:
+    """The times between which the picture of [start, end] is damaged for longer
+    than BREAK_S. Decodes that part. A picture that is held leaves the same gap,
+    but the decoder has nothing to complain of."""
+    frames, complaints = _decoded(path, start, end, offset, decodes_s=end - start)
+    before, after = longest_gap([start, *(t for t, _ in frames if start < t < end), end])
+    return (before, after) if complaints.strip() and after - before > BREAK_S else None
+
+
+# ffmpeg's filters that read how a packet is built. For H.264 and H.265 the one
+# that only splits it into its units, so that nothing unusual inside one counts.
+_PARSERS = {"h264": "filter_units=pass_types=0-31", "hevc": "filter_units=pass_types=0-63",
+            "prores": "prores_metadata", "vp9": "vp9_metadata", "av1": "av1_metadata"}
+
+
+def malformed(path: str) -> bool:
+    """Whether a packet of the picture is not built as its codec says. An MP4
+    lists the packets of a damaged place as if they were whole. Reads all of the
+    file and decodes nothing."""
+    parser = _PARSERS.get(probe(path)["codec"])
+    if parser is None:
+        return False
+    done = ffbin.run([ffbin.ffmpeg_exe(), "-v", "error", "-i", path, "-map", "0:v:0", "-c", "copy",
+                      "-bsf:v", parser, "-f", "null", "-"], capture_output=True, text=True,
+                     errors="replace")
+    ffbin.check_not_killed(done.args[0], done.returncode)
+    return bool(done.stderr.strip())
+
+
+def packet_times(path: str) -> list[float]:
+    """When each frame of a file is shown, by its packets; not all say it."""
+    return [t for t in _packet_pts(path, 0.0, math.inf) if not math.isnan(t)]
 
 
 def _ratio(value: str | None) -> float:
@@ -188,7 +235,7 @@ def _packet_pts(path: str, start: float, end: float, keyframes: bool = False) ->
     out = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0",
-         "-read_intervals", f"{start:.6f}%{end:.6f}", path],
+         *([] if end == math.inf else ["-read_intervals", f"{start:.6f}%{end:.6f}"]), path],
         capture_output=True, text=True, check=True,
     ).stdout
     pts = []
