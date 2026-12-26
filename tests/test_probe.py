@@ -1,5 +1,7 @@
+import subprocess
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from moment_miner import probe as probe_mod
@@ -20,10 +22,28 @@ def test_a_still_keeps_its_shape_and_only_a_large_one_shrinks(synthetic_video, p
     from moment_miner.frames import extract_stills
 
     # The fixture is 320x240; the portrait one plays back 240x320.
-    assert extract_stills(str(synthetic_video), [0.5], 640).shape == (1, 240, 320, 3)
-    assert extract_stills(str(synthetic_video), [0.5], 160).shape == (1, 120, 160, 3)
-    assert extract_stills(str(portrait_video), [0.5], 160).shape == (1, 160, 120, 3)
-    assert extract_stills(str(synthetic_video), [999.0], 640).shape[0] == 0
+    for video, side, shape in ((synthetic_video, 640, (240, 320, 3)),
+                               (synthetic_video, 160, (120, 160, 3)),
+                               (portrait_video, 160, (160, 120, 3))):
+        assert [still.shape for still in extract_stills(str(video), [0.5], side)] == [shape]
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name, codec", [
+    ("a.mp4", "libx264"), ("a.mkv", "libx264"), ("a.avi", "mpeg4"), ("a.webm", "libvpx")])
+def test_past_the_last_frame_the_still_is_that_frame(tmp_path, name, codec):
+    from moment_miner.frames import extract_stills
+
+    path = str(tmp_path / name)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc2=size=320x240:rate=5:duration=4", "-c:v", codec, "-g", "50", path],
+                   check=True, capture_output=True)
+    [last] = extract_stills(path, [3.75], 160)
+    [still] = extract_stills(path, [5.5, 6.5], 160)
+    assert np.array_equal(still, last)
+    assert len(extract_stills(path, [3.5, 5.5], 160)) == 1
+    assert np.array_equal(extract_stills(path, [3.75, 5.5, 6.5], 160, for_each=True), [last] * 3)
+    assert np.array_equal(*(extract_stills(path, [t], 160, rotation=90) for t in (3.75, 5.5)))
 
 
 @requires_ffmpeg
@@ -37,7 +57,7 @@ def test_a_still_of_two_overlapping_segments_is_decoded_once(synthetic_video, mo
     monkeypatch.setattr(ffbin, "run", lambda cmd, **kwargs: (
         seeks.append(cmd[cmd.index("-ss") + 1]) if "-ss" in cmd else None, run(cmd, **kwargs))[1])
     frames.extract_stills(str(synthetic_video), first, 160)
-    assert (frames.extract_stills(str(synthetic_video), second, 160) == alone).all()
+    assert np.array_equal(frames.extract_stills(str(synthetic_video), second, 160), alone)
     assert seeks == ["0.500", "1.500", "2.500", "3.500", "4.500", "5.500"]
 
 
@@ -56,9 +76,9 @@ def test_a_still_that_a_drive_did_not_give_is_asked_for_again(synthetic_video, m
 def test_a_still_of_a_replaced_file_is_read_again(synthetic_video, portrait_video):
     from moment_miner.frames import extract_stills
 
-    assert extract_stills(str(synthetic_video), [0.5], 160).shape == (1, 120, 160, 3)
+    assert extract_stills(str(synthetic_video), [0.5], 160)[0].shape == (120, 160, 3)
     portrait_video.replace(synthetic_video)
-    assert extract_stills(str(synthetic_video), [0.5], 160).shape == (1, 160, 120, 3)
+    assert extract_stills(str(synthetic_video), [0.5], 160)[0].shape == (160, 120, 3)
 
 
 @requires_ffmpeg

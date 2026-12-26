@@ -329,6 +329,13 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
     assert not (tmp_path / "captions.db").exists()
 
 
+def test_the_price_of_a_batched_caption_counts_each_picture_in_its_own_shape():
+    be = ClaudeCaptionBackend("claude-haiku-5-5", env=KEY, **PAID)
+    small, large = np.zeros((90, 160, 3), np.uint8), np.zeros((640, 360, 3), np.uint8)
+    usd = lambda *stills: be.batch_request(list(stills), 8.0)[1]
+    assert usd(small, large) == pytest.approx((usd(small, small) + usd(large, large)) / 2)
+
+
 # --- the standalone pass over an existing index ---------------------------
 
 class Recording(MockCaptionBackend):
@@ -338,7 +345,7 @@ class Recording(MockCaptionBackend):
         self.text, self.shapes = text, []
 
     def caption(self, frames, span):
-        self.shapes.append(frames.shape)
+        self.shapes.append((len(frames), *frames[0].shape))
         return parse_axes(self.text, GENERAL, SHIPPED)
 
 

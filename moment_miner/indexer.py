@@ -808,7 +808,7 @@ def mark_indexed(
             # Asked per video too, so that a spent budget ends the run before a
             # whole video is decoded for a request that will not be sent.
             backend.preflight()
-            stills = extract_stills(path, times, TILE_W, manifest.rotation(path))
+            stills = extract_stills(path, times, TILE_W, manifest.rotation(path), for_each=True)
             # Tiles are numbered in order, so a missing still would move every
             # later number onto the wrong second.
             if len(stills) != n:

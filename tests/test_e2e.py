@@ -497,7 +497,7 @@ def test_a_large_video_is_read_without_the_frames_no_other_needs(tmp_path, monke
     def read():
         [(_, _, windowed)] = extract_windows(video, [(0.0, 3.0)], n=3, win=3.0)
         return [windowed, extract_frames(video, 0.5, 2.5, n=2),
-                frames.extract_stills(video, [0.5, 1.5, 2.5], 456)]
+                np.stack(frames.extract_stills(video, [0.5, 1.5, 2.5], 456))]
 
     quick = read()
     monkeypatch.setattr(frames, "_needed_only", lambda path, every: [])

@@ -84,7 +84,7 @@ def test_the_pictures_after_a_change_of_size_or_colors_are_of_their_time(tmp_pat
     path = _changes_after_14_s(tmp_path, second)
     spans = list(indexer.windows(probe(path)["duration"]))
     for t0, t1, _, stills in frames.windows_and_stills(path, spans, still_times, 640):
-        want = frames.extract_stills(path, still_times(t0, t1), 640).astype(int)
+        want = np.stack(frames.extract_stills(path, still_times(t0, t1), 640)).astype(int)
         # Not to the byte: ffmpeg gets to RGB in two steps after such a change.
         assert [int(np.abs(want - still).mean((1, 2, 3)).argmin()) for still in stills] == list(
             range(len(want))), t0
