@@ -59,6 +59,43 @@ def test_a_video_that_stands_still_is_read_like_any_other(tmp_path, monkeypatch,
     assert not alone and seen == len(spans) - 1
 
 
+def _slides(path, late=0):
+    """Five plain pictures, each brighter than the one before it and shown for ten
+    seconds, the first `late` seconds after the sound."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "color=black:size=160x90:rate=1/10:duration=50,geq=lum='30+N*40':cb=128:cr=128",
+                    "-f", "lavfi", "-i", "sine=duration=52", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-vf", f"settb=1/1000,setpts=PTS+{late}/TB", "-fps_mode", "passthrough",
+                    "-enc_time_base:v", "1:1000", "-c:a", "aac", str(path)], check=True)
+    return str(path)
+
+
+def _numbers(stills):
+    return [round((float(still.mean()) * 219 / 255 + 16 - 30) / 40) + 1 for still in stills]
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name", ["a.mp4", "a.mkv"])
+def test_a_still_is_the_picture_shown_at_its_time(tmp_path, name):
+    path = _slides(tmp_path / name)
+    shown = lambda *times, **options: _numbers(frames.extract_stills(path, times, 640, **options))
+    assert shown(0.5) == [1] and shown(9.7) == [1] and shown(10.0) == [2] and shown(10.1) == [2]
+    assert shown(*still_times(0.0, 8.0)) == [1]
+    assert shown(*still_times(16.0, 24.0)) == [2, 3]
+    assert shown(*still_times(16.0, 24.0), for_each=True) == [2] * 4 + [3] * 4
+    assert shown(49.5, 51.5) == [5]
+    # The pass over the whole video leaves them to be read on their own.
+    found = frames.windows_and_stills(path, [(0.0, 8.0), (12.0, 20.0)], still_times, 640)
+    assert [stills for *_, stills in found] == [None, None]
+
+
+@requires_ffmpeg
+def test_a_picture_that_starts_after_the_sound_has_the_times_of_the_file(tmp_path):
+    path = _slides(tmp_path / "a.mp4", late=3)
+    shown = lambda *times: _numbers(frames.extract_stills(path, times, 640))
+    assert shown(1.0) == [1] and shown(12.0) == [1] and shown(14.0) == [2]
+
+
 def _changes_after_14_s(tmp_path, second):
     """As a screen recording can, or files joined without encoding them again."""
     for name, options in (("a.ts", ["-pix_fmt", "yuv420p"]), ("b.ts", second)):
