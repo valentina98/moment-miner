@@ -209,6 +209,83 @@ def test_a_failed_or_incomplete_caption_is_asked_for_once_more(
 
 
 @requires_ffmpeg
+def test_incomplete_captions_are_kept_when_the_budget_ends_before_the_second_ask(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _, store = _indexed(tmp_path, synthetic_video)
+    # Two captions cost up to $0.0042 and then $0.0040, which leaves too little for a third.
+    api.answer = lambda n: _succeeded("wall flip", 8000)
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+                 "--paid-budget-usd", "0.0045")
+    assert result.exit_code == 1 and "--paid-budget-usd is used up" in result.output
+    assert "2 captions with a part missing are stored as they are" in result.output
+    assert len(api.sent) == 2 and len(_fts(store, "flip")) == 2
+    again = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert again.exit_code == 0 and "'captioned': 0, 'reused': 2" in again.output
+    assert len(api.sent) == 2
+
+
+@requires_ffmpeg
+def test_an_incomplete_caption_is_kept_when_the_second_ask_brings_none(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _, store = _indexed(tmp_path, synthetic_video)
+    api.answer = lambda n: [_succeeded("wall flip"), _succeeded(CAPTION), {"type": "expired"}][n]
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 0, result.output
+    assert "'captioned': 2, 'reused': 0, 'errors': 0, 'unfilled': 1" in result.output
+    assert len(api.sent) == 3 and len(_fts(store, "flip")) == 1
+
+
+@requires_ffmpeg
+def test_an_incomplete_caption_is_kept_when_its_stills_cannot_be_read_again(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    api.answer = lambda n: _succeeded("wall flip")
+    real = batches.extract_stills
+
+    def gone(*args):
+        if len(api.sent) == 2:
+            raise OSError("the drive is gone")
+        return real(*args)
+
+    monkeypatch.setattr(batches, "extract_stills", gone)
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 0 and "the drive is gone" in result.output
+    assert "'captioned': 2, 'reused': 0, 'errors': 0, 'unfilled': 2" in result.output
+
+
+@requires_ffmpeg
+def test_a_run_stopped_during_the_second_ask_keeps_the_first_answer_until_it_comes(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+
+    def answer(n):
+        api.ended = n < 2  # The second ask is still on its way when the run waits for it.
+        return _succeeded("wall flip" if n < 2 else CAPTION)
+
+    api.answer = answer
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
+    assert len(api.sent) == 4
+    assert {r["action"] for r in _values(tmp_path)} == {"wall flip"}
+    api.ended = True
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 0, result.output
+    assert {r["action"] for r in _values(tmp_path)} == {CAPTION.split(",")[0]}
+    assert len(api.sent) == 4
+
+
+@requires_ffmpeg
+def test_an_incomplete_answer_does_not_replace_an_older_caption_at_the_end_of_the_budget(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _, store = _indexed(tmp_path, synthetic_video)
+    assert _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch").exit_code == 0
+    api.answer = lambda n: _succeeded("wall flip", 8000)
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch", "--force",
+                 "--paid-budget-usd", "0.0045")
+    assert result.exit_code == 1 and "a part missing are stored" not in result.output
+    assert len(_fts(store, "vault")) == 2 and len(_fts(store, "flip")) == 0
+
+
+@requires_ffmpeg
 def test_a_refusal_in_a_batch_is_asked_for_once_more_and_not_stored(
         tmp_path, synthetic_video, monkeypatch, api):
     _indexed(tmp_path, synthetic_video)
@@ -253,6 +330,11 @@ def test_a_busy_api_is_asked_again_and_a_lost_answer_is_not(
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert result.exit_code == 0, result.output
     assert len(api.sent) == 2
+
+
+def _values(tmp_path):
+    cache = CaptionCache(tmp_path / "data")
+    return [cache.get(r) for r in cache.rows()]
 
 
 def _left_on_the_way(monkeypatch, tmp_path, folder, *args):

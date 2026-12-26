@@ -486,6 +486,23 @@ def test_after_a_batch_that_may_have_been_sent_no_more_are_bought(
     assert "6 segment(s) have no caption" in result.output
 
 
+def test_incomplete_captions_are_kept_when_no_more_are_bought(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    from moment_miner.captions import ClaudeCaptionBackend
+
+    # Two at a time may cost $0.80 of $1, so the first two come while the videos are read.
+    monkeypatch.setattr(ClaudeCaptionBackend, "batch_request", (
+        lambda self, stills, span, real=ClaudeCaptionBackend.batch_request: (
+            real(self, stills, span)[0], 0.4)))
+    monkeypatch.setattr(batches, "POLL_S", 0)
+    api.answer = lambda n: _succeeded("only one part")
+    api.create_status = [200, None]
+    result = _both(monkeypatch, tmp_path, archive, "--batch")
+    assert result.exit_code == 1 and "It may have been made all the same" in result.output
+    assert len(api.sent) == 2 and len(_captions(tmp_path)) == 2
+    assert "5 segment(s) have no caption" in result.output
+
+
 # --- profiles -------------------------------------------------------------
 
 def test_a_profile_for_the_two_commands_holds_for_both_at_once(archive, tmp_path, monkeypatch):

@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS batched (
 """
 
 
+def _axes(row) -> tuple[str, ...]:
+    return tuple(row["axes"].split(","))
+
+
 class Batches:
     """The batches of one caption set."""
 
@@ -54,6 +58,8 @@ class Batches:
         self.again: list[dict] = []
         self.last_round = False
         self.second_ask: set[str] = set()
+        # First replies that miss a part, by id, until the second one is here.
+        self.incomplete: dict[str, tuple] = {}
         self.lost: dict[str, str] = {}
         self.sent_now: set[str] = set()
         self.replaced: list[dict] = []
@@ -89,7 +95,8 @@ class Batches:
         them all, those that `add` sent too.
 
         Of `segments`, a caption that failed or misses an axis is asked for once
-        more, and what misses an axis then is stored. One that an earlier run
+        more, and what misses an axis then is stored; so is the first reply when
+        no second one comes, because it is paid for. One that an earlier run
         sent is left to the next run, which says first what it will buy. The
         captions of `replaced` go once the first batch is accepted. No more is
         sent at a time than the rest of the budget pays for if every reply were
@@ -107,11 +114,14 @@ class Batches:
             log(f"{waiting} captions sent by an earlier run are on the way")
         try:
             self.open(backend, log, answered)
-            self._send(segments)
-            self._wait()
-            self.once_more, self.last_round = {}, True
-            self._send(self.again)
-            self._wait()
+            try:
+                self._send(segments)
+                self._wait()
+                self.once_more, self.last_round = {}, True
+                self._send(self.again)
+                self._wait()
+            finally:
+                self.keep_incomplete()
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write {CAPTIONS_DB}: {e}") from e
         finally:
@@ -268,7 +278,7 @@ class Batches:
         stored = 0
         for request, message, why in self.backend.batch_replies(batch, model):
             r = rows[request]
-            axes = tuple(r["axes"].split(","))
+            axes = _axes(r)
             if message and self.answered:
                 self.answered(r["stills"])
             text = None if why else reply_text(message)
@@ -277,11 +287,14 @@ class Batches:
             filled = text is not None and fills_axes(text, axes, self.cache.axes)
             if not filled and why != CANCELED and r["id"] in self.once_more:
                 self.again.append(self.once_more[r["id"]])
-            elif text is not None and (filled or self.last_round or r["id"] in self.second_ask):
-                self.backend.unfilled += not filled
-                self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes, self.cache.axes),
-                               r["model"])
-                self.bought.add(r["id"])
+                if text:
+                    self.incomplete[r["id"]] = r, text
+                continue
+            first = self.incomplete.pop(r["id"], None)
+            if text is None and first:
+                r, text = first
+            if text is not None and (filled or self.last_round or r["id"] in self.second_ask):
+                self._store(r, text)
                 stored += 1
             else:
                 older = ", and the older one stays" if self.cache.get(r) else ""
@@ -295,6 +308,30 @@ class Batches:
             self.backend.delete_batch(batch)
         except Exception as e:
             self.log(f"{batch} could not be deleted at Anthropic, which keeps it for 29 days: {e}")
+
+    def _store(self, r, text: str) -> None:
+        axes = _axes(r)
+        self.backend.unfilled += not fills_axes(text, axes, self.cache.axes)
+        self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes, self.cache.axes),
+                       r["model"])
+        self.bought.add(r["id"])
+
+    def keep_incomplete(self) -> None:
+        """Store the first replies that miss a part and were not followed by a
+        second one. An older caption stays, which may miss nothing."""
+        held, self.incomplete = list(self.incomplete.values()), {}
+        try:
+            lacking = [(r, text) for r, text in held if self.cache.get(r) is None]
+            for r, text in lacking:
+                self._store(r, text)
+                self.failed.discard(r["id"])
+        except sqlite3.Error as e:
+            # Logged, because it would hide the error that ended the run.
+            self.log(f"ERROR: captions with a part missing cannot be stored: {e}")
+        else:
+            if lacking:
+                self.log(f"{len(lacking)} captions with a part missing are stored as they are, "
+                         "because no second answer came")
 
     def forget(self, batch: str) -> None:
         with self.conn:
