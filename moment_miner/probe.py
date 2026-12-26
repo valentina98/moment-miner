@@ -167,11 +167,11 @@ def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> 
         default=None)
 
 
-def gaps(times: list[float]) -> list[tuple[float, float]]:
-    """Each two frames next to each other, in the order they are shown, that are
-    more than BREAK_S apart."""
+def longest_gap(times: list[float]) -> tuple[float, float]:
+    """The two frames next to each other, in the order they are shown, that are
+    furthest apart; (0, 0) for fewer than two."""
     times = sorted(times)
-    return [pair for pair in zip(times, times[1:]) if pair[1] - pair[0] > BREAK_S]
+    return max(zip(times, times[1:]), key=lambda pair: pair[1] - pair[0], default=(0.0, 0.0))
 
 
 def _decode(path: str, start: float, end: float, *options: str) -> list[float | str]:
@@ -212,8 +212,9 @@ def damaged(path: str, start: float, end: float) -> tuple[float, float] | None:
         # the middle of a GOP, which has no picture.
         begin = max((t for t in shown if t <= start), default=start if first or lists_all
                     else min(shown, default=start))
-        return said, [place for place in gaps([begin, *(t for t in shown if begin < t < end), end])
-                      if place[1] - max(place[0], start) > BREAK_S]
+        shown = [begin, *sorted(t for t in shown if begin < t < end), end]
+        return said, [(before, after) for before, after in zip(shown, shown[1:])
+                      if after - max(before, start) > BREAK_S]
 
     said, places = decode()
     if not places or not any(isinstance(line, str) for line in said):
@@ -239,21 +240,26 @@ def damaged(path: str, start: float, end: float) -> tuple[float, float] | None:
 # ffmpeg's filters that read how a packet is built. For H.264 and H.265 the one
 # that only splits it into its units, so that nothing unusual inside one counts.
 _PARSERS = {"h264": "filter_units=pass_types=0-31", "hevc": "filter_units=pass_types=0-63",
-            "prores": "prores_metadata", "vp9": "vp9_metadata", "av1": "av1_metadata"}
+            "prores": "prores_metadata", "vp9": "vp9_metadata",
+            "av1": "filter_units=pass_types=1-15"}
 
 
-def malformed(path: str, length: float) -> bool:
-    """Whether a packet of the picture is not built as its codec says. An MP4
-    lists the packets of a damaged place as if they were whole. Reads all of the
-    file, `length` seconds, and decodes nothing."""
+def malformed(path: str, length: float, packets: int) -> bool:
+    """Whether one of the picture's `packets` is not built as its codec says. An
+    MP4 lists those of a damaged place as if they were whole. Reads all of the
+    file, `length` seconds, and decodes nothing. Also True for a codec that
+    ffmpeg can only decode to find out, such as MJPEG and MPEG-4, which are
+    quick to decode."""
     parser = _PARSERS.get(probe(path)["codec"])
     if parser is None:
-        return False
+        return True
     done = ffbin.run([ffbin.ffmpeg_exe(), "-v", "error", "-i", path, "-map", "0:v:0", "-c", "copy",
-                      "-bsf:v", parser, "-f", "null", "-"], decodes_s=length,
+                      "-bsf:v", parser, "-f", "framecrc", "-"], decodes_s=length,
                      capture_output=True, text=True, errors="replace")
     ffbin.check_not_killed(done.args[0], done.returncode)
-    return bool(done.stderr.strip())
+    # A packet of AV1 that is all zeros is left out without a word.
+    passed = sum(not line.startswith("#") for line in done.stdout.splitlines())
+    return bool(done.stderr.strip()) or passed < packets
 
 
 def packet_times(path: str, length: float) -> list[float]:
