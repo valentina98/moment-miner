@@ -116,6 +116,17 @@ def test_damage_ahead_of_the_part_and_a_held_picture_in_it_are_no_damage(videos,
     export_clip(video, 3.96, 7.0, str(tmp_path / "clip.mp4"), encode=Encode())
 
 
+def test_only_what_ffmpeg_complains_of_counts(videos, tmp_path, monkeypatch):
+    titled = tmp_path / "corrupt.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(videos / "held.mkv"), "-c", "copy",
+                    "-metadata", "title=Fighting corruption", str(titled)], check=True)
+    assert all(not isinstance(said, str) for said in probe._decode(str(titled), 0.0, 7.0))
+    monkeypatch.setattr(probe.ffbin, "run", lambda *_, **__: subprocess.CompletedProcess(
+        ["ffmpeg"], 69, "", "[vist#0:0/h264] [error] Could not allocate memory"))
+    with pytest.raises(RuntimeError, match="did not get the memory"):
+        probe._decode(str(titled), 0.0, 7.0)
+
+
 def test_the_message_names_the_place_and_the_way_out(videos, tmp_path):
     with pytest.raises(RuntimeError, match=r"damaged between [34]\.\d\d and [56]\.\d\d s.*before "
                                            "and after it"):

@@ -185,9 +185,12 @@ def _decode(path: str, start: float, end: float, *options: str) -> list[float | 
          "-enc_time_base", "1:1000000", "-f", "null", "-"],
         decodes_s=end - start, capture_output=True, text=True, errors="replace")
     ffbin.check_not_killed(done.args[0], done.returncode)
+    if "allocate memory" in done.stderr:  # it goes on without the frames
+        raise ffbin.FFmpegKilled("ffmpeg did not get the memory it needs")
     said, base = [], 0.0
     for line in done.stderr.splitlines():
-        if re.search(r"\[error\]|\[fatal\]|corrupt", line):  # an MPEG-TS packet: a warning
+        # Of a damaged MPEG-TS packet it only warns.
+        if re.search(r"\[error\]|\[fatal\]|\[warning\] .*corrupt", line):
             said.append(line)
         elif found := re.search(r"config in time_base: (\d+/\d+)", line):
             base = _ratio(found[1])
@@ -226,6 +229,8 @@ def damaged(path: str, start: float, end: float) -> tuple[float, float] | None:
     # Of any other file, a complaint counts when it comes during the gap or right
     # before, and not one about a place ahead of the part. The decoder reads some
     # frames ahead of the one it gives out, and with one thread not many.
+    # shortcut: damage in the few frames behind a held picture counts as well,
+    # until ffmpeg says in its complaints which frame they are about.
     said, places = decode("-threads", "1")
     for place in places:
         after = -math.inf
