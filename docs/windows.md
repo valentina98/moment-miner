@@ -241,13 +241,15 @@ The AI model can also find the long parts of a video in which nothing is going o
 
 With a key from OpenAI, add `--model gpt-6-luna` to the first line.
 
+If the model finds nothing worth keeping in a whole video, the second line also writes a list of such videos, `free-space_<time>.txt`, into the same folder. The list is no permission to delete: watch a video to its end first, because a model picked it and can be wrong.
+
 **2.** Open the projects in LosslessCut, as in step 10, and correct the parts if you like. Then save with *File > Export project (LLC)* over the same file.
 
-**3.** Make a clip of each part that is left, or with `--join` after `cut` one video of all parts. Run the second line only if you want to free space: it lists the originals that now have a shorter version. It deletes nothing, and the list is no permission to delete: watch a video to its end first, because a model picked them and can be wrong.
+**3.** Make a clip of each part that is left, or with `--join` after `cut` one video of all parts. Run the second line only if you want to free space: it writes a new list, which also names the originals that now have a shorter version. It deletes nothing, and what is said above about the list holds for these too.
 
 ```powershell
 Get-ChildItem "C:/Users/Anna/Moments/short/*" -Include *-short*.llc | ForEach-Object { .\mm.cmd cut $_.FullName -o "C:/Users/Anna/Moments/short" }
-.\mm.cmd shorten -o "C:/Users/Anna/Moments/short" --list-originals
+.\mm.cmd shorten -o "C:/Users/Anna/Moments/short"
 ```
 
 If a video has only one good part, name that video, and check and cut the project as above:

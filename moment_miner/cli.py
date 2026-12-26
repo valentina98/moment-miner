@@ -1295,9 +1295,6 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
 @click.argument("folder", type=UserPath(exists=True))
 @click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
               help="Folder for the projects and the list [default: DATA_DIR/cuts/shorten_<time>/].")
-@click.option("--list-originals", is_flag=True,
-              help="Also list the videos that could go, for you to look through: those with "
-                   "nothing worth keeping, and originals with a whole shorter version.")
 @click.option("--protect", multiple=True, metavar="PATTERN",
               help="Never list a video that matches PATTERN, written as in .gitignore: a folder "
                    "name such as `family/`, a path in FOLDER or a whole path. Repeatable; a "
@@ -1306,14 +1303,18 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
               help="Labels CSV: a video in it is never listed as useless, nor when its shorter "
                    "version lacks a labelled moment [default: DATA_DIR/labels.csv].")
 @click.pass_context
-def shorten(ctx, folder, output, list_originals, protect, labels):
+def shorten(ctx, folder, output, protect, labels):
     """Suggest shorter versions of videos with long parts in which nothing
     is going on, as `mm mark` found them.
 
     Writes one LosslessCut project for each such video under FOLDER, or for one
     video, with the parts that are left: check it in LosslessCut, then `mm cut`
     writes a clip of each part, or one video of them all with --join. The other
-    videos are left alone. Spends nothing and deletes nothing.
+    videos get no project.
+
+    Also lists the videos that could go, for you to look through: those with
+    nothing worth keeping, and originals with a whole shorter version. Spends
+    nothing and deletes nothing.
     """
     from .evaluate import load_labels
     from .marks import MarkStore
@@ -1340,13 +1341,12 @@ def shorten(ctx, folder, output, list_originals, protect, labels):
         guard.check_database(manifest.conn)
         result = run_shorten(manifest, MarkStore(data_dir), folder,
                              output or _cut_dir(data_dir, "shorten"),
-                             labelled=labelled, protect=protect,
-                             list_originals=list_originals, log=click.echo)
+                             labelled=labelled, protect=protect, log=click.echo)
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as e:
         raise click.ClickException(str(e)) from e
     if result["shortened"]:
         click.echo("next: check the projects in LosslessCut, then `mm cut` them")
-    if result["protected"] and list_originals:
+    if result["protected"]:
         click.echo(f"protected: {result['protected']}")
     if result["list"]:
         click.echo("videos to look through, no permission to delete them: "
