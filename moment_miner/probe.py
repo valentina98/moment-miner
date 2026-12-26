@@ -304,7 +304,7 @@ def seek_delay(path: str, t: float) -> float:
     out = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0",
-         "-read_intervals", f"%+#1,{max(0.0, t - 2):.6f}%{t + 0.5:.6f}", path],
+         "-read_intervals", f"%+#1,{t - 2:.6f}%{t + 0.5:.6f}", path],
         capture_output=True, text=True, check=True,
     ).stdout
     frames = [(float(shown), float(shown) - float(decoded))
