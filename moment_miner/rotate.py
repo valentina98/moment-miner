@@ -31,8 +31,11 @@ def suggest(path: str, backend: EmbeddingBackend) -> tuple[int, np.ndarray]:
     for those too takes a third longer, and in the test there was none."""
     duration = probe(path)["duration"]
     stills = extract_stills(path, [duration * at for at in AT], FRAME_W)
-    if not len(stills):
+    if not stills:
         raise RuntimeError("no still could be read")
+    if len({still.shape for still in stills}) > 1:
+        raise RuntimeError("its picture changes its shape, so no one turn fits all of it")
+    stills = np.stack(stills)
     upright, on_its_side = backend.embed_text([UPRIGHT, ON_ITS_SIDE])
 
     def uprightness(by: int) -> float:

@@ -404,10 +404,12 @@ def _write_list(nothing: list, replaced: list, folder, out_dir, protected: str,
         stills = output_folder(target / name)
         for i, v in enumerate(nothing, 1):
             try:
-                strip = np.concatenate(extract_stills(
+                pictures = extract_stills(
                     v["path"], [v["duration"] * k / 6 for k in (1, 3, 5)], STILL_SIDE,
-                    rotation(v["path"])), axis=1)
-                Image.fromarray(strip).save(writable(stills / f"{i:03d}.jpg"), quality=85)
+                    rotation(v["path"]))
+                tall = max(map(len, pictures))
+                strip = [np.pad(p, ((0, tall - len(p)), (0, 0), (0, 0))) for p in pictures]
+                Image.fromarray(np.concatenate(strip, axis=1)).save(writable(stills / f"{i:03d}.jpg"), quality=85)
                 seen = ""
             except Exception:
                 seen = "  (no stills could be read)"
