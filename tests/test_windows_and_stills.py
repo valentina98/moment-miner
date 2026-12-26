@@ -59,15 +59,29 @@ def test_a_video_that_stands_still_is_read_like_any_other(tmp_path, monkeypatch,
     assert not alone and seen == len(spans) - 1
 
 
-@pytest.mark.parametrize("second", [["-s", "854x480"], ["-pix_fmt", "yuv444p"]])
-def test_the_pictures_after_a_change_of_size_or_colors_are_of_their_time(tmp_path, second):
-    """As in a screen recording, or in files joined without encoding them again."""
+def _changes_after_14_s(tmp_path, second):
+    """As a screen recording can, or files joined without encoding them again."""
     for name, options in (("a.ts", ["-pix_fmt", "yuv420p"]), ("b.ts", second)):
         _made(tmp_path / name, 14, 25, "640x360", *options)
     path = str(tmp_path / "both.mkv")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i",
                     f"concat:{tmp_path / 'a.ts'}|{tmp_path / 'b.ts'}", "-c", "copy", path],
                    check=True, capture_output=True)
+    return path
+
+
+@pytest.mark.parametrize("second", [["-s", "360x640"], ["-s", "640x480"]])
+def test_no_picture_is_stretched_to_the_shape_from_before(tmp_path, second):
+    path = _changes_after_14_s(tmp_path, second)
+    spans = [(t0, t0 + 8.0) for t0 in (0.0, 4.0, 8.0, 12.0, 16.0, 20.0)]
+    found = {t0: s for t0, _, _, s in frames.windows_and_stills(path, spans, still_times, 640)}
+    assert [t0 for t0 in found if found[t0] is not None] == [0.0, 4.0]
+    assert np.array_equal(found[4.0], frames.extract_stills(path, still_times(4.0, 12.0), 640))
+
+
+@pytest.mark.parametrize("second", [["-s", "854x480"], ["-pix_fmt", "yuv444p"]])
+def test_the_pictures_after_a_change_of_size_or_colors_are_of_their_time(tmp_path, second):
+    path = _changes_after_14_s(tmp_path, second)
     spans = list(indexer.windows(probe(path)["duration"]))
     for t0, t1, _, stills in frames.windows_and_stills(path, spans, still_times, 640):
         want = frames.extract_stills(path, still_times(t0, t1), 640).astype(int)

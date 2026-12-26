@@ -113,12 +113,14 @@ def _read_ppm(file) -> np.ndarray | None:
     return np.frombuffer(file.read(w * h * 3), np.uint8).reshape(h, w, 3)
 
 
-def _read_time(file) -> float | None:
-    """The next time in the output of `-f framecrc`, or None at its end."""
+def _read_time(file) -> tuple[float, int] | None:
+    """The next time in the output of `-f framecrc`, with the size of its
+    picture in bytes, or None at its end."""
     # "<stream>, <dts>, <pts>, <duration>, <size>, <checksum>", in millionths.
     for line in file:
         if not line.startswith(b"#"):
-            return int(line.split(b",")[2]) / 1e6
+            _, _, pts, _, size, *_ = line.split(b",")
+            return int(pts) / 1e6, int(size)
     return None
 
 
@@ -195,13 +197,17 @@ class _Stills:
         self.options = [
             "-vf", f"{could_be_one},{_fitted(max_side)}", *as_they_come, *_AS_PPM,
             f"pipe:{into_pictures}",
-            "-an", "-vf", f"{could_be_one},scale=16:16", *as_they_come, "-f", "framecrc",
-            f"pipe:{into_times}"]
+            # ffmpeg stretches every picture to the shape of the first one. Here it
+            # does not, and one column more gives 640x360 and 360x640 another size.
+            "-an", "-autoscale", "0",
+            "-vf", f"{could_be_one},{_fitted(max_side)}:flags=neighbor,format=gray,pad=iw+1",
+            *as_they_come, "-f", "framecrc", f"pipe:{into_times}"]
         self.pass_fds = (into_pictures, into_times)
         self._open = True
         self._arrived = queue.SimpleQueue(), queue.SimpleQueue()
         self._half: list = []
-        self._held: list[tuple[float, np.ndarray]] = []
+        self._held: list[tuple[float, np.ndarray | None]] = []
+        self._size: int | None = None
         self._ended = False
         for out, read, arrived in zip((times, pictures), (_read_time, _read_ppm), self._arrived):
             threading.Thread(target=self._receive, args=(out, read, arrived), daemon=True).start()
@@ -228,11 +234,13 @@ class _Stills:
                 self._half.append(self._arrived[len(self._half)].get(timeout=timeout))
         except queue.Empty:
             return False
-        (t, picture), self._half = self._half, []
-        if t is None or picture is None:
+        (when, picture), self._half = self._half, []
+        if when is None or picture is None:
             self._ended = True
         else:
-            self._held.append((t, picture))
+            t, size = when
+            self._size = self._size or size
+            self._held.append((t, picture if size == self._size else None))
         return True
 
     def _time(self, i: int) -> float:
@@ -249,17 +257,16 @@ class _Stills:
 
     def take(self, i: int, n: int) -> np.ndarray | None:
         """Pictures `i` to `i + n - 1`, those after the last frame left out, or
-        None when they differ in shape. Asked for in the order of time: the ones
-        before `i` are let go. Waits for them, which nobody may do while ffmpeg
-        has frames left to write."""
+        None when one has another shape than the first of the video. Asked for in
+        the order of time: the ones before `i` are let go. Waits for them, which
+        nobody may do while ffmpeg has frames left to write."""
         while not self.there(i + n):
             if not self._next(ffbin.TIMEOUT_S):
                 raise ffbin.FFmpegTimeout(f"ffmpeg produced no picture in {ffbin.TIMEOUT_S:.0f} s")
         self._held = [(t, picture) for t, picture in self._held if t >= self._time(i)]
-        found = [next((picture for t, picture in self._held if t >= self._time(k)), None)
-                 for k in range(i, i + n)]
-        found = [picture for picture in found if picture is not None]
-        return _stacked(found) if len({picture.shape for picture in found}) < 2 else None
+        found = [picture for k in range(i, i + n)
+                 for picture in [p for t, p in self._held if t >= self._time(k)][:1]]
+        return None if any(picture is None for picture in found) else _stacked(found)
 
 
 def _stream_frames(path: str, fps: float, w: int, h: int, options=(),

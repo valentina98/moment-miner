@@ -393,7 +393,8 @@ def test_batches_on_their_way_do_not_stop_the_indexing(
     result = _both(monkeypatch, tmp_path, archive)
     assert result.exit_code == 1 and len(_rows(tmp_path / "data")) == 7
     assert "5 captions of set 'default' are on the way" in result.output
-    assert "2 segment(s) have no caption" in result.output and len(api.sent) == 5
+    assert "2 segment(s) have no caption: the same command with --batch buys" in result.output
+    assert len(api.sent) == 5
 
 
 def test_a_caption_refused_while_the_videos_are_read_is_asked_for_once_more(
