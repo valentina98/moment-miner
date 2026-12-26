@@ -1,4 +1,4 @@
-"""`mm index-and-caption`: both commands' work from one reading of each video."""
+"""`mm process`: both commands' work from one reading of each video."""
 import subprocess
 import time
 import types
@@ -19,7 +19,7 @@ from .test_captions import (CAPTION, SPEND_LIMIT, FailsAt, Recording, Refuses, _
                             _error, _fts, _mm)
 
 pytestmark = requires_ffmpeg
-BOTH = "index-and-caption"
+BOTH = "process"
 
 
 @pytest.fixture
@@ -195,6 +195,28 @@ def test_a_segment_without_a_picture_costs_nothing_and_is_not_missed(tmp_path, m
         bought = len(seen)
         again = _both(monkeypatch, tmp_path, folder)
         assert again.exit_code == 0 and len(seen) == bought, again.output
+
+
+def test_without_a_budget_the_captions_are_skipped_and_the_videos_indexed(
+        archive, tmp_path, monkeypatch):
+    from .test_profiles import _own
+
+    calibrate._store(tmp_path / "data", "mock", calibrate._speed(100, 100.0))
+    _own(tmp_path / "data", "free", "index:\n  asr: false\ncaption:\n  caption-prompt: parkour\n")
+    _own(tmp_path / "data", "paid", "index:\n  asr: false\ncaption:\n  allow-paid: true\n"
+                                    "  paid-budget-usd: 1\n")
+    args = ["--data-dir", str(tmp_path / "data"), BOTH, str(archive), "--backend", "mock"]
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        result = CliRunner().invoke(main, [*args, "--profile", "free"])
+        assert result.exit_code == 0 and "captions: skipped, no budget set" in result.output
+        assert len(_rows(tmp_path / "data")) == 7 and not seen and "[y/N]" not in result.output
+        # `mm index` asks before it indexes again, and so does this.
+        again = CliRunner().invoke(main, [*args, "--profile", "free", "--stride", "2"], input="n\n")
+        assert "[y/N]" in again.output and len(_rows(tmp_path / "data")) == 7
+        paid = CliRunner().invoke(main, [*args, "--profile", "paid"], input="y\n",
+                                  env={"ANTHROPIC_API_KEY": "sk-test"})
+        assert paid.exit_code == 0 and "Spend up to $1? [y/N]" in paid.output, paid.output
+        assert len(seen) == len(_captions(tmp_path)) == 7
 
 
 # --- captions fail on their own -------------------------------------------
