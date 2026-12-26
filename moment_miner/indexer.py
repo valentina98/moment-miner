@@ -30,16 +30,13 @@ from .marks import (COLS, DULL_S, MAX_GRIDS, NOTHING_PROMPT, PROMPT, TILE_W, Mar
                     ask, kept_numbers, read_parts, spans_of)
 from .marks import still_times as mark_times
 from .motion import moving_fraction
-from .probe import last_frame_end, probe, unreadable_sound
+from .probe import BREAK_S, last_frame_end, probe, unreadable_sound
 from .store import SegmentStore
 from .timefmt import fmt_ts
 
 DEFAULT_WIN = 8.0
 DEFAULT_STRIDE = 4.0
 DEFAULT_FRAMES_PER_WINDOW = 8
-# The last frame of a whole file can end a little before the length its
-# container gives; a gap longer than this is a break.
-BREAK_S = 0.5
 INDEX_POLL_S = 5.0
 
 
