@@ -1,6 +1,6 @@
 # Moment Miner on Windows
 
-This page takes you from an empty Windows 10 or 11 computer to clips cut out of your own videos. You type a few commands; you do not need to know programming. Moment Miner only reads your videos. It never changes, moves or deletes them, and they do not leave your computer. Only when you buy [captions](#optional-captions-for-a-small-price) or let a model find the [boring parts](#optional-shorter-versions-of-long-videos-for-a-small-price), small still pictures from them are sent to the company whose key you use.
+This page takes you from an empty Windows 10 or 11 computer to clips cut out of your own videos. You type a few commands; you do not need to know programming. Moment Miner only reads your videos. It never changes, moves or deletes them, and they do not leave your computer. Only when you buy [captions](#optional-captions-for-a-small-price) or let a model find the [boring parts](#optional-shorter-versions-of-long-videos-for-a-small-price), small still pictures from them are sent to the company whose key you use, and with `search --rerank` your search and the stored speech and captions.
 
 ## What it needs
 
@@ -73,6 +73,7 @@ The first run also downloads the models, the files that let it recognise picture
 - **Keep the computer awake.** While it sleeps nothing is indexed. For a long run, plug it in, open *Settings > System > Power & battery*, and under *Screen, sleep* choose that it never sleeps when plugged in.
 - **To stop, close the window.** Later, start again as under [The next time](#the-next-time) and repeat this step: it goes on, and starts again only the video it was working on.
 - **For new videos**, put them into the folder and run the command again. Only the new ones are indexed.
+- **If people speak another language than English**, name it, for example `.\mm.cmd index --speech-language de` for German. Otherwise the language is guessed for each video, often wrongly when the sound is short or noisy. To find what somebody said, search for the words in that language.
 - **If nobody speaks in your videos**, type `.\mm.cmd index --no-asr`. It then does not listen for words, which can take minutes for one short clip with wind or music.
 
 **9. Search**, in English, for what one would see or hear.
@@ -95,13 +96,13 @@ It always prints its best guesses, also when nothing fits. A project is a small 
 
 Then drag the `.llc` file from the `Moments` folder into the window. The video opens with the moments as segments in the list on the right. Leave the `.llc` file and the video where they are, because the project finds its video by its place.
 
-**11. Cut the clips.** Copy the path from a `project:` line of step 9 and put it between the quotes. A path copied from Explorer works too. For a path with an `&` but no space, see [below](#roll-is-not-recognized-as-an-internal-or-external-command).
+**11. Cut the clips.** Copy the path from a `project:` line of step 9 and put it between the quotes. A path copied from Explorer works too; it brings its own quotes, so do not add a second pair. For a path with an `&` but no space, see [below](#roll-is-not-recognized-as-an-internal-or-external-command).
 
 ```powershell
 .\mm.cmd cut "C:/Users/Anna/Moments/children-on-the-beach_2026-07-01_10-15-00/beach-children-on-the-beach.llc"
 ```
 
-A clip of ten seconds takes about half a minute. The name of each clip is printed; the clips are in a new folder inside `Moments`. To name that folder yourself, add `-o` with a folder inside `Moments`, such as `-o "C:/Users/Anna/Moments/best"`; `mm.cmd` can write nowhere else. To change a moment's start or end first, see [cutting clips](cutting.md).
+A clip of ten seconds takes about half a minute. The name of each clip is printed; the clips are in a new folder inside `Moments`. To name that folder yourself, add `-o` with a folder inside `Moments`, such as `-o "C:/Users/Anna/Moments/best"`; `mm.cmd` can write nowhere else. If you changed a moment in LosslessCut, first choose *File > Export project (LLC)* there and save over the same `.llc` file, or the old times are cut ([more](cutting.md)).
 
 ## The next time
 
@@ -174,6 +175,10 @@ It is switched off in the computer's own settings, the BIOS. [Docker explains ho
 ### LosslessCut does not find the video
 
 The project or the video was moved after the search, or they are on two drives. Set `$env:VIDEOS` to the folder of the video and search again.
+
+### Something else
+
+[Report it](../README.md#report-a-problem). The page says what to write and what to leave out, because everyone can read it.
 
 ## Remove everything
 
