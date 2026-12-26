@@ -240,9 +240,11 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
     store = SegmentStore(data_dir, be.name)
     # The status is one for all models: a video that failed with another one
     # can still hold segments of this one, and so can a new copy of a video.
+    # What this one began or failed on, somebody has asked for already.
     again = [] if yes or reindex else [
         r for r in pending
-        if (r["status"] == "done" or manifest.settings_differ(r, settings))
+        if (r["status"] == "done" and not manifest.unfinished(r["path"], be.name)
+            or manifest.settings_differ(r, settings))
         and (max_duration is None or r["duration"] <= max_duration)]
     if again and store.count():
         # A model that holds segments of a video but no settings for them
@@ -321,9 +323,8 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
         left_out.append(f"{len(unreadable)} file(s) or folder(s) could not be opened, named above; "
                         "what the index holds of them is kept, and --skip leaves them out")
     if result["errors"]:
-        left_out.append(f"{result['errors']} video(s) could not be read, named above with ERROR; "
-                        "the next `mm index` tries them again. `mm status --errors` names those "
-                        "that no other model has indexed")
+        left_out.append(f"{result['errors']} video(s) could not be read: `mm status --errors` "
+                        "names them, and the next `mm index` tries them again")
     if result["speech_failed"]:
         left_out.append(f"the speech of {result['speech_failed']} video(s) could not be read; "
                         "the next `mm index` tries it again, --no-asr leaves it out")
@@ -1825,7 +1826,8 @@ def status(data_dir, show_errors):
                        "captions of two sets. Run it again if it was stopped.")
     if show_errors:
         for row in manifest.errors():
-            click.echo(f"  {on_host(row['path'])}: {row['error']}")
+            which = f"not indexed with {row['backend']}: " if row["backend"] else ""
+            click.echo(f"  {on_host(row['path'])}: {which}{row['error']}")
         for row in speechless:
             if row["error"]:
                 click.echo(f"  {on_host(row['path'])}: indexed without speech: {row['error']}")

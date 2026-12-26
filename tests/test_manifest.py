@@ -257,7 +257,7 @@ def test_a_changed_file_is_indexed_again_by_every_model(tmp_path):
 def test_a_failed_video_is_retried_by_the_next_run(tmp_path):
     """Without --reindex, which would redo every video in the folder."""
     m, path = _indexed(tmp_path)
-    m.mark_error(path, "RuntimeError: no readable windows")
+    m.mark_error(path, "RuntimeError: no readable windows", "mock")
     assert [r["path"] for r in m.pending(SETTINGS)] == [path]
     assert [r["path"] for r in m.pending()] == [path]
     assert (m.why_pending(m.pending(SETTINGS)[0], SETTINGS)
@@ -362,11 +362,12 @@ def test_a_video_moves_over_the_name_of_one_read_in_part(tmp_path, whole):
 
 def test_a_video_that_failed_with_one_model_moves_with_the_segments_of_another(tmp_path):
     m, a = _indexed(tmp_path)
-    m.mark_error(a, "out of memory")
+    m.mark_error(a, "out of memory", "other")
     b = Path(a).rename(Path(a).with_name("b.mp4"))
     m.scan(b.parent)
     m.take_over(str(b), m.identical(b.parent)[str(b)], ["mock"])
-    assert m.recorded_settings(str(b), "mock") and [r["path"] for r in m.pending()] == [a, str(b)]
+    assert m.recorded_settings(str(b), "mock") and m.pending(SETTINGS) == []
+    assert (str(b), "out of memory", "other") in [tuple(r) for r in m.errors()]
 
 
 def test_a_moved_copy_counts_as_indexed_by_each_model_that_read_any_of_them(tmp_path):
@@ -404,7 +405,7 @@ def test_a_copy_never_indexed_leaves_without_a_trace(tmp_path):
     b = Path(a).with_name("b.mp4")
     shutil.copy(a, b)
     m.scan(b.parent)
-    m.mark_error(str(b), "cannot be read")
+    m.mark_error(str(b), "cannot be read", "mock")
     m.forget(str(b))
     assert not m.pending(SETTINGS)
 
