@@ -577,8 +577,9 @@ def caption_indexed(
     to_buy, sent, replaced = captions_to_buy(cache, batches, wanted, ends, batch, force, drop_batch)
     if sent and not batch:
         log(_on_the_way(cache, sent))
-    # Bought during the indexing, with a part missing: asked for once more.
-    incomplete = [r for r in wanted if r["id"] in batches.incomplete]
+    # Stored during the indexing with a part missing: asked for once more.
+    second = {r["id"] for r in batches.again} & batches.incomplete
+    incomplete = [r for r in wanted if r["id"] in second]
     # The captions this run is to make, whether each has an older one, and which
     # are done: made, or without a frame to show.
     ids = {r["id"] for r in to_buy} | (set(sent) if batch else set())
@@ -805,7 +806,7 @@ def mark_indexed(
             # Asked per video too, so that a spent budget ends the run before a
             # whole video is decoded for a request that will not be sent.
             backend.preflight()
-            stills = extract_stills(path, times, TILE_W, manifest.rotation(path))
+            stills = extract_stills(path, times, TILE_W, manifest.rotation(path), for_each=True)
             # Tiles are numbered in order, so a missing still would move every
             # later number onto the wrong second.
             if len(stills) != n:
