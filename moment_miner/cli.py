@@ -321,8 +321,9 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
         left_out.append(f"{len(unreadable)} file(s) or folder(s) could not be opened, named above; "
                         "what the index holds of them is kept, and --skip leaves them out")
     if result["errors"]:
-        left_out.append(f"{result['errors']} video(s) could not be read: `mm status --errors` "
-                        "names them, and the next `mm index` tries them again")
+        left_out.append(f"{result['errors']} video(s) could not be read, named above with ERROR; "
+                        "the next `mm index` tries them again. `mm status --errors` names those "
+                        "that no other model has indexed")
     if result["speech_failed"]:
         left_out.append(f"the speech of {result['speech_failed']} video(s) could not be read; "
                         "the next `mm index` tries it again, --no-asr leaves it out")

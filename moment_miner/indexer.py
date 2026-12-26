@@ -283,7 +283,8 @@ def index_pending(
             if _drive_gone(manifest, folder):
                 counts["not_found"] = len(videos) - i + 1
                 break
-            manifest.mark_error(path, failed.get(path) or f"{type(e).__name__}: {e}")
+            manifest.mark_error(path, failed.get(path) or f"{type(e).__name__}: {e}",
+                                backend.name)
             counts["errors"] += 1
     if counts["segments"]:
         store.rebuild_fts()
