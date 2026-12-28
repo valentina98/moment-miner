@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 import os
@@ -523,6 +524,32 @@ def picture_span(path: str, length: float) -> tuple[float, float, float] | None:
         return math.nan, math.nan, math.nan
     last, lasts = max(frames)
     return min(frames)[0], last, last + lasts
+
+
+def picture_id(path: str, length: float) -> str | None:
+    """The same for a file into which a program wrote a title, a date or keywords, and another
+    when its picture, its sound or how players turn it changed: a hash of what the header
+    says of both, with their number of bytes, and of the packets at both ends. None where
+    the header does not say it, as in an MKV or an MPEG-TS, and for a file that cannot be
+    read. `length` is how long the video is, or was before its file changed."""
+    try:
+        done = ffbin.run(
+            [ffprobe_exe(), "-v", "error", "-show_data_hash", "sha256", "-show_entries",
+             "packet=stream_index,data_hash:stream=index,codec_type,codec_name,width,height,start_time,"
+             "duration,nb_frames,bit_rate:stream_disposition=attached_pic:stream_side_data=displaymatrix",
+             # An end for the second one too: see `picture_span`.
+             "-read_intervals", f"%+#20,{max(0.0, length - 1):.6f}%+3600", "-of", "json", path],
+            capture_output=True, text=True)
+    except ffbin.FFmpegTimeout:
+        return None
+    info = json.loads(done.stdout or "{}") if not done.returncode else {}
+    # Not a cover, which such a program can add.
+    streams = {s["index"]: s for s in info.get("streams", ()) if s["codec_type"] in ("video", "audio")
+               and not s["disposition"]["attached_pic"]}
+    if not streams or not all(s.get("nb_frames") and s.get("bit_rate") for s in streams.values()):
+        return None
+    packets = [(p["stream_index"], p["data_hash"]) for p in info["packets"] if p["stream_index"] in streams]
+    return hashlib.sha256(json.dumps([streams, packets]).encode()).hexdigest()
 
 
 def _keyframe_sizes(path: str, intervals: str, seconds: float) -> list[tuple[float, int, int]]:

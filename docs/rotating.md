@@ -37,7 +37,7 @@ Another program can write the right rotation into the file itself. The file can 
 
 The next `mm index` says so and forgets what was set. When the video looks the same as before, nothing is indexed again. But when the file has a new date and its first or last megabyte was changed, it counts as [changed](how-it-works.md#indexing): it is indexed as a new one, and its captions and what `mm mark` said have to be bought again.
 
-What was set is also forgotten, with the same message, when such a changed file was not corrected, for example when a program wrote a place into it. Another video can have taken the name, so `mm` does not turn it unasked: run `mm rotate` for it again.
+What was set is also forgotten, with the same message, when such a changed file was not corrected, for example when a program trimmed it. A title or a date that a program wrote into an MP4 or a MOV [does not count as such a change](how-it-works.md#indexing). Another video can have taken the name, so `mm` does not turn it unasked: run `mm rotate` for it again.
 
 ## In the clips
 
