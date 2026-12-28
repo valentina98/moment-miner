@@ -78,6 +78,8 @@ COLORS = ("color_range", "color_primaries", "color_trc", "colorspace")
 # viewer sees, not measured.
 HELD_S = 0.1
 
+NOTHING_LEFT = "nothing to cut from {:.3f} s on: the part, or the video, ends at {:.3f} s"
+
 # The type of an H.264 frame that nothing after it reaches behind, and those of
 # HEVC.
 IDR = 5
@@ -818,7 +820,7 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
         no_help = isinstance(failure, (OSError, ffbin.FFmpegKilled)) or H265_FIELDS in str(failure)
         way_out = "" if no_help else (
             "; try single clips with --re-encode"
-            + ("" if source_codec in _SOURCE_CODEC else " --codec prores"))
+            + ("" if source_codec in _SOURCE_CODEC else " --codec h264, or prores for editing"))
         raise RuntimeError(f"smart cut failed: {failure}{way_out}") from failure
 
 
@@ -1149,7 +1151,7 @@ def open_project(project: str | Path, find: Callable[[str | Path, str], str] | N
     except Exception as e:
         raise click.ClickException(
             f"{on_host(project)}: its video {on_host(video)} cannot be read ({e})") from e
-    segments = [(start, min(end, duration), name) for start, end, name in segments
+    segments = [(max(0.0, start), min(end, duration), name) for start, end, name in segments
                 if end != start]
     if not segments:
         raise click.ClickException(f"{on_host(project)}: has no segment that LosslessCut would export")
@@ -1176,7 +1178,7 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
         prefix = f"{int(rank.group(1)):02d}_" if rank else ""
         try:
             if end <= start:
-                raise ValueError(f"nothing to cut from {start:.3f} to {end:.3f} s")
+                raise ValueError(NOTHING_LEFT.format(start, end))
             out, a0, a1 = export_clip(video, start, end, str(target), smart=smart,
                                       prefix=prefix, encode=encode, note=note,
                                       rotation=turned)
@@ -1203,8 +1205,7 @@ def join_project(project: str | Path, out_dir: str | Path, find=None,
     video, segments = open_project(project, find)
     for start, end, _ in segments:
         if end <= start:
-            raise click.ClickException(
-                f"{on_host(project)}: nothing to cut from {start:.3f} to {end:.3f} s")
+            raise click.ClickException(f"{on_host(project)}: {NOTHING_LEFT.format(start, end)}")
     parts = merge_spans((start, end) for start, end, _ in segments)
     name = Path(project).stem + Path(video).suffix
     if name == Path(video).name:

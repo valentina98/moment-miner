@@ -24,6 +24,8 @@ An AVI file does not store when its H.264 frames are shown, so the default cut r
 
 The default cut also refuses H.264 video with RGB color, which some screen recorders can write. `--no-smart` keeps the RGB; `--re-encode` changes it to YUV 4:4:4. Many players cannot show either of them.
 
+The default cut and `--join` also refuse most videos from DVDs and TV (MPEG-2), WebM videos in VP8, and some H.265 videos with an open GOP. Use `--re-encode`, for the first two with `--codec h264`.
+
 The size of the picture can change in the middle of a video, as in a TV recording. `--re-encode` gives each clip the size of its own part. The default cut refuses a part that has another size than the video's start. Both refuse a part in which the size changes, and the error says when, so that you can cut the parts before and after that on their own. `--no-smart` copies the picture as it is.
 
 A screen recording can show one frame for minutes, until something changes. A clip that starts or ends in that time shows the frame there too.

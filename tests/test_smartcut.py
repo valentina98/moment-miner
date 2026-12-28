@@ -13,7 +13,7 @@ from click.testing import CliRunner
 
 from moment_miner.cli import main
 from moment_miner.export import (Encode, cut_here, cut_project, export_clip, join_project,
-                                 smart_cut)
+                                 open_project, smart_cut)
 from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
 from moment_miner.manifest import Manifest
 from moment_miner.probe import (keyframe_after, keyframe_before, may_lack_its_end, probe,
@@ -520,14 +520,20 @@ def test_join_goes_with_no_other_way_to_cut(tmp_path, option):
 @pytest.mark.parametrize("segments, message", [
     ([], "no segment that LosslessCut would export"),
     ([(4.0, None)], "no segment that LosslessCut would export"),
-    ([(1.0, 2.0), (4.0, 3.0)], "nothing to cut from 4.000 to 3.000 s"),
-    ([(1.0, 2.0), (25.0, 30.0)], "nothing to cut from 25.000 to 10.000 s")])
+    ([(1.0, 2.0), (4.0, 3.0)], "nothing to cut from 4.000 s on: the part, or the video, ends at 3.000 s"),
+    ([(1.0, 2.0), (25.0, 30.0)], "nothing to cut from 25.000 s on: the part, or the video, ends at 10.000 s")])
 def test_a_project_that_cannot_be_joined_whole_is_not_joined(tmp_path, monkeypatch, segments, message):
     monkeypatch.setattr("moment_miner.export.probe", lambda _: {"duration": 10.0})
     (tmp_path / "a.mp4").write_bytes(b"x")
     with pytest.raises(ClickException, match=message):
         join_project(_project(tmp_path / "a.mp4", *segments), tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+def test_a_part_that_begins_before_the_video_begins_with_it(tmp_path, monkeypatch):
+    monkeypatch.setattr("moment_miner.export.probe", lambda _: {"duration": 10.0})
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    assert open_project(_project(tmp_path / "a.mp4", (-2.0, 30.0)))[1] == [(0.0, 10.0, "")]
 
 
 def test_a_failed_join_is_reported_and_leaves_no_file(tmp_path, monkeypatch):
@@ -774,7 +780,7 @@ def test_a_full_disk_is_not_answered_with_another_way_to_cut(tmp_path, fast_vide
 def test_a_cut_that_smartcut_cannot_do_names_the_way_out(tmp_path):
     video = _made(tmp_path, "dnx.mov", "-frames:v", "50", "-c:v", "dnxhd",
                   "-profile:v", "dnxhr_sq", "-pix_fmt", "yuv422p")
-    with pytest.raises(RuntimeError, match="; try single clips with --re-encode --codec prores$"):
+    with pytest.raises(RuntimeError, match="; try single clips with --re-encode --codec h264, or prores"):
         export_clip(str(video), 0.5, 1.0, str(tmp_path / "clip.mov"))
     assert list(tmp_path.iterdir()) == [video]
     out, _, _ = export_clip(str(video), 0.52, 1.0, str(tmp_path / "clip.mov"), encode=Encode(codec="prores"))
