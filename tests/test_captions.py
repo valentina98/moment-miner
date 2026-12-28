@@ -224,17 +224,43 @@ def test_a_caption_is_a_row_per_axis_and_per_thing_and_a_new_one_replaces_them_a
         ("light", 0, "night"), ("move", 0, "a kong, clean")]
 
 
-def test_captions_of_another_layout_are_refused_in_one_line(tmp_path):
+@pytest.mark.parametrize("name", ["captions.db", "manifest.db"])
+@pytest.mark.parametrize("number, says", [
+    (0, "by an older version of mm, and has to be converted once"),
+    (99, "by a newer version of mm: update this one"),
+])
+def test_a_database_of_another_format_is_refused_in_one_line(tmp_path, name, number, says):
     from click.testing import CliRunner
 
     from moment_miner.cli import main
 
-    with contextlib.closing(sqlite3.connect(tmp_path / "captions.db")) as db, db:
+    with contextlib.closing(sqlite3.connect(tmp_path / name)) as db, db:
         db.execute("CREATE TABLE captions (caption_set TEXT, id TEXT, video_id TEXT, action TEXT)")
+        db.execute(f"PRAGMA user_version = {number}")
+    before = (tmp_path / name).read_bytes()
     for command in (["status"], ["index", str(tmp_path), "--backend", "mock"]):
         result = CliRunner().invoke(main, ["--data-dir", str(tmp_path), *command])
-        assert result.exit_code == 1 and "captions.db: its table has no column `axis`" in result.output
+        assert result.exit_code == 1 and f"{name} was written {says}" in result.output
         assert "Error: " in result.output and isinstance(result.exception, SystemExit)
+    assert (tmp_path / name).read_bytes() == before
+
+
+def test_a_changed_table_has_a_new_format_number():
+    """Fails when a table is changed or added. Raise FORMAT if a table that data
+    folders have already was changed, then put the new pair here."""
+    import zlib
+
+    from moment_miner import batches, captions, manifest, marks
+
+    def tables(*schemas):
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("".join(schemas))
+            return zlib.crc32(repr([(t, db.execute(f"PRAGMA table_info({t})").fetchall()) for (t,) in db.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").fetchall()]).encode())
+
+    assert (manifest.FORMAT, tables(manifest._SCHEMA)) == (1, 1559682303)
+    assert (captions.FORMAT, tables(
+        captions._SCHEMA, captions._SEARCH_SET, marks._SCHEMA, batches._SCHEMA)) == (1, 4196701002)
 
 
 def test_an_axis_no_longer_in_use_stays_out_of_search_until_it_is_deleted(tmp_path):

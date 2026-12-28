@@ -25,12 +25,10 @@ from datetime import date
 from importlib import import_module
 from pathlib import Path
 
-import click
 import numpy as np
 
 from .axes import DEFAULT_PROMPT, UNKNOWN, Axes
-from .guard import check_database, writable, write_csv
-from .hostpaths import on_host
+from .guard import check_database, open_database, writable, write_csv
 
 # Stills sit at the centres of equal slices of a segment, in time order, so the
 # model can say what changes rather than describe one instant. A slice's centre
@@ -688,6 +686,8 @@ def get_caption_backend(name: str, **kwargs) -> CaptionBackend:
 
 
 CAPTIONS_DB = "captions.db"
+# Of all its tables, those in marks.py and batches.py included: as `manifest.FORMAT`.
+FORMAT = 1
 DEFAULT_SET = "default"
 
 # One row per axis a caption has a value for, and per item of a list axis, so
@@ -708,6 +708,7 @@ CREATE TABLE IF NOT EXISTS captions (
 );
 CREATE INDEX IF NOT EXISTS idx_captions_video ON captions(caption_set, video_id);
 """
+_SEARCH_SET = "CREATE TABLE IF NOT EXISTS search_set (name TEXT NOT NULL, coming TEXT);"
 # How far a segment's end may move and its caption still be its own: another
 # version of ffprobe can read a video's length a little differently, and the last
 # segment ends with the video.
@@ -742,16 +743,9 @@ class CaptionCache:
         self.axes = Axes(data_dir)
         try:
             writable(self.path).parent.mkdir(parents=True, exist_ok=True)
-            self.conn = sqlite3.connect(str(self.path))
-            self.conn.executescript(_SCHEMA)
-            columns = {c[1] for c in self.conn.execute("PRAGMA table_info(captions)")}
+            self.conn = open_database(self.path, _SCHEMA, FORMAT)
         except (OSError, sqlite3.Error) as e:
             raise RuntimeError(f"cannot write captions to {self.path}: {e}") from e
-        # Here, before a pass can buy a caption that the table cannot store.
-        if "axis" not in columns:
-            raise click.ClickException(
-                f"{on_host(self.path)}: its table has no column `axis`, so this version cannot read "
-                "it. The captions in it are unchanged; the file has to be converted once.")
         self.conn.row_factory = sqlite3.Row
         self.caption_set = caption_set or self.search_set
 
@@ -793,8 +787,7 @@ class CaptionCache:
         self.check_writable()
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
-            self.conn.execute(
-                "CREATE TABLE IF NOT EXISTS search_set (name TEXT NOT NULL, coming TEXT)")
+            self.conn.execute(_SEARCH_SET)
             self.conn.execute("DELETE FROM search_set")
             self.conn.execute("INSERT INTO search_set VALUES (?, ?)", (name, coming))
 
