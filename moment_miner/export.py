@@ -57,6 +57,9 @@ def clip_name(path: str | Path, start: float, end: float, prefix: str = "") -> s
 # What --codec takes, and the encoder each one uses.
 ENCODERS = {"h264": "libx264", "h265": "libx265", "prores": "prores_ks"}
 _SOURCE_CODEC = {"h264": "h264", "hevc": "h265", "prores": "prores"}
+# How far one cut may move a joined video's length: one frame, taken as 0.05 s
+# at least, because the frames of a phone video are not evenly spaced.
+FRAME_S = 0.05
 # prores_ks profile numbers by the name ffprobe gives a ProRes source's profile.
 _PRORES_PROFILES = {"Proxy": 0, "LT": 1, "Standard": 2, "HQ": 3, "4444": 4, "4444 XQ": 5}
 # Sound that a clip in another kind of file keeps: ffmpeg 6.1 wrote each to one
@@ -432,6 +435,15 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
             held = Fraction(3, 2) / container.video_stream.guessed_rate
             if following - t < (held if source_codec in CLEAN else max(held, HELD_S)):
                 return following
+        # A joined part that is no whole number of pictures long puts the next one
+        # between two pictures, and the file then gives another frame rate. The next
+        # picture's time gives the same pictures, and the sound moves with them. Not
+        # when that is further than FRAME_S allows, nor beside a held picture, which
+        # is shown again at the time asked for.
+        frame = max(FRAME_S, 1 / (container.video_stream.guessed_rate or 25)) + ROUNDED_S
+        if (len(spans) > 1 and 0 < i < len(times)
+                and times[i] - times[i - 1] <= min(HELD_S, frame)):
+            return times[i] - container.start_time
         return t
 
     try:
