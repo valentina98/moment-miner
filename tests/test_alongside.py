@@ -18,8 +18,8 @@ from moment_miner.store import SegmentStore
 
 from .conftest import requires_ffmpeg
 from .test_batches import _left_on_the_way, _succeeded, api  # noqa: F401
-from .test_captions import (CAPTION, SPEND_LIMIT, FailsAt, Recording, Refuses, _api, _bought,
-                            _error, _fts, _mm)
+from .test_captions import (BAD_IMAGE, CAPTION, REFUSAL, SPEND_LIMIT, FailsAt, Recording, Refuses,
+                            _api, _bought, _error, _fts, _mm)
 from .test_windows_and_stills import _changes_after_14_s
 
 pytestmark = requires_ffmpeg
@@ -339,6 +339,21 @@ def test_a_refusal_in_the_middle_costs_only_the_captions_after_it(
     assert len(seen) == 5 and len(_captions(tmp_path)) == 7
 
 
+@pytest.mark.parametrize("failure, exit_code, requests, lights", [
+    (BAD_IMAGE, 0, 9, {"sunny"}),  # The end of the run asks once more.
+    (_bought(REFUSAL), 0, 8, {"unclear", "sunny"}),
+    (SPEND_LIMIT, 1, 3, {"unclear"}),  # So does it here, in vain.
+])
+def test_a_first_answer_is_kept_when_the_second_request_fails(
+        archive, tmp_path, monkeypatch, failure, exit_code, requests, lights):
+    with _api(monkeypatch, _bought("wall flip"), failure,
+              *[_bought(CAPTION)] * (not exit_code)) as seen:
+        result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == exit_code and len(seen) == requests, result.output
+    assert "stored with a part missing" in result.output and len(_rows(tmp_path / "data")) == 7
+    assert {r["light"] for r in _captions(tmp_path)} == lights
+
+
 def test_the_budget_ends_the_captions_and_not_the_indexing(archive, tmp_path, monkeypatch):
     # $0.50 each, and the budget is $1.
     with _api(monkeypatch, _bought(CAPTION, 1_000_000)) as seen:
@@ -423,7 +438,7 @@ def test_captions_that_cannot_be_stored_are_not_bought_again(archive, tmp_path, 
 
     seen = _with(monkeypatch, Recording())
 
-    def full(*a):
+    def full(*a, **k):
         raise sqlite3.OperationalError("database or disk is full")
 
     monkeypatch.setattr(CaptionCache, "put", full)

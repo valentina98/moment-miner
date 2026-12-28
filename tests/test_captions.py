@@ -16,6 +16,7 @@ from moment_miner.captions import (
     MissingCaptionCredentials,
     MockCaptionBackend,
     ModelRefused,
+    SecondRequestFailed,
     get_caption_backend,
     resolve_api_key,
     still_times,
@@ -1299,9 +1300,63 @@ def test_a_reply_cut_off_at_the_limit_is_counted():
 def test_a_budget_the_first_ask_reached_stops_the_second():
     client = replies(SEMICOLONS, SEMICOLONS)
     be = ClaudeCaptionBackend("claude-haiku-4-5", client=client, paid_budget_usd=0.0015)
-    with pytest.raises(MissingCaptionCredentials, match=r"spent \$0\.0015"):
+    with pytest.raises(SecondRequestFailed) as failed:
         be.caption(frames(1), span=1.0)
-    assert len(client.messages.calls) == 1
+    assert isinstance(failed.value.cause, MissingCaptionCredentials) and failed.value.again
+    assert "spent $0.0015" in str(failed.value)
+    assert failed.value.axes["action"] == SEMICOLONS and len(client.messages.calls) == 1
+
+
+REFUSAL = "I'm sorry, but I can't describe people."
+
+
+@requires_ffmpeg
+def test_a_refusal_after_an_incomplete_answer_leaves_that_one_for_good(
+        tmp_path, synthetic_video, monkeypatch):
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    with _api(monkeypatch, _bought("wall flip"), _bought(REFUSAL), _bought(CAPTION)) as seen:
+        result = _mm(monkeypatch, tmp_path, "caption", folder)
+    assert result.exit_code == 0 and len(seen) == 3, result.output
+    assert "stored with a part missing: the second request failed: the model" in result.output
+    assert "'captioned': 2, 'reused': 0, 'errors': 0, 'unfilled': 1" in result.output
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        assert _mm(monkeypatch, tmp_path, "caption", folder).exit_code == 0 and not seen
+    assert {r["action"] for r in CaptionCache(tmp_path / "data").rows()} == {"wall flip", "kong vault"}
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("failure, stops", [(BAD_IMAGE, False), (NO_CREDITS, True)])
+def test_a_first_answer_is_kept_when_the_second_request_fails(
+        tmp_path, synthetic_video, monkeypatch, failure, stops):
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    with _api(monkeypatch, _bought("wall flip"), failure, *[_bought(CAPTION)] * (not stops)) as seen:
+        result = _mm(monkeypatch, tmp_path, "caption", folder)
+    assert result.exit_code == stops and len(seen) == 3 - stops, result.output
+    assert "stored with a part missing, to be asked for once more: the second" in result.output
+    cache = CaptionCache(tmp_path / "data")
+    first, *others = sorted(cache.rows(), key=lambda r: r["t0"])
+    assert first["action"] == "wall flip" and first["light"] == "unclear" and len(others) == (not stops)
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        again = _mm(monkeypatch, tmp_path, "caption", folder)
+    assert again.exit_code == 0 and len(seen) == 1 + stops, again.output
+    assert {r["light"] for r in cache.rows()} == {"sunny"}
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("second", [BAD_IMAGE, None])
+def test_a_first_answer_does_not_replace_an_older_caption(
+        tmp_path, synthetic_video, monkeypatch, second):
+    second = second or _bought(REFUSAL)
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    with _api(monkeypatch, _bought(CAPTION)):
+        assert _mm(monkeypatch, tmp_path, "caption", folder).exit_code == 0
+    with _api(monkeypatch, _bought("wall flip"), second, _bought("wall flip"), second):
+        result = _mm(monkeypatch, tmp_path, "caption", folder, "--force")
+    assert result.exit_code == 1 and "2 segment(s) keep an older caption" in result.output
+    assert {r["action"] for r in CaptionCache(tmp_path / "data").rows()} == {"kong vault"}
 
 
 def test_ten_replies_of_ten_cents_reach_a_budget_of_a_dollar():
