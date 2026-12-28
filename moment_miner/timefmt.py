@@ -9,5 +9,5 @@ def parse_ts(value: str) -> float:
         raise ValueError(f"bad timestamp: {value}")
     total = 0.0
     for p in parts:
-        total = total * 60 + float(p)
+        total = total * 60 + float(p.replace(",", "."))  # as a German Excel writes 1.5
     return total

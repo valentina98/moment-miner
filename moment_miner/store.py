@@ -111,9 +111,10 @@ class SegmentStore:
     @property
     def table(self):
         if self.table_name not in self._names():
+            there = [n.removeprefix("segments_") for n in self._names()]
             raise click.ClickException(
-                f"no index for backend {self.table_name!r};"
-                f" available: {self._names()} — run `mm index` first"
+                f"no index for backend {self.table_name.removeprefix('segments_')!r};"
+                f" available: {there} — run `mm index` first"
             )
         return self.db.open_table(self.table_name)
 

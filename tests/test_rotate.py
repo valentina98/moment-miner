@@ -345,6 +345,12 @@ def test_mm_cut_turns_the_clips_of_a_turned_video(tmp_path, video):
     assert is_upright(first_frame(clip))
 
 
+def test_a_list_that_a_german_excel_saved_is_read(tmp_path):
+    path = tmp_path / "rotate.csv"
+    path.write_bytes("\ufeffvideo;rotate\r\nAnna, Bob.mp4;90\r\n".encode())
+    assert read_list(path) == [("Anna, Bob.mp4", 90, None)]
+
+
 def test_a_list_is_checked_whole_before_a_video_is_turned(tmp_path, video):
     path = tmp_path / "rotate.csv"
     path.write_text(f"\ufeffvideo,rotate\n{video},90\n{video},45\n", encoding="utf-8")

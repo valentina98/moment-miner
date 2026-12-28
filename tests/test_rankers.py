@@ -180,7 +180,7 @@ def test_a_probe_without_an_index_names_the_indexes_there_are(tmp_path):
     CaptionCache(tmp_path).put("a:0.0", 0.0, 8.0, {"action": "a vault"}, "m")
     probe = ["--data-dir", str(tmp_path), "probe", str(prompts)]
     result = CliRunner().invoke(main, probe)
-    assert result.exit_code == 1 and "no index for backend 'segments_siglip'" in result.output
+    assert result.exit_code == 1 and "no index for backend 'siglip'" in result.output
     # A named set is read whole, and only its video names come from the index.
     assert "a vault" in CliRunner().invoke(main, [*probe, "--captions", "default"]).output
 

@@ -5,8 +5,7 @@ K        ?=
 # Where `search` writes its projects and `cut` its clips, any host folder, a
 # footage folder included [default: DATA/cuts/<name>_<time>/].
 OUT      ?=
-# The .llc project `cut` cuts: a host path under DATA, VIDEOS or OUT, the
-# folders the container sees. Its video must be under VIDEOS.
+# The .llc project `cut` cuts, any host path. Its video must be under VIDEOS.
 PROJECT  ?=
 # The rotate.csv that `rotate` applies, any host path; without it SUB, one video, and
 # ARGS="--by 90".
@@ -48,6 +47,7 @@ ARGS     ?=
 # whole and may hold a space.
 empty :=
 space := $(empty) $(empty)
+comma := ,
 no_space = $(if $(findstring $(space),$($(1))),$(error $(1) holds a space: "$($(1))". make would split it into two paths. Give a path without a space: rename it or link the top folder to a name without one and reach everything under it through that link))
 # Each footage folder has a place of its own in the container, so an index can hold several.
 IN = /videos$(abspath $(VIDEOS))
@@ -57,8 +57,15 @@ THERE = $(shell test -d "$(abspath $(VIDEOS))" && echo yes)
 # the same place, so it never indexes its own clips. VIDEOS is named once more by
 # itself, because the longest path wins and DATA or OUT can hold it. A volume has
 # no host path and keeps its own.
-HOST_PATHS = -e MM_HOST_PATHS="/videos=/$(if $(OUT),;/out=$(abspath $(OUT)),);$(IN)=$(abspath $(VIDEOS));/data=$(if $(filter /%,$(DATA)),$(DATA),/data)"
+DATA_PATH = $(if $(filter /%,$(DATA)),$(DATA),/data)
+HOST_PATHS = -e MM_HOST_PATHS="/videos=/$(if $(OUT),;/out=$(abspath $(OUT)),);$(IN)=$(abspath $(VIDEOS));/data=$(DATA_PATH)"
 OUT_OPT = $(if $(OUT),-o $(abspath $(OUT)),)
+# The local time for the names of new folders, as POSIX writes it: UTC-01:00 is an hour ahead.
+TIME_ZONE = $(shell date +%z | sed -E 's/(.)(..)(..)/UTC\1\2:\3/; y/+-/-+/')
+# The folder of a file, at the place where HOST_PATHS looks for it, unless one of the
+# three above holds it. The whole folder, because a project names the video beside it, and
+# mm would take one of the same name from another folder if it did not see that one.
+folder_there = $(if $(filter $(addsuffix /%,$(abspath $(VIDEOS) $(OUT) $(DATA_PATH))),$(abspath $(1))),,-v "$(abspath $(dir $(1))):/videos$(abspath $(dir $(1))):ro")
 LABELS_OPT = $(call no_space,LABELS)$(if $(LABELS),--labels $(abspath $(LABELS)),)
 PORT     ?= 7700
 # Who can reach `serve`, which asks for no password: this computer only.
@@ -87,7 +94,7 @@ GPUS     ?=
 # docker client, which passes the signal on to the container.
 RUN_NO_KEYS = $(foreach v,VIDEOS DATA CACHE OUT,$(call no_space,$(v)))$(if $(filter /%,$(DATA) $(CACHE) $(abspath $(OUT))),mkdir -p $(filter /%,$(DATA) $(CACHE) $(abspath $(OUT))) &&,) \
 	exec docker run --rm --init $(GPUS) \
-	--user $(shell id -u):$(shell id -g) -e HOME=/tmp -e XDG_CACHE_HOME=/cache \
+	--user $(shell id -u):$(shell id -g) -e HOME=/tmp -e XDG_CACHE_HOME=/cache -e TZ=$(TIME_ZONE) \
 	$(HOST_PATHS) \
 	$(if $(THERE),-v "$(abspath $(VIDEOS)):$(IN):ro") \
 	-v $(CACHE):/cache \
@@ -102,14 +109,23 @@ RUN = $(RUN_NO_KEYS) \
 	-e TYPESAFE_API_KEY
 
 # Asked for here, before a recipe builds the image, which takes minutes.
+$(if $(filter $(USE_DATA),$(MAKECMDGOALS)),$(foreach v,VIDEOS DATA CACHE OUT,$(call no_space,$(v))))
 NEED_VIDEOS = index caption process mark shorten best rotate-suggest rotate annotate calibrate prune
 ifeq ($(if $(strip $(VIDEOS)),$(origin VIDEOS),file),file)
 $(foreach t,$(filter $(NEED_VIDEOS),$(MAKECMDGOALS)),$(error name the folder with your videos: make $(t) VIDEOS=/path/to/your/videos))
 endif
 # Docker would make a folder that is not there. Only prune takes one that is gone.
-$(if $(filter $(filter-out prune,$(NEED_VIDEOS)),$(MAKECMDGOALS)),$(if $(findstring $(space),$(VIDEOS)),,$(if $(THERE),,$(error no folder $(abspath $(VIDEOS)); is its drive connected?))))
+$(if $(filter $(filter-out prune,$(NEED_VIDEOS)),$(MAKECMDGOALS)),$(call no_space,VIDEOS)$(if $(THERE),,$(error no folder $(abspath $(VIDEOS)); is its drive connected?))$(if $(shell test -e "$(abspath $(VIDEOS))/$(SUB)" && echo yes),,$(error no $(SUB) in $(abspath $(VIDEOS)))))
 ifeq ($(if $(strip $(Q)),$(origin Q),file)$(findstring --example,$(ARGS)),file)
 $(if $(filter search,$(MAKECMDGOALS)),$(error say what to search for: make search Q="two people hugging"))
+endif
+# need_file,VARIABLE,what it is,what to do. A project or list in a volume is seen only by mm.
+need_file = $(call no_space,$(1))$(if $(and $(filter PROJECT LIST,$(1)),$(filter-out /%,$(DATA)),$(filter /data/%,$($(1))))$(shell test -f "$($(1))" && echo yes),,$(error no $(2)$(if $($(1)), at $($(1))): $(3)))
+$(if $(filter cut,$(MAKECMDGOALS)),$(call need_file,PROJECT,project,make cut PROJECT=<path to a .llc file>))
+$(if $(filter probe,$(MAKECMDGOALS)),$(call need_file,PROMPTS,prompts file,write one$(comma) or pass PROMPTS=<path>))
+ifneq ($(filter rotate,$(MAKECMDGOALS)),)
+$(if $(LIST),$(call need_file,LIST,list,make rotate LIST=<path to a rotate.csv>)$(if $(filter %.csv %.CSV,$(LIST)),,$(error $(LIST) is no list: its name has to end in .csv)))
+$(if $(LIST)$(filter-out .,$(SUB)),,$(error name a list or one video: make rotate LIST=<path to a rotate.csv>$(comma) or SUB=<video> ARGS="--by 90"))
 endif
 
 .PHONY: image dev-image test calibrate index caption mark shorten best rotate-suggest rotate search cut annotate eval status models prune probe serve shell process
@@ -169,8 +185,7 @@ rotate-suggest: image
 	$(RUN_NO_KEYS) $(IMAGE) rotate-suggest "$(IN)/$(SUB)" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
 
 rotate: image
-	@test -z "$(LIST)" || test -f "$(LIST)" || { echo "no list at $(LIST)"; exit 1; }
-	$(call no_space,LIST)$(RUN_NO_KEYS) $(if $(LIST),-v "$(abspath $(LIST))":/rotate.csv:ro) $(IMAGE) rotate "$(if $(LIST),/rotate.csv,$(IN)/$(SUB))" $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) $(if $(LIST),$(call folder_there,$(LIST))) $(IMAGE) rotate "$(if $(LIST),$(abspath $(LIST)),$(IN)/$(SUB))" $(PROFILE_OPT) $(ARGS)
 
 # Examples in ARGS take the place of the words, so then only a Q typed on the
 # command line is passed on, for mm to refuse both together.
@@ -178,8 +193,7 @@ search: image
 	$(if $(findstring --rerank,$(ARGS))$(PROFILE)$(if $(filter /%,$(DATA)),$(wildcard $(DATA)/config.yaml),volume),$(RUN),$(RUN_NO_KEYS)) $(IMAGE) search $(if $(findstring --example,$(ARGS)),$(if $(filter command,$(origin Q)),"$(Q)"),"$(Q)") $(if $(K),-k $(K)) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
 
 cut: image
-	@test -n "$(PROJECT)" || { echo "name the project: make cut PROJECT=<path to a .llc file>"; exit 1; }
-	$(call no_space,PROJECT)$(RUN_NO_KEYS) $(IMAGE) cut "$(abspath $(PROJECT))" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) $(call folder_there,$(PROJECT)) $(IMAGE) cut "$(abspath $(PROJECT))" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
 
 # Interactive.
 annotate: image
@@ -202,11 +216,10 @@ prune: image
 
 # Keys only for the hosted ranker.
 probe: image
-	@test -f "$(PROMPTS)" || { echo "no prompts file at $(PROMPTS) -- write one, or pass PROMPTS=<path>"; exit 1; }
-	$(call no_space,PROMPTS)$(if $(filter jev,$(RANKER)),$(RUN) $(ASK),$(RUN_NO_KEYS)) -v "$(abspath $(PROMPTS))":/prompts.txt:ro $(IMAGE) probe /prompts.txt --axis $(AXIS) --ranker $(RANKER) -k $(or $(K),10) $(PROFILE_OPT) $(ARGS)
+	$(if $(filter jev,$(RANKER)),$(RUN) $(ASK),$(RUN_NO_KEYS)) -v "$(abspath $(PROMPTS))":/prompts.txt:ro $(IMAGE) probe /prompts.txt --axis $(AXIS) --ranker $(RANKER) -k $(or $(K),10) $(PROFILE_OPT) $(ARGS)
 
 serve: image
 	$(RUN_NO_KEYS) -p $(or $(strip $(LISTEN)),127.0.0.1):$(PORT):$(PORT) $(IMAGE) serve --host 0.0.0.0 --port $(PORT) $(PROFILE_OPT) $(ARGS)
 
 shell: dev-image
-	$(RUN) -it --entrypoint bash $(IMAGE):dev
+	$(RUN) -it -e HOME=$(HOME) --entrypoint bash $(IMAGE):dev

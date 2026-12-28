@@ -9,6 +9,14 @@ from .store import SegmentStore
 from .timefmt import parse_ts
 
 
+def delimiter(f) -> str:
+    """What separates the columns of an open CSV file: Excel saves one with
+    semicolons where a comma is the decimal sign, as in German."""
+    header = f.readline()
+    f.seek(0)
+    return ";" if header.count(";") > header.count(",") else ","
+
+
 def load_labels(path: str, timed: bool = True) -> list[dict]:
     """The rows of a labels CSV as query, video, t0 and t1, in seconds.
 
@@ -21,7 +29,7 @@ def load_labels(path: str, timed: bool = True) -> list[dict]:
     with open(path, newline="", encoding="utf-8-sig") as f:
         # strict: a quote that is never closed is an error, not one long field
         # that holds every row after it.
-        rows = csv.DictReader(f, restval="", strict=True)
+        rows = csv.DictReader(f, restval="", strict=True, delimiter=delimiter(f))
         try:
             if not set(needed) <= set(rows.fieldnames or ()):
                 raise ValueError(f"labels CSV needs columns: {','.join(needed)}")

@@ -1,6 +1,6 @@
 import numpy as np
 
-from .base import EmbeddingBackend
+from .base import EmbeddingBackend, from_cache_or_hub
 
 DEFAULT_MODEL = "google/embeddinggemma-2"
 # How the model was trained to be asked for something, see its model card.
@@ -24,13 +24,17 @@ class GemmaBackend(EmbeddingBackend):
 
         self._torch = torch
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        config = AutoConfig.from_pretrained(model_id)
-        config.audio_config = None  # Nothing here is embedded by its sound.
-        self.model = AutoModel.from_pretrained(
-            model_id, config=config,
-            dtype=torch.bfloat16 if self.device == "cuda" else torch.float32,
-        ).eval().to(self.device)
-        self.processor = AutoProcessor.from_pretrained(model_id)
+
+        def load(local):
+            processor = AutoProcessor.from_pretrained(model_id, local_files_only=local)
+            config = AutoConfig.from_pretrained(model_id, local_files_only=local)
+            config.audio_config = None  # Nothing here is embedded by its sound.
+            return processor, AutoModel.from_pretrained(
+                model_id, config=config, local_files_only=local,
+                dtype=torch.bfloat16 if self.device == "cuda" else torch.float32)
+
+        self.processor, model = from_cache_or_hub(load)
+        self.model = model.eval().to(self.device)
 
     def embed_text(self, texts: list[str]) -> np.ndarray:
         return self._embed(text=[QUERY + t for t in texts])

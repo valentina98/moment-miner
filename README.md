@@ -135,7 +135,7 @@ The first command asks for the data folder, unless `~/.mm_data` is there already
 | projects, clips, pages and the lists of `mm shorten` and `mm rotate-suggest` | `cuts/<name>_<timestamp>/`, or the folder of `-o` |
 
 - An existing file is never replaced. A name that is taken is skipped and listed at the end.
-- `mm index` leaves out the clips the tool cut, also those of an `mm cut` that was stopped. Leave out others with `--skip PATTERN`, written as in `.gitignore`, on every run or in a profile. The patterns for LosslessCut's own exports are `*-??.??.??.*-??.??.??.*` and `*-merged-[0-9]*`.
+- `mm index` leaves out the clips the tool cut, as long as they stay in the folder where it wrote them, also those of an `mm cut` that was stopped. Leave out others with `--skip PATTERN`, written as in `.gitignore`, on every run or in a profile. The patterns for LosslessCut's own exports are `*-??.??.??.*-??.??.??.*` and `*-merged-[0-9]*`.
 - A deleted index costs a new index run, and forgets what `mm rotate` set: keep its list, which can be given again. A deleted `captions.db` costs the captions again.
 - The models are outside the data folder: with `make` in `~/.cache/moment-miner`, installed without Docker in `~/.cache/huggingface`, and with `mm.cmd` in the Docker volume `moment-miner-models`.
 - To remove everything, **first move out what you want to keep:** your own videos if you put any into `examples/`; clips, labels, profiles, caption parts and paid captions from the data folder; clips from where `OUT` put them, such as `clips/` in this repository. Cut a project before that, because it finds its video only from where it was written. Then:

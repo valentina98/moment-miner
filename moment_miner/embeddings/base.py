@@ -5,6 +5,18 @@ import numpy as np
 from ..frames import FRAME_H, FRAME_W
 
 
+def from_cache_or_hub(load):
+    """`load(local_files_only)`, from the files that are here when they are complete:
+    asked for a change of the model, the Hub is waited for over a minute without internet.
+
+    `load` takes the weights last. A processor loads with files missing and says
+    nothing, and a download that was stopped at one then has no weights yet."""
+    try:
+        return load(True)
+    except Exception:
+        return load(False)
+
+
 class EmbeddingBackend(ABC):
     """Maps text and video segments into one shared vector space.
 
