@@ -69,6 +69,20 @@ def _cannot_be_read(path):
     raise OSError(errno.EIO, "Input/output error")
 
 
+def test_a_video_is_known_by_all_its_earlier_files_in_whatever_order_they_were_seen(tmp_path):
+    copy, video = tmp_path / "a.mp4", tmp_path / "z.mp4"
+    manifest = Manifest(tmp_path / "manifest.db")
+    video.write_bytes(b"first")
+    manifest.scan(tmp_path)
+    manifest.add_cut(str(video))
+    copy.write_bytes(b"with a title")
+    manifest.scan(tmp_path)
+    copy.write_bytes(b"with another title")
+    video.write_bytes(b"with a title")
+    manifest.scan(tmp_path)
+    assert all(manifest.was_worked_on(fingerprint(str(f))) for f in (copy, video))
+
+
 def test_a_copied_folder_that_is_new_with_its_original_keeps_its_clips_out(tmp_path):
     lone, original = tmp_path / "a", tmp_path / "b"
     lone.mkdir()
@@ -572,6 +586,7 @@ def _two_trips(tmp_path):
     for trip, content in (("trip1", b"1"), ("trip2", b"2")):
         (tmp_path / trip).mkdir()
         videos.append(_fake_video(tmp_path / trip / "C0001.MP4", content * 4096))
+        os.utime(videos[-1], (len(videos), len(videos)))  # no two recordings end at one time
         m.scan(tmp_path / trip)
     return m, *videos
 

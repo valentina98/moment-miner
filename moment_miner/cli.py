@@ -21,7 +21,7 @@ import click
 from . import ffbin, guard, home
 from .locate import LOCATORS
 from .hostpaths import UserPath, on_host
-from .manifest import Manifest, fingerprint, is_another_file
+from .manifest import Manifest, is_another_file
 from .motion import STATIC_MAX
 from .store import SegmentStore
 from .timefmt import fmt_ts, parse_ts
@@ -1370,7 +1370,7 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         for project in examples:
             video, segments = open_project(project, manifest.find_video)
             # By content, because cameras use the same file names again.
-            vid = fingerprint(video)
+            vid = manifest.id_of(video)
             if not store.table.count_rows(f"video_id = '{vid}'"):
                 raise click.ClickException(
                     f"{on_host(project)}: its video {on_host(video)} is not indexed with the model "
@@ -1544,6 +1544,11 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
                 manifest.forget_export(clip)
             raise
 
+    def say_how_to_shorten(project):
+        if smart and not encode and manifest.waits_for_cut(project):
+            click.echo(f"{on_host(project)}: for `mm shorten`, cut it into another folder (`-o`); a "
+                       "shorter version counts only when one run wrote all of it")
+
     taken, failed = [], []
     for project in projects:
         out_dir = output or _cut_dir(data_dir, Path(project).stem)
@@ -1564,6 +1569,7 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             raise
         except NameTaken as e:
             taken.append(e.path)
+            say_how_to_shorten(project)
             continue
         except click.ClickException as e:
             failed.append(e.message)
@@ -1579,6 +1585,8 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
         if written and smart and not (encode or project_taken or project_failed):
             manifest.add_shorter_files(project, written[0][1],
                                        [(out, [(a0, a1)]) for out, _, a0, a1 in written])
+        if project_taken:
+            say_how_to_shorten(project)
         taken += project_taken
         failed += project_failed
     _end_run(taken=taken, failed=failed)

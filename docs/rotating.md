@@ -35,7 +35,7 @@ You can give a list again, for example after the data folder was lost. The colum
 
 Another program can write the right rotation into the file itself. The file can keep its size then, and even its date. So `mm` does not go by these: each time it uses a turned video, it reads what the file itself says. If that is no longer what it was when you ran `mm rotate`, the file counts, and the video is not turned twice.
 
-The next `mm index` says so and forgets what was set. When the video looks the same as before, nothing is indexed again. But when the file has a new date and its first or last megabyte was changed, it counts as [changed](how-it-works.md#indexing): it is indexed as a new one, and its captions have to be bought again.
+The next `mm index` says so and forgets what was set. When the video looks the same as before, nothing is indexed again. But when the file has a new date and its first or last megabyte was changed, it counts as [changed](how-it-works.md#indexing): it is indexed as a new one, and its captions and what `mm mark` said have to be bought again.
 
 What was set is also forgotten, with the same message, when such a changed file was not corrected, for example when a program wrote a place into it. Another video can have taken the name, so `mm` does not turn it unasked: run `mm rotate` for it again.
 

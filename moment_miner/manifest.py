@@ -111,10 +111,18 @@ CREATE TABLE IF NOT EXISTS former_paths (
     path TEXT NOT NULL,
     PRIMARY KEY (video_id, path)
 );
+CREATE TABLE IF NOT EXISTS earlier_ids (
+    video_id TEXT NOT NULL,
+    earlier_id TEXT NOT NULL,
+    PRIMARY KEY (video_id, earlier_id)
+);
 CREATE TABLE IF NOT EXISTS exported_videos (
     video_id TEXT PRIMARY KEY
 );
 """
+# Starts a query about a video: `ids` are its id and those its file had before.
+_WITH_EARLIER_IDS = ("WITH RECURSIVE ids(id) AS (SELECT ? UNION SELECT earlier_id"
+                     " FROM earlier_ids JOIN ids ON video_id = ids.id) ")
 
 # Every one of these feeds the segment geometry, and segment ids are
 # `{video_id}:{t0}`, so changing any of them shifts every id a video would
@@ -283,7 +291,7 @@ class Manifest:
         either path."""
         name = on_host(Path(project).resolve())
         if not self.conn.execute("SELECT 1 FROM shorter_versions WHERE project = ? AND video_id = ?",
-                                 (name, fingerprint(video))).fetchone():
+                                 (name, self.id_of(video))).fetchone():
             return
         rows = [(name, on_host(Path(f).resolve()), checksum(str(f)), spans_text(parts))
                 for f, parts in files]
@@ -291,6 +299,13 @@ class Manifest:
             self.conn.execute("DELETE FROM shorter_files WHERE project = ?", (name,))
             self.conn.executemany("INSERT INTO shorter_files (project, file, checksum, parts)"
                                   " VALUES (?, ?, ?, ?)", rows)
+
+    def waits_for_cut(self, project: str | Path) -> bool:
+        """Whether `mm shorten` wrote a project of which no whole cut is noted."""
+        name = on_host(Path(project).resolve())
+        return self.conn.execute(
+            "SELECT 1 FROM shorter_versions WHERE project = ? AND NOT EXISTS"
+            " (SELECT 1 FROM shorter_files WHERE project = ?)", (name, name)).fetchone() is not None
 
     def add_own(self, file: str | Path) -> None:
         """Remember by its content a video that `mm cut` wrote."""
@@ -324,9 +339,23 @@ class Manifest:
             self.conn.executemany("INSERT OR IGNORE INTO cut_videos VALUES (?)",
                                   [(i,) for i in self._ids(video)])
 
-    def was_cut(self, video_id: str) -> bool:
-        return self.conn.execute("SELECT 1 FROM cut_videos WHERE video_id = ?",
-                                 (video_id,)).fetchone() is not None
+    def was_worked_on(self, video_id: str) -> bool:
+        """Whether something was cut out of a video, or `mm shorten` or `mm best`
+        wrote a project for it. Also when that was before its file changed: a
+        new title is no reason to forget it."""
+        return self.conn.execute(
+            _WITH_EARLIER_IDS + "SELECT 1 FROM (SELECT video_id FROM cut_videos UNION SELECT video_id"
+            " FROM shorter_versions UNION SELECT video_id FROM best_projects) WHERE video_id IN ids",
+            (video_id,)).fetchone() is not None
+
+    def id_of(self, path: str | Path) -> str:
+        """The content id of a file. One with the size and time that the index knows
+        has the id it had then, as in `scan`: a program can write into a file and
+        keep both, and its projects, marks and captions go on under that id."""
+        path = Path(path)
+        row, st = self.video(str(path.parent.resolve() / path.name)), os.stat(path)
+        return row["id"] if row and (st.st_size, st.st_mtime) == (row["size"], row["mtime"]) \
+            else fingerprint(str(path))
 
     def find_video(self, project: str | Path, named: str) -> str:
         """The video a project is about, whose file it names; FileNotFoundError
@@ -345,7 +374,7 @@ class Manifest:
         if note and not same and not (beside and name == os.path.basename(noted)):
             note = None
         there = os.path.isfile(named)
-        if there and (not note or fingerprint(named) == note["video_id"]):
+        if there and (not note or self.id_of(named) == note["video_id"]):
             return named
         rows = [r for r in self.conn.execute("SELECT * FROM videos ORDER BY path")
                 if (r["id"] == note["video_id"] if note else beside and Path(r["path"]).name == name)]
@@ -355,7 +384,7 @@ class Manifest:
         # One written beside its video may have come here with this one, from another folder.
         if not (there and same and beside):
             for place in places:
-                if os.path.isfile(place) and fingerprint(place) == (note["video_id"] if note else rows[0]["id"]):
+                if os.path.isfile(place) and self.id_of(place) == (note["video_id"] if note else rows[0]["id"]):
                     return place
         # A place that is away can still hold it; the last one is the latest known.
         away = [p for p in places if not os.path.isfile(p)]
@@ -436,6 +465,10 @@ class Manifest:
         spec = gitignore(skip)
         seen, skipped, unreadable, added = set(), set(), {}, []
         folders = None
+        # As they are before this scan: a copy can be met before the file it was made from.
+        rows = self.conn.execute("SELECT id, size, mtime FROM videos").fetchall()
+        known_ids = {r["id"] for r in rows}
+        by_stat = {(r["size"], r["mtime"]): r["id"] for r in rows}
 
         def cannot_list(e: OSError) -> None:
             if not spec.match_file(Path(e.filename).relative_to(root).as_posix() + "/"):
@@ -485,18 +518,23 @@ class Manifest:
                                       (st.st_mtime, str(p)))
                 counts["unchanged"] += 1
                 continue
+            # A file with the size and time of a known video is that one, renamed or
+            # copied after a program had changed it and kept both.
+            earlier = {row["id"] if row else vid, by_stat.get((st.st_size, st.st_mtime), vid)} - {vid}
             with self.conn:
+                for before in earlier:
+                    self.conn.execute("INSERT OR IGNORE INTO earlier_ids VALUES (?, ?)", (vid, before))
+                    # Another clip can have taken the name, so what was set for the old one
+                    # is not kept: -1 is what no file says, and `drop_outdated_rotations`
+                    # then reports it. A video the index knows keeps what was set for that
+                    # one, or nothing.
+                    if vid not in known_ids:
+                        self.conn.execute(
+                            "INSERT OR IGNORE INTO rotations SELECT ?, -1, shown FROM rotations"
+                            " WHERE video_id = ?", (vid, before))
                 if row:
                     if row["id"] != vid:
                         self._drop_content(row["id"], str(p))
-                        # Another clip can have taken the name, so what was set for
-                        # the old one is not kept: -1 is what no file says, and
-                        # `drop_outdated_rotations` then reports it. A video the
-                        # index knows keeps what was set for that one, or nothing.
-                        self.conn.execute(
-                            "INSERT OR IGNORE INTO rotations SELECT ?, -1, shown FROM rotations"
-                            " WHERE video_id = ? AND NOT EXISTS (SELECT 1 FROM videos WHERE id = ?)",
-                            (vid, row["id"], vid))
                     # Every model's rows are of the file as it was.
                     for table in ("model_settings", "unfinished"):
                         self.conn.execute(f"DELETE FROM {table} WHERE path = ?", (str(p),))
@@ -529,10 +567,11 @@ class Manifest:
         return counts
 
     def all_paths(self, video_id: str) -> list[str]:
-        """Where the index has known a video, now and before it was renamed or moved."""
+        """Where the index has known a video, now and before it was renamed or moved,
+        also when its file changed since."""
         return [r["path"] for r in self.conn.execute(
-            "SELECT path FROM videos WHERE id = ? UNION SELECT path FROM former_paths"
-            " WHERE video_id = ? ORDER BY path", (video_id, video_id))]
+            _WITH_EARLIER_IDS + "SELECT path FROM videos WHERE id IN ids UNION"
+            " SELECT path FROM former_paths WHERE video_id IN ids ORDER BY path", (video_id,))]
 
     def names(self) -> set[str]:
         """The name of every indexed video, now and before it was renamed."""
@@ -740,9 +779,16 @@ class Manifest:
         putting it right need not change the size, the time or the content id."""
         if not self.conn.execute("SELECT 1 FROM rotations").fetchone():
             return None
-        row = self.conn.execute("SELECT * FROM rotations WHERE video_id = ?",
-                                (fingerprint(path),)).fetchone()
+        row = self._turn(path)
         return row["shown"] if row and probe(path)["rotation"] == row["own"] else None
+
+    def _turn(self, path: str) -> sqlite3.Row | None:
+        """What was set for the file as it is now, or before a program changed it and
+        kept its size and time, which no scan sees."""
+        for vid in dict.fromkeys((fingerprint(path), self.id_of(path))):
+            if row := self.conn.execute("SELECT * FROM rotations WHERE video_id = ?", (vid,)).fetchone():
+                return row
+        return None
 
     def set_rotation(self, path: str, by: int, said: int | None = None) -> bool:
         """Show a video turned clockwise by `by` degrees from how its file says;
@@ -757,13 +803,13 @@ class Manifest:
             raise ValueError("its file says another rotation than when the list was made, "
                              "so turning it now could turn it twice")
         shown = (own + by) % 360
+        before = self._turn(path)
         with self.conn:
-            before = self.conn.execute("SELECT shown FROM rotations WHERE video_id = ?",
-                                       (vid,)).fetchone()
             self.conn.execute("DELETE FROM rotations WHERE video_id = ?", (vid,))
-            if by:
+            # Also a 0, when what was set for the file as it was would count otherwise.
+            if by or self._turn(path):
                 self.conn.execute("INSERT INTO rotations VALUES (?, ?, ?)", (vid, own, shown))
-            return shown != (before["shown"] if before else own) and self._read_again(vid)
+            return shown != (before["shown"] if before else own) and self._read_again(self.id_of(path))
 
     def drop_outdated_rotations(self) -> list[str]:
         """Forget what was set for a video whose file has changed since, and return

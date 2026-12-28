@@ -258,7 +258,7 @@ def test_a_changed_table_has_a_new_format_number():
             return zlib.crc32(repr([(t, db.execute(f"PRAGMA table_info({t})").fetchall()) for (t,) in db.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").fetchall()]).encode())
 
-    assert (manifest.FORMAT, tables(manifest._SCHEMA)) == (1, 1559682303)
+    assert (manifest.FORMAT, tables(manifest._SCHEMA)) == (1, 3231638778)
     assert (captions.FORMAT, tables(
         captions._SCHEMA, captions._SEARCH_SET, marks._SCHEMA, batches._SCHEMA)) == (1, 4196701002)
 
