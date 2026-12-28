@@ -380,6 +380,91 @@ def test_sound_that_outlasts_the_picture_is_no_break(tmp_path, name):
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("name, seconds, sound, spans", [
+    ("a.mp4", 9, 12, [(0, 8), (4, 12)]),
+    ("a.mkv", 9, 12, [(0, 8), (4, 12)]),
+    ("a.ts", 9, 12, [(0, 8), (4, 12)]),
+    ("a.mp4", 10, 40, [(0, 8), (4, 12), (8, 16)]),
+    ("a.mp4", 8.3, 16, [(0, 8), (4, 12)]),
+    ("a.mp4", 9, 24, [(0, 8), (4, 12), (8, 16)]),
+    # As from a camera: the last window ends with the file.
+    ("a.mp4", 13, 13.3, [(0, 8), (4, 13.3)]),
+])
+def test_the_picture_is_indexed_to_its_end_when_sound_goes_on(tmp_path, name, seconds, sound, spans):
+    video = _video(tmp_path / "archive" / name, seconds, sound=sound)
+    said = []
+    be, manifest = MockBackend(), Manifest(tmp_path / "mm.db")
+    manifest.scan(video.parent)
+    store = SegmentStore(tmp_path / "data", be.name)
+    index_pending(manifest, store, be, use_asr=False, log=said.append)
+    got = sorted((s["t0"], s["t1"]) for s in store.segments())
+    assert got == [pytest.approx(span, abs=0.15) for span in spans]
+    assert "unreadable" not in "".join(said)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name", ["a.mp4", "a.mkv", "a.ts"])
+def test_a_picture_that_starts_after_the_sound_is_indexed_to_its_end(tmp_path, name):
+    # With a single keyframe, which a seek in a TS file can miss.
+    whole = _video(tmp_path / "whole.mp4", 9, "-g", "250", sound=20)
+    late = tmp_path / "archive" / name
+    late.parent.mkdir()
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", str(whole), "-itsoffset", "3", "-i", str(whole),
+         "-map", "1:v", "-map", "0:a", "-c", "copy", str(late)], check=True, capture_output=True)
+    _, store, result = _index(tmp_path, late.parent)
+    assert result["partly_unreadable"] == 0
+    assert sorted(s["t0"] for s in store.segments()) == [0, 4, 8]
+
+
+@requires_ffmpeg
+def test_a_ts_file_with_one_keyframe_is_whole(tmp_path):
+    """From behind the last keyframe nothing decodes, which looks like a break."""
+    video = _video(tmp_path / "archive" / "a.ts", 14, "-g", "600", sound=30)
+    _, store, result = _index(tmp_path, video.parent)
+    assert result["partly_unreadable"] == 0
+    assert sorted(s["t0"] for s in store.segments()) == [0, 4, 8, 12]
+
+
+@requires_ffmpeg
+def test_a_break_shortly_before_the_end_of_the_picture_is_no_end(tmp_path):
+    video = _video(tmp_path / "archive" / "a.mp4", 10, sound=40)
+    packets = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,pos",
+         "-of", "csv=p=0", str(video)], capture_output=True, text=True, check=True).stdout
+    at = min(int(pos) for t, pos in (line.split(",")[:2] for line in packets.split()) if float(t) > 8.6)
+    video.write_bytes(video.read_bytes()[:at])
+    _, store, result = _index(tmp_path, video.parent)
+    assert result["partly_unreadable"] == 1
+    assert [(s["t0"], s["t1"]) for s in store.segments()] == [(0, 8)]
+
+
+@requires_ffmpeg
+def test_a_video_whose_sound_goes_on_is_judged_to_its_end(tmp_path):
+    from moment_miner.captions import MockCaptionBackend
+    from moment_miner.marks import MarkStore
+    from moment_miner.shorten import shorten
+
+    video = _video(tmp_path / "archive" / "a.mp4", 9, sound=12)
+    manifest, store, _ = _index(tmp_path, video.parent)
+    marked = indexer.mark_indexed(manifest, store, MockCaptionBackend(), video.parent,
+                                  data_dir=tmp_path / "data", log=lambda *_: None)
+    assert marked["errors"] == 0
+    result = shorten(manifest, MarkStore(tmp_path / "data"), video.parent, tmp_path,
+                     log=lambda *_: None)
+    assert result["not_judged"] == 0 and result["whole"] == 1
+
+
+@requires_ffmpeg
+def test_a_window_in_which_the_picture_ends_has_the_frames_a_seek_gives(tmp_path):
+    video = str(_video(tmp_path / "a.mp4", 9, sound=20))
+    got = {span: f for *span, f in extract_windows(video, [(0.0, 8.0), (4.0, 12.0), (12.0, 20.0)])
+           for span in [tuple(span)]}
+    assert len(got[4.0, 12.0]) == 5 and got[12.0, 20.0] is None
+    assert np.array_equal(got[4.0, 12.0], extract_frames(video, 4.0, 12.0))
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("fault", [FFmpegTimeout("no result"), ValueError("half an answer"), None])
 def test_a_break_that_cannot_be_located_keeps_the_segments(tmp_path, monkeypatch, fault):
     import moment_miner.indexer as idx
@@ -401,10 +486,13 @@ def test_a_window_that_lost_a_frame_does_not_hide_a_later_break(monkeypatch):
     import moment_miner.indexer as idx
 
     monkeypatch.setattr(idx, "last_frame_end", lambda path, start, end, offset: min(end, 60.0))
-    info = {"video_duration": 100.0, "start_time": 0.0}
+    info = {"video_duration": 100.0, "start_time": 0.0, "video_start": 0.0, "container": "mp4"}
     full = [(0.0, 8.0), (5.0, 13.0), (50.0, 58.0)]
     assert idx._unreadable_from("a.mp4", info, full, [(2.5, 10.5)]) is None
     assert idx._unreadable_from("a.mp4", info, full, [(55.0, 63.0), (2.5, 10.5)]) == 60.0
+    # A picture of 55 s that starts at second 10.
+    late = {**info, "video_duration": 55.0, "video_start": 10.0}
+    assert idx._unreadable_from("a.mp4", late, full, [(58.0, 66.0)]) == 60.0
 
 
 @requires_ffmpeg
@@ -602,7 +690,8 @@ def indexable(tmp_path, monkeypatch):
     """
     import moment_miner.indexer as idx
 
-    monkeypatch.setattr(idx, "probe", lambda p: {"duration": 10.0, "has_audio": True})
+    monkeypatch.setattr(idx, "probe", lambda p: {
+        "duration": 10.0, "video_duration": 0.0, "has_audio": True})
     monkeypatch.setattr(
         idx, "extract_windows",
         lambda path, spans, n, win, **_: (

@@ -31,7 +31,7 @@ from .marks import (COLS, DULL_S, MAX_GRIDS, NOTHING_PROMPT, PROMPT, TILE_W, Mar
                     ask, kept_numbers, read_parts, spans_of)
 from .marks import still_times as mark_times
 from .motion import moving_fraction
-from .probe import BREAK_S, last_frame_end, probe, unreadable_sound
+from .probe import BREAK_S, last_frame_end, picture_end, probe, unreadable_sound
 from .store import SegmentStore
 from .timefmt import fmt_ts
 
@@ -114,19 +114,21 @@ def segment_id(video_id: str, t0: float) -> str:
 def _unreadable_from(path: str, info: dict, full: list[tuple[float, float]],
                      short: list[tuple[float, float]]) -> float | None:
     """The second from which the picture cannot be read, or None when it can be
-    to its end, or when the file does not say how long the picture is. `full` are the spans that gave all their frames, `short` those
-    that gave fewer or none.
+    to its end, or when the file does not say how long the picture is. `full`
+    are the spans that gave all their frames, `short` those that gave fewer or
+    none.
 
     A short span alone is no break: sound that outlasts the picture leaves
     spans without frames, and a seek can lose a few. So the file is decoded
     around each one, up to the first where the frames stop.
     """
+    over = picture_end(info)
     for t0, t1 in sorted(short):
-        if t0 >= info["video_duration"]:
+        if t0 >= over or not info["video_duration"]:
             break
         before = max((span for span in full if span[0] < t0), default=(0.0, 0.0))
         # A second past the span, so that a break at its very end shows too.
-        end = min(info["video_duration"], t1 + 1)
+        end = min(over, t1 + 1)
         try:
             stop = last_frame_end(path, before[0], end, info["start_time"])
         except (FFmpegTimeout, ValueError):
@@ -232,8 +234,9 @@ def index_pending(
                 (short if got < frames_per_window else full).append((t0, t1))
                 if not got:
                     # A truncated file stops yielding from its last good packet
-                    # on; everything before it is still worth indexing.
-                    unreadable += 1
+                    # on; everything before it is still worth indexing. Where the
+                    # picture has ended, there is nothing to read.
+                    unreadable += t0 + win / frames_per_window < picture_end(info)
                     continue
                 text = manifest.transcript_between(vid, t0, t1)
                 rows.append({

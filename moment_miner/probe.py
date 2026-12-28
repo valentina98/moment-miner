@@ -4,6 +4,7 @@ import os
 import re
 import struct
 import subprocess
+from contextlib import suppress
 
 from . import ffbin
 from .ffbin import ffprobe_exe
@@ -43,7 +44,8 @@ def probe(path: str) -> dict:
         "duration": duration,
         # The picture's own length, because sound can go on after the last
         # frame; 0 where the file does not say (FLV, WMV, MPEG).
-        "video_duration": float(v.get("duration") or _duration_tag(v) or 0),
+        # For some MKVs ffprobe gives the length of the file as the stream's.
+        "video_duration": float(_duration_tag(v) or v.get("duration") or 0),
         # MPEG-TS timestamps do not start at 0.
         "start_time": float(info["format"].get("start_time") or 0),
         "video_start": float(v.get("start_time") or info["format"].get("start_time") or 0),
@@ -69,6 +71,18 @@ def probe(path: str) -> dict:
         "audio_rate": (a or {}).get("sample_rate"),
         "audio_channels": (a or {}).get("channels"),
     }
+
+
+def picture_end(source: dict) -> float:
+    """The second of the file at which the picture of `source`, as `probe` gives
+    it, ends; infinite where the file does not say."""
+    if not source["video_duration"]:
+        return math.inf
+    # ffmpeg writes into an MKV when the picture ends, not how long it is.
+    # shortcut: mkvmerge writes how long, which is too early for a picture that starts
+    # late; tell the two apart by `_STATISTICS_TAGS` when such a file loses its end.
+    began = 0 if "matroska" in source["container"] else source["video_start"]
+    return began - source["start_time"] + source["video_duration"]
 
 
 def _mirrors(matrix: str) -> bool:
@@ -154,6 +168,19 @@ def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> 
     Decodes, because an MP4 lists every packet up front: one whose tail is
     zeros, as an interrupted copy can leave it, still names them all.
     """
+    last = _last_frame_end(path, start, end, offset)
+    if last is None and start > 0:
+        # In an MPEG-TS a seek can land behind the last keyframe, from which nothing
+        # decodes. A second of room makes it the one before `start` at the latest.
+        # Without one within minutes the file has broken off long before.
+        with suppress(subprocess.CalledProcessError):
+            before = keyframe_before(path, start, offset, missing=None)
+            if before is not None:
+                last = _last_frame_end(path, max(0.0, before - 1), end, offset)
+    return last
+
+
+def _last_frame_end(path: str, start: float, end: float, offset: float) -> float | None:
     # Not check=True: a damaged file is what this is for.
     done = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",

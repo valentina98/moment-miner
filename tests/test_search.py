@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from moment_miner.embeddings.mock import MockBackend
 from moment_miner.search import merge_overlapping, search
@@ -227,11 +228,12 @@ def test_the_threshold_is_applied_at_search_time_not_stored(tmp_path):
                                     static_max=0.5)] == ["v1:0"]
 
 
-def test_segments_with_no_motion_value_drop_out_of_a_filtered_search(tmp_path):
+@pytest.mark.parametrize("none", [None, float("nan")])
+def test_segments_with_no_motion_value_drop_out_of_a_filtered_search(tmp_path, none):
     """Guessing a value would silently put moving shots into a --static result."""
     be = MockBackend()
     store = SegmentStore(tmp_path, be.name)
-    store.add(_rows(be, ["athlete performs kong vault", "crowd waiting"], motion=[None, 0.90]))
+    store.add(_rows(be, ["athlete performs kong vault", "crowd waiting"], motion=[none, 0.90]))
 
     q = "athlete performs kong vault"
     assert search(q, be, store, k=5, static=True) == []

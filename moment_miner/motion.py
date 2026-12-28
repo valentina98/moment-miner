@@ -36,6 +36,8 @@ second long, not locked-off shots. Exclude sub-window segments before reading
 any distribution of this signal.
 """
 
+import math
+
 import numpy as np
 
 # 0-255. Below this a pixel counts as unchanged: sensor noise and compression
@@ -49,9 +51,10 @@ STATIC_MAX = 0.35
 
 
 def moving_fraction(frames: np.ndarray) -> float:
-    """Mean fraction of pixels that change between consecutive frames."""
+    """Mean fraction of pixels that change between consecutive frames; not a
+    number for one frame, which says nothing about movement."""
     if frames is None or len(frames) < 2:
-        return 0.0
+        return math.nan
     a = frames.astype(np.int16)
     changed = np.abs(a[1:] - a[:-1]).max(axis=-1) > PIXEL_DELTA
     return float(changed.mean())
