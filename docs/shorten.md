@@ -59,7 +59,7 @@ mm best ~/Videos/MVI_8460.MP4 -o best
 mm cut best/MVI_8460-best.llc -o best
 ```
 
-With `make`, `SUB` is the video under `VIDEOS`: `make best SUB=MVI_8460.MP4 OUT=best`.
+With `make`, `SUB` is the video under `VIDEOS`: `make best SUB=MVI_8460.MP4 OUT=short`.
 
 `mm best` takes one video, never a folder, and uses the best part that `mm mark` named, with one second of room at each end. In the test above it met one of the cuts made by hand in 7 of 11 answers, so check it in LosslessCut first. The clip never puts its original on the list below, because the rest of the video is not in it.
 
@@ -68,13 +68,15 @@ With `make`, `SUB` is the video under `VIDEOS`: `make best SUB=MVI_8460.MP4 OUT=
 Every run of `mm shorten` writes `free-space_<time>.txt` beside the projects when at least one video could go. It holds, largest first:
 
 1. **Nothing worth keeping found.** The model would leave out the whole video, and to a second question it answered again that the whole video can go. Three stills of each are in the folder of the same name; taking them costs every run a few seconds a video.
-2. **Originals with a shorter version,** either one joined video or a clip of every part. Each file must be byte for byte the one that `mm cut` made from the project of `mm shorten`, be as long as its parts and play to its end without errors. Together they must hold every part of the project as it is now, the moments of your labels, the part in a project that `mm best` wrote for the video, and the parts of a LosslessCut project of the video that lies beside it. A project that LosslessCut saved in its working directory is seen only when that is the folder of `-o`. After `mm mark --force`, a shorter version whose project left out something that would be kept now does not count. Clips cut with `--no-smart` or `--re-encode` do not count, and neither does a project of which a part could not be cut: cut it again into another folder. When a shorter version holds less than `mm mark` would keep, because you made a part shorter in LosslessCut, the list says so behind the original. The first run after a cut plays each new file once, which takes a while; one with a fault is played in every run.
+2. **Originals with a shorter version,** either one joined video or a clip of every part. Each file must be byte for byte the one that `mm cut` made from the project of `mm shorten`, be as long as its parts and play to its end without errors. Together they must hold every part of the project as it is now, the moments of your labels, the part in a project that `mm best` wrote for the video, and the parts of any LosslessCut project of the video that lies beside it or in the folder of `-o`. A project that you keep anywhere else is not seen. After `mm mark --force`, a shorter version whose project left out something that would be kept now does not count. Clips cut with `--no-smart` or `--re-encode` do not count, and neither does a project of which a part could not be cut: cut it again into another folder. When a shorter version holds less than `mm mark` would keep, because you made a part shorter in LosslessCut, the list says so behind the original. The first run after a cut plays each new file once, which takes a while; one with a fault is played in every run.
 
-The list is for the owner of the videos, and it is no permission to delete anything. A model picked them and can be wrong, so watch a video to its end before you delete it, by hand. Never let a script or an AI assistant delete what is on the list; its first lines say so too.
+The list is for the owner of the videos, and it is no permission to delete anything. A model picked them and can be wrong, and it saw only pictures: nobody listened to what is said. So watch a video to its end, with its sound, before you delete it, by hand. Never let a script or an AI assistant delete what is on the list; its first lines say so too.
 
 These are never listed:
 
-- a video with nothing worth keeping that you labelled (`<data>/labels.csv`, or `--labels FILE`), cut, named to `mm best`, or have a LosslessCut project of, beside it or in the folder of `-o`: you had a reason to work on it. This also counts under the name and in the folder that the video had when `mm index` last saw it there
+- a video with two picture tracks: only the first is looked at and cut
+- an original whose clips have no sound although it has some, or whose project by `mm best` or `mm shorten` lies in a folder that is not found, because you may have changed that project. If you deleted the folder yourself, make an empty one of that name. With `make`, use one `OUT` for `make best`, `make shorten` and `make cut`
+- a video with nothing worth keeping that you labelled (`<data>/labels.csv`, or `--labels FILE`), cut, named to `mm best`, or have a LosslessCut project of, beside it or in the folder of `-o`: you had a reason to work on it. This also counts under the name and in the folder that the video had when `mm index` last saw it there. When that folder is not found, because it was renamed or its drive is away, the video can be listed, and the list says so beside it
 - a clip or a joined video that `mm cut` wrote, also after you moved it into the footage
 - a video you protect with `--protect`, repeatable, in `.gitignore` syntax: a folder name (`family/`), a path in FOLDER (`trips/family/`) or a whole path, without `~`. A profile can hold patterns, and those on the command line add to them. The run says how many videos each pattern met, so that a misspelt one shows as 0:
 

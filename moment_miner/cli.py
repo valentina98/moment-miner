@@ -1630,6 +1630,10 @@ def shorten(ctx, folder, output, protect, labels):
                    else f"labels: none at {on_host(labels)}")
         manifest = Manifest(data_dir / "manifest.db")
         guard.check_database(manifest.conn)
+        known = manifest.names()
+        if unknown := sorted({r["video"] for r in rows if not file_names(r["video"]) & known}):
+            click.echo("a label protects nothing, because no indexed video has that name: "
+                       + ", ".join(unknown))
         result = run_shorten(manifest, MarkStore(data_dir), folder,
                              output or _cut_dir(data_dir, "shorten"),
                              labelled=labelled, protect=protect, log=click.echo)

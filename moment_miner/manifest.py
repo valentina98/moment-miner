@@ -357,6 +357,14 @@ class Manifest:
         row = self._written(project)
         return row and row["video_id"]
 
+    def owners(self, project: str | Path) -> set[str]:
+        """The ids of the indexed videos that `mm` wrote `project` for. The one that is in the
+        place of that video now counts as well: a new title in a file gives it another id."""
+        row = self._written(project)
+        return {r["id"] for r in self.conn.execute(
+            "SELECT id FROM videos WHERE id = ? OR path = ?",
+            (row["video_id"], in_container(row["video"])))} if row else set()
+
     def _written(self, project: str | Path) -> sqlite3.Row | None:
         return self.conn.execute("SELECT * FROM written_projects WHERE project = ?",
                                  (on_host(Path(project).resolve()),)).fetchone()
@@ -478,6 +486,11 @@ class Manifest:
         return [r["path"] for r in self.conn.execute(
             "SELECT path FROM videos WHERE id = ? UNION SELECT path FROM former_paths"
             " WHERE video_id = ? ORDER BY path", (video_id, video_id))]
+
+    def names(self) -> set[str]:
+        """The name of every indexed video, now and before it was renamed."""
+        return {Path(r["path"]).name for r in self.conn.execute(
+            "SELECT path FROM videos UNION SELECT path FROM former_paths")}
 
     def paths(self, folder: str | Path | None = None) -> list[str]:
         """Every indexed video's path, or those under folder, or the one video

@@ -328,7 +328,7 @@ def test_a_video_the_user_worked_on_is_never_called_useless(world, worked_on):
         (world.out / "test_video-short.llc").unlink()
     world.mark()
     output = world.shorten(*options)
-    assert "labelled, cut, shortened or named to `mm best` before" in output and "0 listed" in output
+    assert "labelled, cut, shortened, named to `mm best` or in a LosslessCut project" in output and "0 listed" in output
 
 
 @requires_ffmpeg
@@ -398,7 +398,7 @@ def test_a_video_that_was_in_a_folder_which_cannot_be_read_is_not_listed(world, 
     output = world.mm("shorten", now.parent, "-o", world.out)
     if before == "unreadable":
         old.chmod(0o755)
-        assert f"not listed: {now}: it is or was in {old}, which cannot be read" in output
+        assert f"not listed: {now}: {old} cannot be read" in output
     assert f"{int(before != 'unreadable')} listed" in output
 
 
@@ -980,3 +980,200 @@ def test_a_join_counts_when_the_output_folder_is_also_the_footage_folder(world, 
     [row] = world.manifest.shorter_versions(row_id)
     [file] = row["files"]
     assert file["parts"] == [(1.0, 4.0)] and file["file"] == "/host/films/j.mp4"
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name", ["test_video.mp4.llc", "test_video.llc", "the jump.LLC"])
+@pytest.mark.parametrize("shorter", [False, True])
+def test_any_project_of_a_video_in_the_output_folder_counts(world, name, shorter):
+    world.joined() if shorter else world.mark()  # The shorter version holds 1-4 and 6-9 s.
+    world.out.mkdir(exist_ok=True)
+    _llc(world.out / name, "test_video.mp4", (4.5, 5.5))
+    said = world.shorten()
+    assert " 0 listed" in said and "not listed: " in said
+    (world.out / name).unlink()
+    assert " 1 listed" in world.shorten()
+
+
+@requires_ffmpeg
+def test_the_projects_of_two_videos_of_one_name_do_not_keep_each_other_off_the_list(world):
+    other = world.video.parent / "2025" / world.video.name
+    other.parent.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-i", world.video, "-c", "copy", "-metadata", "title=other", other],
+                   check=True)
+    world.index()
+    world.mark((2, 3), (7, 8))
+    world.mark((5, 6), video=other)
+    world.shorten()
+    world.mm("cut", *sorted(world.out.glob("*.llc")), "-o", world.out)
+    assert " 2 listed" in world.shorten()
+
+
+@requires_ffmpeg
+def test_a_best_project_out_of_reach_keeps_the_original_off_the_list(world, tmp_path):
+    world.joined()
+    best = tmp_path / "best"
+    world.mm("best", world.video, "-o", best)
+    _llc(best / "test_video-best.llc", world.video, (4.5, 5.5))
+    best.rename(tmp_path / "unplugged")
+    said = world.shorten()
+    assert " 0 listed" in said and f"cannot be compared with {best / 'test_video-best.llc'}" in said
+    # A project that the user deleted is no longer wanted.
+    best.mkdir()
+    assert " 1 listed" in world.shorten()
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("shorter", [False, True])
+def test_the_list_names_a_folder_that_a_video_was_in_and_that_is_not_found(world, shorter):
+    world.joined() if shorter else world.mark()
+    old = world.video.parent
+    new = old.with_name("new")
+    old.rename(new)
+    world.manifest.scan(new)
+    for p in world.manifest.paths(new):
+        world.manifest.mark_done(p, 10.0, SETTINGS)
+    assert " 1 listed" in world.mm("shorten", new, "-o", world.out)
+    assert f"was in {old}, which is not found" in world.listed()
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("shorter", [False, True])
+def test_a_video_with_two_picture_tracks_is_not_listed(world, shorter):
+    two = world.video.with_name("two.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-i", world.video, "-map", "0:v", "-map", "0:v", "-map", "0:a",
+                    "-c", "copy", two], check=True)
+    world.video.unlink()
+    world.index()
+    world.mark(*([(2, 3), (7, 8)] if shorter else []), video=two)
+    if shorter:
+        world.shorten()
+        world.mm("cut", world.out / "two-short.llc", "-o", world.out)
+    said = world.shorten()
+    assert " 0 listed" in said and "it has 2 picture tracks" in said
+
+
+@requires_ffmpeg
+def test_labels_that_name_no_indexed_video_are_said(world):
+    world.mark()
+    (world.data / "labels.csv").write_text(
+        "query,video,start,end\njump,TEST_VIDEO.MP4,1,2\njump,test_video.mp4,1,2\n")
+    assert "a label protects nothing, because no indexed video has that name: TEST_VIDEO.MP4\n" in world.shorten()
+
+
+@requires_ffmpeg
+def test_a_shorter_version_without_the_sound_lists_nothing(world, monkeypatch):
+    world.joined()
+    monkeypatch.setattr(module, "probe", lambda path: {
+        **probe(path), "has_audio": str(path) == str(world.video)})
+    said = world.shorten()
+    assert " 0 listed" in said and "has no sound, and its original has" in said
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("shorter", [False, True])
+def test_a_video_replaced_during_the_run_is_not_listed(world, monkeypatch, shorter):
+    world.joined() if shorter else world.mark()
+    judged = module._why_not_judged
+
+    def then_replaced(video, marks):
+        why = judged(video, marks)
+        world.video.write_bytes(world.video.read_bytes() + b"another recording")
+        return why
+    monkeypatch.setattr(module, "_why_not_judged", then_replaced)
+    said = world.shorten()
+    assert " 0 listed" in said and "changed during this run" in said
+
+
+@requires_ffmpeg
+def test_an_older_list_is_called_out_of_date_when_nothing_may_go(world):
+    world.mark()
+    world.shorten()
+    [old] = world.out.glob("free-space_*.txt")
+    assert "watch it to its end, with its sound" in old.read_text()
+    (world.data / "labels.csv").write_text("query,video,start,end\njump,test_video.mp4,1,2\n")
+    assert f"out of date: {old}\n" in world.shorten()
+    other = world.video.parent / "other"
+    other.mkdir()
+    shutil.copy(world.video, other)
+    world.index()
+    assert "out of date" not in world.mm("shorten", other, "-o", world.out)
+
+
+@requires_ffmpeg
+def test_projects_in_a_folder_that_cannot_be_read_keep_a_video_off_the_list(world, tmp_path):
+    world.joined()
+    _llc(world.out / "the jump.llc", "test_video.mp4", (4.5, 5.5))
+    world.out.chmod(0o300)
+    try:
+        said = world.mm("shorten", world.video.parent, "-o", tmp_path / "new")
+    finally:
+        world.out.chmod(0o755)
+    assert " 0 listed" in said and f"{world.out} cannot be read" in said
+
+
+@requires_ffmpeg
+def test_a_project_folder_of_another_video_that_cannot_be_read_stops_nothing(world, tmp_path):
+    world.mark()
+    away = tmp_path / "away"
+    away.mkdir()
+    world.manifest.add_shorter(away / "other-short.llc", "another video", [(0, 1)])
+    away.chmod(0)
+    try:
+        assert " 1 listed" in world.shorten()
+    finally:
+        away.chmod(0o755)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("copied", [False, True])
+def test_a_project_counts_also_after_its_video_got_a_title(world, tmp_path, copied):
+    if copied:
+        (world.video.parent / "backup").mkdir()
+        shutil.copy2(world.video, world.video.parent / "backup")
+        world.index()
+    world.mark()
+    best = world.out / "test_video-best.llc"
+    world.mark((2, 3))
+    world.mm("best", world.video, "-o", world.out)
+    _llc(best, world.video, (4.5, 5.5))
+    titled = tmp_path / "titled.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", world.video, "-map", "0", "-c", "copy",
+                    "-metadata", "title=holiday", titled], check=True)
+    titled.replace(world.video)
+    world.index()
+    world.mark()
+    assert f"not listed: {world.video}: " in world.shorten()
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("named", ["C:\\\\Videos\\\\test_video.mp4", "..\\\\archive\\\\test_video.mp4"])
+def test_a_project_that_names_its_video_as_windows_does_counts(world, named):
+    world.mark()
+    world.out.mkdir()
+    (world.out / "the jump.llc").write_text(
+        "{version: 2, mediaFileName: '%s', cutSegments: [{start: 4.5, end: 5.5, name: ''}]}" % named)
+    assert " 0 listed" in world.shorten()
+
+
+@requires_ffmpeg
+def test_a_link_that_leads_to_itself_stops_nothing(world):
+    world.mark()
+    world.out.mkdir()
+    (world.out / "loop.llc").symlink_to(world.out / "loop.llc")
+    assert " 1 listed" in world.shorten()
+
+
+@requires_ffmpeg
+def test_a_video_replaced_while_the_stills_are_taken_is_not_on_the_list(world, monkeypatch):
+    world.mark()
+    take = module.extract_stills
+
+    def then_replaced(path, *args, **kwargs):
+        stills = take(path, *args, **kwargs)
+        world.video.write_bytes(world.video.read_bytes() + b"another recording")
+        return stills
+    monkeypatch.setattr(module, "extract_stills", then_replaced)
+    said = world.shorten()
+    assert " 0 listed" in said and "changed during this run" in said
+    assert not list(world.out.glob("free-space_*.txt"))
