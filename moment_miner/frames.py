@@ -534,6 +534,13 @@ def _windows(path, spans, n, win, w, h, rotation, times_of=None, max_side=0):
         stills, step = second_output(dur, dur / n)
         try:
             frames = extract_frames(path, t0, t1, n=n, w=w, h=h, rotation=rotation, stills=stills)
+            if not len(frames) and t0 + dur / n < picture_end(probe(path)) and _picture_ends(path, t0):
+                # A slide that came before the span still stands in it, and the pass over
+                # the video repeats such a picture too.
+                from PIL import Image
+
+                [slide] = extract_stills(path, [t0], max(w, h), rotation)
+                frames = np.stack([np.asarray(Image.fromarray(slide).resize((w, h)))] * n)
         except (ffbin.FFmpegTimeout, ffbin.FFmpegKilled):
             raise
         except Exception:

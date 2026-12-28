@@ -2,6 +2,7 @@
 import re
 import subprocess
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -91,6 +92,24 @@ def test_a_still_is_the_picture_shown_at_its_time(tmp_path, name):
     # The pass over the whole video leaves them to be read on their own.
     found = frames.windows_and_stills(path, [(0.0, 8.0), (12.0, 20.0)], still_times, 640)
     assert [stills for *_, stills in found] == [None, None]
+
+
+@requires_ffmpeg
+def test_a_slide_that_stands_through_the_last_segment_is_in_it(tmp_path):
+    path = str(tmp_path / "a.mkv")
+    # A copy has the pictures and the sound in the order of time.
+    subprocess.run(["ffmpeg", "-v", "error", "-i", _slides(tmp_path / "a.mp4"), "-c", "copy",
+                    "-max_interleave_delta", "0", path], check=True)
+    found = dict(((t0, t1), got) for t0, t1, got in frames.extract_windows(
+        path, [(40.0, 48.0), (44.02, 52.02)]))
+    assert _numbers(found[44.02, 52.02]) == _numbers(found[40.0, 48.0]) == [5] * 8
+    broken = tmp_path / "broken.mkv"
+    whole = Path(path).read_bytes()
+    broken.write_bytes(whole[:len(whole) * 3 // 10])
+    found = {t0: got for t0, _, got in frames.extract_windows(
+        str(broken), [(0.0, 8.0), (44.02, 52.02)])}
+    assert _numbers(found[0.0]) == [1] * 8
+    assert found[44.02] is None or not len(found[44.02]), "it breaks off before the fifth slide"
 
 
 @requires_ffmpeg
