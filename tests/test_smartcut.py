@@ -17,8 +17,7 @@ from moment_miner.export import (Encode, cut_here, cut_project, export_clip, joi
                                  open_project, smart_cut)
 from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
 from moment_miner.manifest import Manifest
-from moment_miner.probe import (keyframe_after, keyframe_before, may_lack_its_end, probe,
-                                unreadable_sound)
+from moment_miner.probe import keyframe_before, may_lack_its_end, probe, unreadable_sound
 from moment_miner.shorten import fault_of, length
 
 from .conftest import requires_ffmpeg, requires_unix, with_unreadable_sound
@@ -51,11 +50,8 @@ def _stream_kinds(path: str) -> list[str]:
 
 
 @requires_ffmpeg
-def test_keyframe_helpers(fast_video):
-    path = str(fast_video)
-    assert abs(keyframe_before(path, 2.2) - 2.0) < 0.05
-    assert abs(keyframe_after(path, 2.2) - 2.5) < 0.05
-    assert keyframe_after(path, 9.99) is None
+def test_keyframe_before(fast_video):
+    assert abs(keyframe_before(str(fast_video), 2.2) - 2.0) < 0.05
 
 
 @pytest.fixture
