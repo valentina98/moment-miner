@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from . import ffbin
-from .export import merge_spans, project_file, read_project, write_project
+from .export import FRAME_S, merge_spans, project_file, read_project, write_project
 from .ffbin import ffmpeg_exe
 from .frames import extract_stills
 from .guard import output_folder, writable, write_text
@@ -26,9 +26,6 @@ from .marks import TAIL_MIN_S, MarkStore, best_part, worth_keeping
 from .probe import frames_around, last_frame_end, picture_end, probe
 from .timefmt import fmt_ts
 
-# How far one cut may move a joined video's length: one frame, taken as 0.05 s
-# at least, because the frames of a phone video are not evenly spaced.
-FRAME_S = 0.05
 STILL_SIDE = 480
 
 Spans = list[tuple[float, float]]

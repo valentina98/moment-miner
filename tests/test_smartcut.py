@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import shutil
 import struct
 import subprocess
@@ -18,6 +19,7 @@ from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
 from moment_miner.manifest import Manifest
 from moment_miner.probe import (keyframe_after, keyframe_before, may_lack_its_end, probe,
                                 unreadable_sound)
+from moment_miner.shorten import fault_of, length
 
 from .conftest import requires_ffmpeg, requires_unix, with_unreadable_sound
 
@@ -365,6 +367,42 @@ def test_join_writes_the_parts_as_one_video_frame_by_frame(tmp_path, dated_video
         starts += [at + s - a for s in range(20) if a <= s < b]
         at += b - a
     assert _beeps(out) == pytest.approx(starts, abs=FRAME + 0.005)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("rate", [25, 50])
+def test_joined_parts_that_start_or_end_between_two_pictures_keep_the_frame_rate(
+        tmp_path, dated_video, rate):
+    video = tmp_path / "MVI_2.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(dated_video), "-r", str(rate), "-c:v", "libx264",
+         "-preset", "ultrafast", "-bf", "2", "-g", "25", "-c:a", "copy", str(video)],
+        check=True, capture_output=True)
+    project = _project(video, (1.31, 3.73), (5.99, 7.25), (9.15, 9.39))
+    out, _, parts = join_project(project, tmp_path / "out")
+
+    want = [f for a, b in parts for f in range(math.ceil(a * rate), math.ceil(b * rate))]
+    assert _closest(_frames(out), _frames(video)) == want
+    assert _frame_times(out) == pytest.approx([i / rate for i in range(len(want))], abs=0.0005)
+    assert probe(out)["fps"] == rate
+    assert _beeps(out) == pytest.approx([want.index(s * rate) / rate for s in (2, 3, 6, 7)],
+                                        abs=FRAME + 0.005)
+
+
+@requires_ffmpeg
+def test_a_joined_video_is_as_long_as_its_parts_where_the_frame_rate_drops(tmp_path):
+    """As a phone's does in the dark. `mm shorten` keeps the original of a longer one."""
+    video = tmp_path / "phone.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=9:size=320x240:rate=30",
+         "-vf", "settb=1/90000,setpts='(2*floor(N/42)+if(lt(mod(N,42),30),mod(N,42)/30,"
+         "1+(mod(N,42)-30)/12))/TB'", "-fps_mode", "passthrough", "-enc_time_base", "1/90000",
+         "-frames:v", "252", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", str(video)],
+        check=True, capture_output=True)
+    # From a picture to just after one, with the next 0.083 s later.
+    project = _project(video, *[(t, t + 1.17) for t in (2, 4, 6, 8)])
+    out, _, parts = join_project(project, tmp_path / "out")
+    assert fault_of(out, length(parts), len(parts)) is None
 
 
 @pytest.fixture
