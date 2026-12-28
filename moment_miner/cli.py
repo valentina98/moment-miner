@@ -1409,6 +1409,19 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
                 click.echo(f"  {fmt_ts(c['t0'])} \"{c['text'][:120]}\"")
     if not hits:
         return
+    gone, replaced = [], []
+    for path, video_id in {h["path"]: h["video_id"] for h in hits}.items():
+        row = manifest.video(path)
+        if _is_gone(path):
+            gone.append(on_host(path))
+        elif row and (row["id"] != video_id or is_another_file(row)):
+            replaced.append(on_host(path))
+    if gone:
+        click.echo(f"not there: {', '.join(gone)}: plug in the drive, or `mm index` the folder if "
+                   "they were renamed, moved or deleted", err=True)
+    if replaced:
+        click.echo(f"replaced by another file since the index was made: {', '.join(replaced)}: "
+                   "`mm index` the folder and search again", err=True)
     if output:
         guard.output(output)
     written, taken = write_llc_projects(
