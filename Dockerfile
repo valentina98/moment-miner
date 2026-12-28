@@ -39,6 +39,7 @@ CMD ["--help"]
 # Dev/test image (default build target):  docker build -t moment-miner:dev .
 FROM runtime AS dev
 COPY tests ./tests
+COPY data-folder.sh ./
 RUN pip install --no-cache-dir -c constraints.txt -e ".[asr,caption,rank,siglip,smartcut,dev]"
 ENTRYPOINT []
 CMD ["pytest", "-v"]
