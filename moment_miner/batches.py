@@ -6,6 +6,7 @@ What is on its way is kept in captions.db, so a run that stops, however it
 stops, finds its batches again and nothing is bought twice.
 """
 
+import contextlib
 import sqlite3
 import time
 from collections import Counter
@@ -128,21 +129,26 @@ class Batches:
         except sqlite3.Error as e:
             raise RuntimeError(f"cannot write {CAPTIONS_DB}: {e}") from e
         finally:
-            batches = [r["batch"] for r in self.rows() if r["batch"] not in self.lost]
-            if batches:
-                log(f"{len(batches)} captions are on the way in {len(set(batches))} batch(es) and "
-                    "will be paid for: --batch without --force fetches them")
-            here = self.incomplete - set(self.on_the_way())
-            if later := here & self.cache.to_ask_again(backend.name):
-                log(f"{len(later)} captions are stored with a part missing: the next run asks for "
-                    "them once more")
-            if final := here - later:
-                log(f"{len(final)} captions are stored with a part missing: only `mm caption "
-                    "--force` buys them again")
+            # A drive that is gone fails here too, and would hide which batch is paid for.
+            with contextlib.suppress(sqlite3.Error):
+                self._say_what_is_left(backend.name)
         if self.lost:
             raise RuntimeError("; ".join(f"{b} cannot be read: {why}" for b, why in self.lost.items())
                                + ". Use the API key it was sent with, or give it up with "
                                "--drop-batch ID, which buys its captions again.")
+
+    def _say_what_is_left(self, model: str) -> None:
+        batches = [r["batch"] for r in self.rows() if r["batch"] not in self.lost]
+        if batches:
+            self.log(f"{len(batches)} captions are on the way in {len(set(batches))} batch(es) and "
+                     f"will be paid for: --batch{self.cache.option} without --force fetches them")
+        here = self.incomplete - set(self.on_the_way())
+        if later := here & self.cache.to_ask_again(model):
+            self.log(f"{len(later)} captions are stored with a part missing: the next run asks for "
+                     "them once more")
+        if final := here - later:
+            self.log(f"{len(final)} captions are stored with a part missing: only `mm caption "
+                     "--force` buys them again")
 
     def _send(self, segments: list[dict]) -> None:
         by_video = groupby(sorted(segments, key=lambda r: (r["path"], r["t0"])),
@@ -233,8 +239,13 @@ class Batches:
     def _send_batch(self, chunk: list[tuple]) -> None:
         batch = self.backend.send_batch(
             [{"custom_id": str(i), **request} for i, (_, _, request, _) in enumerate(chunk)])
-        self.log(f"sent {len(chunk)} captions as {batch}")
         self.sent_now.add(batch)
+        try:
+            self.log(f"sent {len(chunk)} captions as {batch}")
+        finally:  # Printing fails when nobody reads the output any more.
+            self._note(batch, chunk)
+
+    def _note(self, batch: str, chunk: list[tuple]) -> None:
         try:
             with self.conn:
                 self.conn.executemany(

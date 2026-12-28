@@ -7,6 +7,7 @@ import threading
 import time
 import types
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -748,6 +749,58 @@ def test_a_batch_that_cannot_be_noted_is_named(tmp_path, synthetic_video, monkey
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert result.exit_code == 1
     assert "Error: msgbatch_1 is sent, but captions.db cannot take it in" in result.output
+
+
+@requires_ffmpeg
+def test_a_batch_is_noted_although_nobody_reads_the_output_any_more(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    echo = click.echo
+
+    def closed(message=None, **kwargs):
+        if str(message).startswith("sent "):
+            raise BrokenPipeError
+        echo(message, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(click, "echo", closed)
+        assert _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch").exit_code
+    again = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert again.exit_code == 0, again.output
+    assert "2 captions sent by an earlier run are on the way" in again.output
+    assert len(api.sent) == 2
+
+
+@requires_ffmpeg
+def test_a_batch_is_named_when_the_data_folder_went_away_while_it_was_sent(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    answer = api.answer
+
+    def gone(*_):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    def unplugged(n):
+        if n == 0:
+            (tmp_path / "data").rename(tmp_path / "away")
+            monkeypatch.setattr(batches.Batches, "rows", gone)
+        return answer(n)
+
+    api.answer = unplugged
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 1
+    assert "Error: msgbatch_1 is sent, but captions.db cannot take it in" in result.output
+
+
+@requires_ffmpeg
+def test_a_stopped_run_names_the_set_whose_captions_are_on_the_way(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    api.ended = False
+    with monkeypatch.context() as m:
+        _stopped(m)
+        result = _mm(m, tmp_path, "caption", synthetic_video.parent, "--batch", "--caption-set", "b")
+    assert "--batch --caption-set b without --force fetches them" in result.output
 
 
 @requires_ffmpeg
