@@ -1,9 +1,11 @@
+import shutil
+
 import pytest
 from click.testing import CliRunner
 
 from moment_miner.cli import main
 from moment_miner.embeddings.mock import MockBackend
-from moment_miner.evaluate import evaluate, load_labels
+from moment_miner.evaluate import evaluate, load_labels, names, shortest_name
 from moment_miner.store import SegmentStore
 
 from .conftest import requires_ffmpeg
@@ -101,6 +103,69 @@ def test_a_labels_file_saved_by_excel_or_without_rows_is_read(tmp_path):
         {"query": "kong", "video": "clip0.mp4", "t0": 1.0, "t1": 3.0}]
     labels.write_text("query,video,start,end\n")
     assert load_labels(str(labels)) == []
+
+
+def test_a_label_names_the_folder_when_two_videos_have_one_name(tmp_path):
+    be, store = MockBackend(), SegmentStore(tmp_path, "mock")
+    store.add([{"id": f"{year}:0", "video_id": year, "path": f"/x/{year}/DCIM/C1.MP4", "t0": 0.0,
+                "t1": 8.0, "text": "", "vector": be.embed_text(["kong" if year == "2025" else "crowd"])[0]}
+               for year in ("2025", "2026")])
+    store.rebuild_fts()
+
+    def label(video):
+        return [{"query": "kong", "video": video, "t0": 2.0, "t1": 4.0}]
+
+    for video in ("C1.MP4", "DCIM/C1.MP4"):
+        with pytest.raises(ValueError, match="is the name of 2 indexed videos: .*such as 2025/DCIM/C1.MP4$"):
+            evaluate(label(video), be, store)
+    assert evaluate(label("2025/DCIM/C1.MP4"), be, store, k=1)["recall"] == 1
+    assert evaluate(label("2026/DCIM/C1.MP4"), be, store, k=1)["recall"] == 0
+    assert evaluate(label("5/DCIM/C1.MP4"), be, store)["recall"] == 0
+
+
+def test_a_label_may_name_any_copy_of_its_video(tmp_path):
+    """Of identical files the index holds one, here the backup."""
+    be = MockBackend()
+    store = _store_with(tmp_path, be, ["kong", "crowd"])
+    copies = {"v0": {"/2026/C1.MP4", "/backup/C1.MP4"}, "never indexed": {"/2025/C1.MP4"}}
+    for video in ("2026/C1.MP4", "backup/C1.MP4", "C1.MP4", "clip0.mp4"):
+        label = [{"query": "kong", "video": video, "t0": 11.0, "t1": 12.0}]
+        assert evaluate(label, be, store, k=1, copies=copies)["recall"] == 1, video
+
+
+def test_a_whole_path_names_its_video_where_no_shorter_one_does():
+    paths = "/footage/C1.MP4", "/old/footage/C1.MP4"
+    assert [shortest_name(p, paths) for p in paths] == ["/footage/C1.MP4", "old/footage/C1.MP4"]
+    assert [names("/footage/C1.MP4", p) for p in paths] == [True, False]
+
+
+@pytest.mark.parametrize("typed", [r"2026\C1.MP4", "2026/C1.MP4", r"D:\2026\C1.MP4", "D:/2026/C1.MP4"])
+def test_a_label_may_name_its_video_as_windows_does(tmp_path, monkeypatch, typed):
+    monkeypatch.setenv("MM_HOST_PATHS", "/videos/D=D:/")
+    (tmp_path / "labels.csv").write_text(f"query,video,start,end\nkong,{typed},1,2\n")
+    [label] = load_labels(str(tmp_path / "labels.csv"))
+    assert names(label["video"], "/videos/D/2026/C1.MP4")
+    assert not names(label["video"], "/videos/D/2025/C1.MP4")
+
+
+@requires_ffmpeg
+def test_locate_skips_a_label_that_fits_two_videos(tmp_path, synthetic_video, monkeypatch):
+    for name in ("2025/a.mp4", "2026/a.mp4", "2026/b.mxf", ".Trashes/b.mxf"):
+        (tmp_path / "in" / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(synthetic_video, tmp_path / "in" / name)
+    labels = tmp_path / "labels.csv"
+    labels.write_text("query,video\ntest pattern,a.mp4\ntest pattern,2026/a.mp4\nany file,b.mxf\n")
+    result = CliRunner().invoke(main, [
+        "--data-dir", str(tmp_path / "data"), "locate", "--labels", str(labels),
+        "--videos", str(tmp_path / "in"), "--backend", "mock"])
+    assert "skipped a.mp4: the name of 2 videos there, name the folder too" in result.output
+    assert result.output.count("test pattern  [a.mp4]") == 1, result.output
+    assert "any file  [b.mxf]" in result.output, result.output
+    monkeypatch.chdir(tmp_path / "in" / "2026")
+    result = CliRunner().invoke(main, [
+        "--data-dir", str(tmp_path / "data"), "locate", "--labels", str(labels), "--videos", ".",
+        "--backend", "mock"])
+    assert result.output.count("test pattern  [a.mp4]") == 2, result.output
 
 
 @requires_ffmpeg

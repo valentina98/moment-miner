@@ -34,7 +34,7 @@ kong vault over an obstacle,PK,2M4A2407.MP4,0:12,0:16
 - Every occurrence of a query gets its own row.
 - Rows without a video or a time are skipped, so the unused queries of a template can stay.
 - A CSV has no comments: a line that begins with `#` is read as a row.
-- Videos are matched by file name, so names must be unique across folders.
+- A video goes by its file name. When two have the same, name the folder too, such as `2026/C0001.MP4`: `mm annotate` writes it so by itself, and `mm eval` stops at a name that fits two indexed videos.
 
 `mm eval --labels other.csv` scores another file. The output names the file it scored.
 

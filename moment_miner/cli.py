@@ -1,7 +1,7 @@
 import csv
 import errno
 import glob
-from collections import Counter
+from collections import Counter, defaultdict
 import json as jsonlib
 import math
 import os
@@ -1589,7 +1589,7 @@ def shorten(ctx, folder, output, protect, labels):
     nothing worth keeping, and originals with a whole shorter version. Spends
     nothing and deletes nothing.
     """
-    from .evaluate import load_labels
+    from .evaluate import file_names, load_labels
     from .marks import MarkStore
     from .shorten import shorten as run_shorten
 
@@ -1603,12 +1603,13 @@ def shorten(ctx, folder, output, protect, labels):
         guard.output(output)
         guard.output_folder(output)
     try:
-        labelled = {}
-        for row in load_labels(str(labels), timed=False) if labels.is_file() else ():
-            spans = labelled.setdefault(Path(row["video"]).name, [])
-            if row["t0"] is not None:
-                spans.append((row["t0"], row["t1"]))
-        click.echo(f"labels: {on_host(labels)}, {len(labelled)} video(s)" if labels.is_file()
+        labelled, rows = {}, load_labels(str(labels), timed=False) if labels.is_file() else []
+        for row in rows:
+            for name in file_names(row["video"]):
+                spans = labelled.setdefault(name, [])
+                if row["t0"] is not None:
+                    spans.append((row["t0"], row["t1"]))
+        click.echo(f"labels: {on_host(labels)}, {len({r['video'] for r in rows})} video(s)" if labels.is_file()
                    else f"labels: none at {on_host(labels)}")
         manifest = Manifest(data_dir / "manifest.db")
         guard.check_database(manifest.conn)
@@ -1682,8 +1683,16 @@ def eval(data_dir, labels, k, backend):
         raise click.ClickException("no labels to score: no row has a video, a start and an end")
     be = get_backend(backend)
     store = SegmentStore(data_dir, be.name)
-    report = evaluate(rows, be, store, k=k,
-                      axes=click.get_current_context().meta.get(SEARCHED_AXES, ()))
+    copies = defaultdict(set)
+    if (index := data_dir / "manifest.db").exists():
+        manifest = Manifest(index)
+        for path in manifest.paths():
+            copies[manifest.video(path)["id"]].add(path)
+    try:
+        report = evaluate(rows, be, store, k=k, copies=copies,
+                          axes=click.get_current_context().meta.get(SEARCHED_AXES, ()))
+    except ValueError as e:
+        raise click.ClickException(str(e)) from None
     for q in report["per_query"]:
         click.echo(f"  {q['found']}/{q['total']}  {q['query']}")
     click.echo(
@@ -1765,7 +1774,8 @@ def annotate(data_dir, folder, template_name, labels_path):
     the videos are only read. Watch the video in any player, then enter the
     times here.
     """
-    from .manifest import VIDEO_EXTS
+    from .evaluate import shortest_name
+    from .manifest import videos_in
 
     if labels_path:
         guard.output(Path(labels_path).parent)
@@ -1783,13 +1793,18 @@ def annotate(data_dir, folder, template_name, labels_path):
             guard.write_text(labels, "query,video,start,end\n")
             click.echo(f"created empty {on_host(labels)}"
                        f" (templates available: {_template_names()})")
-    videos = sorted(p for p in Path(folder).rglob("*")
-                    if p.suffix.lower() in VIDEO_EXTS)
+    # As the index holds them, and told from its other videos too.
+    found = videos_in(Path(folder).resolve())
+    known = Manifest(index).paths() if (index := data_dir / "manifest.db").exists() else []
+    same = defaultdict(list)
+    for p in {*map(str, found), *known}:
+        same[Path(p).name].append(p)
+    videos = [shortest_name(v, same[v.name]) for v in found]
     if not videos:
         raise click.ClickException(f"no videos found under {on_host(folder)}")
     click.echo("videos:")
     for i, v in enumerate(videos, 1):
-        click.echo(f"  [{i}] {v.name}")
+        click.echo(f"  [{i}] {v}")
     # Append against the file's own header, not a fixed field order: a labels file may carry
     # extra columns (the parkour template has `category`) and a positional write would shift
     # every field one place.
@@ -1812,7 +1827,7 @@ def annotate(data_dir, folder, template_name, labels_path):
             if not labels.read_bytes().endswith(b"\n"):
                 f.write("\n")
             csv.DictWriter(f, fieldnames).writerow(
-                {"query": query, "video": videos[idx - 1].name,
+                {"query": query, "video": videos[idx - 1],
                  "start": start, "end": end})
         added += 1
         click.echo(f"added ({added} this session)")
@@ -2194,8 +2209,9 @@ def locate(data_dir, query, video, labels, videos, fps, locator_name, duration, 
     The index ranks whole segments; this says where inside one the action is.
     """
     from .embeddings import get_backend
-    from .evaluate import load_labels
+    from .evaluate import file_names, load_labels, names
     from .locate import build_locator
+    from .manifest import is_hidden
 
     if labels:
         if not videos:
@@ -2215,15 +2231,19 @@ def locate(data_dir, query, video, labels, videos, fps, locator_name, duration, 
         page = _new_file(Path(output), "locate.html")
     be = get_backend(backend)
     loc = build_locator(locator_name, duration=duration, top_k=top_k)
-    root = Path(videos) if videos else None
+    root = Path(videos).resolve() if videos else None
     known = Manifest(index) if (index := data_dir / "manifest.db").exists() else None
     panels = []
     for r in rows:
-        path = r["video"] if root is None else next(
-            (str(p) for p in root.rglob(glob.escape(r["video"].lstrip("/")))), None)
-        if path is None:
-            click.echo(f"  skipped {r['video']}: not found under {on_host(videos)}")
+        found = [r["video"]] if root is None else sorted(
+            str(p) for name in file_names(r["video"]) for p in root.rglob(glob.escape(name))
+            if names(r["video"], p) and not any(map(is_hidden, p.relative_to(root).parts)))
+        if len(found) != 1:
+            why = (f"the name of {len(found)} videos there, name the folder too" if found
+                   else f"not found under {on_host(videos)}")
+            click.echo(f"  skipped {r['video']}: {why}")
             continue
+        path = found[0]
         qv = be.embed_text([r["query"]])[0]
         try:
             scores, times = _score_video(path, qv, be, fps, known and known.rotation(path))
