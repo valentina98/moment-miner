@@ -86,7 +86,7 @@ After 20 seconds, or up to one and a half minutes on a busy computer, it prints 
 
 ```
 C:/Users/Anna/My Videos/beach.mp4
-  00:01:12 - 00:01:22  (score 0.0312)
+  00:01:12 - 00:01:22
 project: C:/Users/Anna/Moments/children-on-the-beach_2026-07-01_10-15-00/beach-children-on-the-beach.llc
 ```
 
