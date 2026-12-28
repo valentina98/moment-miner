@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS unfinished (
 CREATE TABLE IF NOT EXISTS partly_read (
     path TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS kept_missing (
+    path TEXT PRIMARY KEY,
+    since REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS exports (
     path TEXT PRIMARY KEY
 );
@@ -363,15 +367,16 @@ class Manifest:
         matches. `excluded` lists the videos still in the index that match, and
         `hidden` those with a hidden name or folder, both for the caller to
         forget. `missing` lists the other known videos under folder that were
-        not found; the caller decides whether to `forget` them. `unreadable` maps
-        each video and subfolder that could not be read to the reason; what the
-        index holds of them is not missing.
+        not found; the caller decides whether to `forget` them. `added` lists
+        the paths that hold a video they did not hold before. `unreadable` maps each video and subfolder
+        that could not be read to the reason; what the index holds of them is
+        not missing.
         """
         counts = {"new": 0, "changed": 0, "unchanged": 0}
         exported = set(self.exported())
         root = Path(folder).resolve()
         spec = gitignore(skip)
-        seen, skipped, unreadable = set(), set(), {}
+        seen, skipped, unreadable, added = set(), set(), {}, []
 
         def cannot_list(e: OSError) -> None:
             if not spec.match_file(Path(e.filename).relative_to(root).as_posix() + "/"):
@@ -434,6 +439,8 @@ class Manifest:
                     counts["changed"] += 1
                 else:
                     counts["new"] += 1
+                if not row or row["id"] != vid:
+                    added.append(str(p))
                 self.conn.execute(
                     "INSERT OR REPLACE INTO videos (path, id, size, mtime, duration, status)"
                     " VALUES (?, ?, ?, ?, (SELECT MAX(duration) FROM videos WHERE id = ?), 'pending')",
@@ -444,7 +451,7 @@ class Manifest:
                  if r["path"].startswith(prefix)]
         # Of a video that is unreadable itself, the path is in `unreadable`.
         inside = tuple(os.path.join(p, "") for p in unreadable)
-        counts.update(missing=[], skipped=sorted(skipped), excluded=[], hidden=[],
+        counts.update(missing=[], skipped=sorted(skipped), excluded=[], hidden=[], added=added,
                       unreadable=unreadable)
         for p in known:
             if p in seen or p in unreadable or p.startswith(inside):
@@ -485,6 +492,19 @@ class Manifest:
             self.conn.execute("UPDATE videos SET status = 'pending', error = NULL, backend = NULL,"
                               " indexed_at = NULL WHERE path = ?", (path,))
 
+    def kept_missing(self) -> dict[str, float]:
+        """The videos kept in the index though they were not found, each with the
+        time of the run that kept it first: those of one drive have the same."""
+        return dict(self.conn.execute("SELECT path, since FROM kept_missing").fetchall())
+
+    def set_kept_missing(self, folder: str | Path, kept: dict[str, float]) -> None:
+        """`kept`: all of them under folder."""
+        prefix = _prefix(folder)
+        with self.conn:
+            self.conn.execute("DELETE FROM kept_missing WHERE substr(path, 1, ?) = ?",
+                              (len(prefix), prefix))
+            self.conn.executemany("INSERT OR REPLACE INTO kept_missing VALUES (?, ?)", kept.items())
+
     def forget(self, path: str):
         """Drop a video that is no longer on disk."""
         with self.conn:
@@ -493,7 +513,7 @@ class Manifest:
             if row is None:
                 return
             self._drop_content(row["id"], path)
-            for table in ("model_settings", "unfinished", "partly_read", "videos"):
+            for table in ("model_settings", "unfinished", "partly_read", "kept_missing", "videos"):
                 self.conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
 
     def identical(self, folder: str | Path) -> dict[str, list[str]]:
@@ -523,6 +543,11 @@ class Manifest:
             if r["new"].startswith(prefix):
                 found.setdefault(r["new"], []).append(r["old"])
         return found
+
+    def was_indexed(self, path: str) -> bool:
+        """Under this path, not only as another file with the same content."""
+        return bool(self.conn.execute(
+            "SELECT 1 FROM model_settings WHERE path = ?", (path,)).fetchone())
 
     def start_move(self, path: str):
         """`path` is about to get the segments of an identical file. If it leaves
