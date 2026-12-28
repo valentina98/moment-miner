@@ -16,7 +16,8 @@ import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe, ffprobe_exe
-from .probe import BREAK_S, keyframe_before, last_frame_end, picture_end, probe
+from .probe import (
+    BREAK_S, KEEP_JUMPS, keyframe_before, last_frame_end, picture_end, probe, time_jumps)
 
 # Keep the short side at or above the embedding processor's input: SigLIP2-256
 # resizes to a flat 256x256 with no crop, so a 180-row raster is upsampled 1.42x
@@ -367,8 +368,10 @@ def _stream_frames(path: str, fps: float, w: int, h: int, options=(),
     first = ""
     if Path(path).suffix.lower() in WITHOUT_INDEX:
         # Counted from the start of the file as in `_from`, and not of the picture. Not
-        # with -copyts: ffmpeg would leave the jump in the times of two joined recordings.
+        # with -copyts: ffmpeg would leave a jump back in the times of a damaged file.
         about = probe(path)
+        if time_jumps(path, about)[1]:
+            options = [*KEEP_JUMPS, *options]
         first = f"setpts=PTS+{about['video_start'] - about['start_time']:.6f}/TB,"
     proc = subprocess.Popen(
         [ffmpeg_exe(), "-v", "error", *options, "-i", path,

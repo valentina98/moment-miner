@@ -320,7 +320,7 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
     from moment_miner.embeddings.mock import MockBackend
 
     monkeypatch.setattr(indexer, "probe", lambda p: {
-        "duration": 8.0, "video_duration": 0.0, "has_audio": True})
+        "duration": 8.0, "video_duration": 0.0, "has_audio": True, "container": "mov,mp4"})
     monkeypatch.setattr(indexer, "extract_windows",
                         lambda path, spans, **k: ((t0, t1, frames(8)) for t0, t1 in spans))
 

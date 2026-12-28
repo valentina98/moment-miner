@@ -701,7 +701,7 @@ def indexable(tmp_path, monkeypatch):
     import moment_miner.indexer as idx
 
     monkeypatch.setattr(idx, "probe", lambda p: {
-        "duration": 10.0, "video_duration": 0.0, "has_audio": True})
+        "duration": 10.0, "video_duration": 0.0, "has_audio": True, "container": "mov,mp4"})
     monkeypatch.setattr(
         idx, "extract_windows",
         lambda path, spans, n, win, **_: (
