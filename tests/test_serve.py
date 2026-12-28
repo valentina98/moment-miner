@@ -58,6 +58,18 @@ def test_search_requires_query(server):
     assert e.value.code == 400
 
 
+@pytest.mark.parametrize("host, status", [
+    ("localhost:7700", 200), ("127.0.0.1", 200), ("192.168.1.5:7700", 200), ("[::1]:7700", 200),
+    ("evil.example:7700", 403), ("localhost.evil.example", 403), ("", 403), ("[bad", 403)])
+def test_a_website_that_points_its_name_at_this_computer_gets_no_answer(server, host, status):
+    request = urllib.request.Request(f"{server}/search?q=kong", headers={"Host": host})
+    try:
+        with urllib.request.urlopen(request) as r:
+            assert r.status == status
+    except urllib.error.HTTPError as e:
+        assert e.code == status
+
+
 @pytest.mark.parametrize("k", ["0", "-1", "101", "ten", "1" * 5000])
 def test_search_takes_no_k_that_makes_no_sense_or_reads_the_whole_index(server, k):
     with pytest.raises(urllib.error.HTTPError) as e:

@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +13,16 @@ from .store import SegmentStore
 
 RESULT_FIELDS = ("path", "t0", "t1", "score", "captions")
 MAX_K = 100
+
+
+def _asked_directly(host: str) -> bool:
+    """Whether a request's Host header is `localhost` or an address. A website can point
+    its own name at this computer, and its scripts could then read the answers."""
+    try:
+        name = urlparse(f"//{host}").hostname or ""
+        return name == "localhost" or bool(ipaddress.ip_address(name))
+    except ValueError:
+        return False
 
 
 def make_server(
@@ -33,6 +44,9 @@ def make_server(
             self.wfile.write(body)
 
         def do_GET(self):
+            if not _asked_directly(self.headers.get("Host", "")):
+                self._json(403, {"error": "ask by localhost or by the computer's address, not by a name"})
+                return
             url = urlparse(self.path)
             if url.path == "/health":
                 self._json(200, {
