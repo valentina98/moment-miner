@@ -456,7 +456,7 @@ def test_a_stream_copy_without_a_picture_is_refused(tmp_path, monkeypatch):
 
     monkeypatch.setattr(export.ffbin, "run_while_growing", only_sound)
     monkeypatch.setattr(export, "probe", lambda _: {
-        "start_time": 0.0, "b_frames": False, "container": "mpegts"})
+        "start_time": 0.0, "b_frames": False, "container": "mpegts", "timecode_tracks": []})
     monkeypatch.setattr(export, "keyframe_before", lambda *_: 0.0)
     monkeypatch.setattr(export, "unreadable_sound", lambda _: [])
     monkeypatch.setattr(export, "may_lack_its_end", lambda _: False)
@@ -936,6 +936,31 @@ def test_no_smart_copies_a_ts_from_the_keyframe_before_the_start(tmp_path, codec
              "-of", "csv=p=0", clip], check=True, capture_output=True, text=True).stdout.split()
         # Up to four more, which are stored ahead of the last one that is asked for.
         assert 0 <= len(frames) - (5 - keyframe) * 25 <= 4
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name, options", [
+    ("xvid.avi", ["-c:v", "mpeg4", "-bf", "2"]), ("h264.avi", ["-c:v", "libx264", "-bf", "2"]),
+    ("old.wmv", ["-c:v", "wmv2"]), ("h264.wmv", ["-c:v", "libx264", "-bf", "2"]),
+    ("late.wmv", ["-c:v", "wmv2", "-output_ts_offset", "1.954"])])
+def test_no_smart_copies_from_the_keyframe_before_the_start_in_old_files(tmp_path, name, options):
+    """An AVI does not say when a frame is shown, and the index of a WMV leads too far back."""
+    video = _made(tmp_path, name, *options, "-q:v", "3", "-g", "50")
+    for start, keyframes in ((0, [0]), (1.2, [0]), (4.5, [99, 100])):  # Xvid has one a frame earlier
+        clip, _, _ = export_clip(str(video), start, 7, str(tmp_path / f"{start}{video.suffix}"), smart=False)
+        shown = _closest(_frames(clip), _frames(video))
+        assert shown[0] in keyframes and 170 <= shown[-1] <= 180
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name", ["camera.mov", "camera.mp4", "camera.mkv"])
+def test_no_smart_moves_the_timecode_on_and_keeps_the_date(tmp_path, name):
+    """Else a MOV counts the clip's times from the packet that holds the video's own timecode."""
+    video = _made(tmp_path, name, "-c:v", "libx264", "-bf", "0", "-g", "50", "-timecode", "10:20:30:00",
+                  "-metadata", "creation_time=2019-08-03T15:00:00Z")
+    clip = probe(export_clip(str(video), 8.3, 9.8, str(tmp_path / f"clip{video.suffix}"), smart=False)[0])
+    assert clip["timecode"] == "10:20:38:00" and clip["shot_at"].startswith("2019-08-03T15:00")
+    assert clip["video_start"] < 0.1 and clip["duration"] == pytest.approx(1.8, abs=0.05)
 
 
 @requires_ffmpeg

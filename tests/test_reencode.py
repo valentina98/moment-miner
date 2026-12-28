@@ -7,7 +7,7 @@ import pytest
 from click.testing import CliRunner
 
 from moment_miner.cli import main
-from moment_miner.export import Encode, export_clip, shift_timecode
+from moment_miner.export import Encode, _timecode, export_clip, shift_timecode
 from moment_miner.ffbin import ffmpeg_exe, ffprobe_exe
 from moment_miner.probe import interlaced, probe
 
@@ -348,6 +348,27 @@ def test_a_webm_with_sound_can_be_re_encoded(tmp_path, codec, ext, sound):
 ])
 def test_timecode_moves_on_by_the_cut_start(tc, fps, seconds, want):
     assert shift_timecode(tc, fps, seconds) == want
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("encode, want", [(None, "10:00:02:00"), (Encode(), "10:00:02:10")])
+def test_the_timecode_of_a_clip_is_that_of_its_first_picture(tmp_path, stamped_video, encode, want):
+    """The MKV names the timecode of its start on the video track, and its sound
+    begins one AAC frame before the picture, which is one picture here."""
+    video = tmp_path / "stamped.mkv"
+    subprocess.run([ffmpeg_exe(), "-v", "error", "-i", str(stamped_video), "-map", "0:v", "-map", "0:a",
+                    "-c", "copy", str(video)], check=True, capture_output=True)
+    source = probe(str(video))
+    assert source["timecode"] == "10:00:00:00" and source["video_start"] > source["start_time"]
+    start = 2.2 + source["video_start"] - source["start_time"]
+    out, _, _ = export_clip(str(video), start, start + 1, str(tmp_path / "clip.mkv"),
+                            smart=False, encode=encode)
+    assert probe(out)["timecode"] == want
+
+
+@pytest.mark.parametrize("said, fps", [(None, 25), ("10:20:30", 25), ("tape 4", 25), ("10:20:30:00", 0.2)])
+def test_a_clip_gets_no_timecode_where_the_video_has_no_usable_one(said, fps):
+    assert _timecode({"timecode": said, "fps": fps}, 8) == []
 
 
 @pytest.mark.parametrize("args, message", [

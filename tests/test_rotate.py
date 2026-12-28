@@ -102,7 +102,7 @@ def test_every_cut_of_a_turned_video_plays_upright(tmp_path, name, way):
     a, b = ([(t.tolist(), len(f)) for f, t in frame_batches(c, 25.0)] for c in (plain, clip))
     assert a == b
     assert probe(clip)["has_audio"]
-    assert probe(clip)["shot_at"] == probe(plain)["shot_at"] == (SHOT_AT if way.get("smart", True) else None)
+    assert probe(clip)["shot_at"] == probe(plain)["shot_at"] == SHOT_AT
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([name, f"plain-{name}", f"clip-{name}"])
     assert video.read_bytes() == before
 
