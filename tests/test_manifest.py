@@ -65,15 +65,29 @@ def test_fingerprint_stable_and_content_sensitive(tmp_path):
     assert fingerprint(str(f)) != fp2
 
 
-def test_scan_skips_clips_the_tool_exported(tmp_path):
+def _cannot_be_read(path):
+    raise OSError(errno.EIO, "Input/output error")
+
+
+def test_scan_skips_clips_the_tool_exported(tmp_path, monkeypatch):
     archive = tmp_path / "archive"
     archive.mkdir()
     _fake_video(archive / "real.mp4")
     _fake_video(archive / "01_real-00.00.01.000-00.00.03.000.mp4")
     m = Manifest(tmp_path / "mm.db")
-    m.add_export(archive / "01_real-00.00.01.000-00.00.03.000.mp4")
+    clip = archive / "01_real-00.00.01.000-00.00.03.000.mp4"
+    m.add_own(clip)
+    m.add_export(clip)
     counts = m.scan(archive)
     assert counts["new"] == 1 and counts["added"] == m.paths() == [str((archive / "real.mp4").resolve())]
+    # The clip is deleted, and a recording gets its name.
+    _fake_video(clip, b"another")
+    assert m.scan(archive)["added"] == [str(clip.resolve())]
+    # It cannot be read for once, which is no reason to forget it.
+    os.utime(clip, (1, 1))
+    monkeypatch.setattr("moment_miner.manifest.fingerprint", _cannot_be_read)
+    counts = m.scan(archive)
+    assert counts["missing"] == [] and str(clip.resolve()) in counts["unreadable"]
 
 
 # The patterns the README gives for LosslessCut's exports.
@@ -140,8 +154,9 @@ def test_scan_knows_an_export_written_through_another_mount(tmp_path, monkeypatc
     _fake_video(videos / "day1" / "clip.mp4")
     monkeypatch.setenv("MM_HOST_PATHS", f"{videos}=/host/f;{out}=/host/f/day1")
     m = Manifest(tmp_path / "mm.db")
+    m.add_own(videos / "day1" / "clip.mp4")
     m.add_export(out / "clip.mp4")
-    assert m.scan(videos)["new"] == 1
+    assert m.scan(videos)["added"] == [str(videos / "day1" / "real.mp4")]
 
 
 def test_reset_marks_pending(tmp_path):

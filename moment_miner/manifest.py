@@ -196,8 +196,8 @@ class Manifest:
         self.conn.executescript(_SCHEMA)
 
     def add_export(self, path: str | Path) -> bool:
-        """A clip the tool wrote: `scan` never indexes it, wherever it sits.
-        False when it was noted before."""
+        """The path of a clip the tool wrote: `scan` leaves it out while a clip
+        that `add_own` noted lies there. False when it was noted before."""
         with self.conn:
             return self.conn.execute("INSERT OR IGNORE INTO exports (path) VALUES (?)",
                                      (on_host(Path(path).resolve()),)).rowcount > 0
@@ -262,6 +262,15 @@ class Manifest:
         project was cut again since."""
         return self.conn.execute("SELECT 1 FROM exported_videos WHERE video_id = ?",
                                  (video_id,)).fetchone() is not None
+
+    def _holds_a_clip(self, path: Path) -> bool:
+        """Whether the file at a clip's path is one that `mm cut` wrote: a
+        recording can have the name of a deleted clip. Not known of one that
+        cannot be read, which `scan` then reports."""
+        try:
+            return self.is_own(fingerprint(str(path)))
+        except OSError:
+            return False
 
     def _ids(self, video: str) -> set[str]:
         # By host path: a container can see one folder under two mounts.
@@ -383,7 +392,7 @@ class Manifest:
                 unreadable[e.filename] = e.strerror
 
         for p in _videos_in(root, cannot_list):
-            if on_host(p) in exported:
+            if on_host(p) in exported and self._holds_a_clip(p):
                 continue
             if spec.match_file(p.relative_to(root).as_posix()):
                 skipped.add(str(p))
