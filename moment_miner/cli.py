@@ -517,11 +517,13 @@ def _add_speech_too(videos, ask=True) -> bool:
     `_index_again`."""
     minutes = sum(r["duration"] for r in videos) / 60
     click.echo(f"indexed without speech: {len(videos)} video(s), {minutes:.1f} min of video")
+    # The model hears half a minute at a time, and a shorter video takes as long.
+    takes = f"about {max(1, round(sum(math.ceil(r['duration'] / 30) for r in videos) / 2))} min"
     if not ask:
-        click.echo("their speech is added too, at about a minute per minute of video on a "
-                   "laptop's CPU; --no-asr leaves it out")
+        click.echo(f"their speech is added too, which takes {takes} on a laptop's CPU; "
+                   "--no-asr leaves it out")
         return True
-    return _confirm("Add their speech, at about a minute per minute of video on a laptop's CPU? "
+    return _confirm(f"Add their speech? It takes {takes} on a laptop's CPU. "
                     "No leaves them as they are and goes on with the others",
                     "--yes adds the speech without asking, --no-asr leaves it out",
                     unanswered_is_no=True)
@@ -1423,7 +1425,7 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         click.echo("no results")
     else:
         for h in hits:
-            click.echo(f"{on_host(h['path'])}\n  {fmt_ts(h['t0'])} - {fmt_ts(h['t1'])}")
+            click.echo(f"{on_host(h['path'])}\n  {fmt_ts(h['t0'])} - {fmt_ts(math.ceil(h['t1']))}")
             for c in h["captions"]:
                 click.echo(f"  {fmt_ts(c['t0'])} \"{c['text'][:120]}\"")
     if not hits:
@@ -1795,7 +1797,7 @@ def annotate(data_dir, folder, template_name, labels_path):
     the videos are only read. Watch the video in any player, then enter the
     times here.
     """
-    from .evaluate import shortest_name
+    from .evaluate import delimiter, shortest_name
     from .manifest import videos_in
 
     if labels_path:
@@ -1830,7 +1832,8 @@ def annotate(data_dir, folder, template_name, labels_path):
     # extra columns (the parkour template has `category`) and a positional write would shift
     # every field one place.
     with labels.open(newline="", encoding="utf-8-sig") as f:
-        fieldnames = next(csv.reader(f))
+        separator = delimiter(f)
+        fieldnames = next(csv.reader(f, delimiter=separator))
     added = 0
     while True:
         query = click.prompt("query (empty to finish)", default="",
@@ -1847,7 +1850,7 @@ def annotate(data_dir, folder, template_name, labels_path):
             # Not every editor ends the last line when it saves.
             if not labels.read_bytes().endswith(b"\n"):
                 f.write("\n")
-            csv.DictWriter(f, fieldnames).writerow(
+            csv.DictWriter(f, fieldnames, delimiter=separator).writerow(
                 {"query": query, "video": videos[idx - 1],
                  "start": start, "end": end})
         added += 1
@@ -1876,7 +1879,7 @@ def serve(data_dir, host, port, backend):
     be.embed_text(["warmup"])
     server = make_server(be, store, host, port,
                          axes=click.get_current_context().meta.get(SEARCHED_AXES, ()))
-    click.echo(f"listening on http://{host}:{port}"
+    click.echo(f"listening on http://{'localhost' if host == '0.0.0.0' else host}:{port}"
                f" (backend {be.name}, {store.count()} segments)")
     server.serve_forever()
 
@@ -1893,7 +1896,10 @@ def status(data_dir, show_errors):
     from .captions import CAPTIONS_DB, CaptionCache
 
     manifest = Manifest(data_dir / "manifest.db")
-    for row in manifest.stats():
+    stats = manifest.stats()
+    if not stats:
+        click.echo("no video is indexed yet: `mm index` the folder with your videos")
+    for row in stats:
         click.echo(f"{row['status']:>8}: {row['n']} videos, {row['dur'] / 3600:.1f} h")
     partly = manifest.partly_unreadable()
     if partly:

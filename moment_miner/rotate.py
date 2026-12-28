@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .embeddings.base import EmbeddingBackend
+from .evaluate import delimiter
 from .frames import FRAME_W, extract_stills
 from .hostpaths import in_container
 from .probe import probe
@@ -63,7 +64,7 @@ def read_list(path: str | Path) -> list[tuple[str, int, int | None]]:
     made, if the list says so) for each line of a list of `mm rotate-suggest`."""
     # utf-8-sig: Excel's "CSV UTF-8" starts with a byte-order mark.
     with open(path, newline="", encoding="utf-8-sig") as f:
-        rows = csv.DictReader(f, restval="", strict=True)
+        rows = csv.DictReader(f, restval="", strict=True, delimiter=delimiter(f))
         try:
             if not {"video", "rotate"} <= set(rows.fieldnames or ()):
                 raise ValueError("the list needs the columns video,rotate")

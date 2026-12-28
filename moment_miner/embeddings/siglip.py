@@ -1,6 +1,6 @@
 import numpy as np
 
-from .base import EmbeddingBackend
+from .base import EmbeddingBackend, from_cache_or_hub
 
 DEFAULT_MODEL = "google/siglip2-base-patch16-256"
 
@@ -22,8 +22,10 @@ class SiglipBackend(EmbeddingBackend):
 
         self._torch = torch
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.model = AutoModel.from_pretrained(model_id).eval().to(self.device)
-        self.processor = AutoProcessor.from_pretrained(model_id)
+        self.processor, model = from_cache_or_hub(lambda local: (
+            AutoProcessor.from_pretrained(model_id, local_files_only=local),
+            AutoModel.from_pretrained(model_id, local_files_only=local)))
+        self.model = model.eval().to(self.device)
 
     def embed_text(self, texts: list[str]) -> np.ndarray:
         inputs = self.processor(

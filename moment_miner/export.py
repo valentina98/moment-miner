@@ -277,7 +277,7 @@ def _say_rotation(clip: str, rotation: int) -> None:
 def _check_rotation(clip: str, rotation: int) -> None:
     if probe(clip)["rotation"] != rotation:
         raise RuntimeError(f"a {Path(clip).suffix} file cannot say that it is to be turned, as "
-                           "`mm rotate` set it; cut single clips with --re-encode")
+                           "`mm rotate` set it; cut single clips with --re-encode --codec h264")
 
 
 def _stream_copy(path: str, start: float, end: float, out: str,

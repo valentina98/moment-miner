@@ -13,6 +13,7 @@ import pytest
 from click.testing import CliRunner
 
 from moment_miner.cli import _confirm, main
+from moment_miner.evaluate import load_labels
 from moment_miner.manifest import Manifest
 
 from .conftest import requires_ffmpeg, requires_permissions, requires_unix
@@ -110,6 +111,25 @@ def test_annotate_starts_a_line_of_its_own_after_a_file_without_a_last_line_brea
     assert result.exit_code == 0, result.output
     assert [(r["query"], r["end"]) for r in csv.DictReader(labels.open())] == [
         ("jump", "2"), ("backflip", "5.0"), ("roll", "7.0")]
+
+
+def test_annotate_goes_on_with_the_semicolons_of_a_german_excel(tmp_path):
+    folder = tmp_path / "footage"
+    folder.mkdir()
+    (folder / "run1.mp4").write_bytes(b"x")
+    labels = tmp_path / "labels.csv"
+    labels.write_bytes(b"\xef\xbb\xbfquery;video;start;end\r\njump, high;run1.mp4;1,5;2\r\n")
+
+    result = CliRunner().invoke(main, ["annotate", str(folder), "--labels", str(labels)],
+                                input="roll\n1\n0:06\n0:07\n\n")
+    assert result.exit_code == 0, result.output
+    assert [(r["query"], r["video"], r["t1"]) for r in load_labels(labels)] == [
+        ("jump, high", "run1.mp4", 2.0), ("roll", "run1.mp4", 7.0)]
+
+
+def test_status_of_an_empty_data_folder_says_what_to_do(tmp_path):
+    result = _mm(tmp_path / "mm_data", "status")
+    assert result.exit_code == 0 and "no video is indexed yet: `mm index`" in result.output
 
 
 @requires_ffmpeg
@@ -507,7 +527,7 @@ def test_a_search_with_a_backend_never_indexed_names_the_one_that_was(tmp_path, 
     data_dir = _indexed(tmp_path, synthetic_video)
     monkeypatch.setattr(MockBackend, "name", "other")
     line = _one_error_line(_mm(data_dir, "search", "kong vault", "--backend", "mock"))
-    assert "'segments_other'" in line and "available: ['segments_mock']" in line
+    assert "backend 'other'" in line and "available: ['mock']" in line
 
 
 @pytest.mark.parametrize("args", [
@@ -1127,6 +1147,8 @@ def test_speech_is_added_to_indexed_videos_without_a_new_vector(speech):
     assert added.exit_code == 0, added.output
     # Identical files share their speech, and a file without sound has none.
     assert "indexed without speech: 2 video(s), 0.2 min of video" in added.output
+    # Half a minute for each, however short it is.
+    assert "Add their speech? It takes about 1 min on a laptop's CPU" in added.output
     assert sorted(speech.heard) == ["quiet.mp4", "words2.mp4"]
     assert ("speech: added to 1 video(s) indexed earlier, 1 without a spoken word, 0 failed"
             in added.output)

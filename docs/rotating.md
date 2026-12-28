@@ -43,6 +43,6 @@ What was set is also forgotten, with the same message, when such a changed file 
 
 - The default cut, `--no-smart` and `--join` write the rotation into the clip and encode nothing for it.
 - `--re-encode` turns the picture itself, and `--size` is the size after turning.
-- AVI, FLV, MPEG, MPEG-TS and WMV files cannot say how they are turned. `mm cut` then writes no clip and says so; use `--re-encode`.
+- AVI, FLV, MPEG, MPEG-TS and WMV files cannot say how they are turned. `mm cut` then writes no clip and says so; use `--re-encode --codec h264`.
 - A file that says that its picture is mirrored, as some phones write for the front camera, cannot be turned; `mm rotate` says so.
 - LosslessCut shows the original as its file says, so lying on its side. The cuts you make there are right all the same.
