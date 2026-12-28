@@ -1,9 +1,8 @@
 """Caption backends: one sentence of searchable text per segment.
 
-Captions are appended to the `text` column that the transcript already fills
-(store.py:7), which carries the FTS index (store.py:52) that search.py fuses
-with vision ranking. Most of this footage is silent, so without captions the
-text half of the fusion contributes nothing.
+Captions go into the `text` column of the index, after what was said, and
+search ranks by that text and by the pictures. Footage in which nobody speaks
+has no other text.
 
 Captions are indexed content, never ground truth: a caption written by a model
 and scored against a label written by the same model measures agreement, not

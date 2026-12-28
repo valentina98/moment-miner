@@ -446,25 +446,18 @@ def extract_windows(
 ):
     """Yield (t0, t1, frames) per span, decoding the video once where it can.
 
-    One ffmpeg per span makes every second of footage decode twice at 50%
-    overlap, and each call pays its own process start and seek: 2074 s of the
-    4846 s a 28-minute job spends, against 946 s for a single pass. This cuts
-    that without changing a single pixel.
+    One ffmpeg per span decodes every second of footage twice at 50% overlap,
+    and each call pays its own process start and seek: more than twice the time
+    of a single pass, for the same pixels.
 
     A span is served from the sequential pass only when the pass samples the
     same instants the per-span seek would: the span must be exactly `win` long
     (so `fps=n/span` equals the pass rate) and must start on a frame of the
-    pass's own grid. Measured 2026-09-09 on `2M4A2407.MP4`: the three spans
-    meeting that test came back byte-identical, and the tail span -- 11.64 s,
-    on neither grid -- differed in all 8 frames at a mean absolute difference
-    of 23.9 per channel. So a naive "just decode once" is *not* the free
-    change it looks like; the tail is what makes it not free, and `windows()`
-    gives every video exactly one such span. Across the 15-video corpus that
-    is 15 of 140 spans (10.7%), and they keep their own seek here.
+    pass's own grid. The last span of a video is on neither: the pass would give
+    it other frames, so it keeps its own seek.
 
     A span in which the picture ends has fewer than `n` frames. `frames` is None
-    for a span the file could not produce -- a truncated file ends the sequential
-    pass early, the way it used to fail the seek from the first bad window on.
+    for a span the file could not produce, as when it is cut off.
     Spans are yielded as the decode reaches them rather than in the order given;
     rows are keyed by segment id, so nothing downstream depends on the order.
     """

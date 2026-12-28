@@ -12,8 +12,8 @@ make probe VIDEOS=footage/src PROMPTS=prompts.txt RANKER=laya K=3
 
 ```
 Pull-ups
-  0.85  MVI_8459.MP4 96-104s   pull-up on bar
-  0.84  2M4A6901.MP4 4-12s     pull-ups on horizontal bar
+  0.850  MVI_0412.MP4 00:01:36 - 00:01:44  pull-up on bar
+  0.840  MVI_0398.MP4 00:00:04 - 00:00:12  pull-ups on horizontal bar
 ```
 
 ## Why it scores one axis
