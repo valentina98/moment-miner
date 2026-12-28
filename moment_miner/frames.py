@@ -1,5 +1,6 @@
 import functools
 import io
+import itertools
 import json
 import math
 import os
@@ -17,7 +18,7 @@ import numpy as np
 from . import ffbin
 from .ffbin import ffmpeg_exe, ffprobe_exe
 from .probe import (
-    BREAK_S, KEEP_JUMPS, keyframe_before, last_frame_end, picture_end, probe, time_jumps)
+    BREAK_S, KEEP_JUMPS, damaged, keyframe_before, last_frame_end, picture_end, probe, time_jumps)
 
 # Keep the short side at or above the embedding processor's input: SigLIP2-256
 # resizes to a flat 256x256 with no crop, so a 180-row raster is upsampled 1.42x
@@ -44,7 +45,7 @@ def _longest_hole(path: str) -> float:
         # A number of frames and not seconds: some files, AVI for one, have no
         # times on their packets, and ffprobe would read those to the end.
         info = json.loads(ffbin.run(
-            [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-skip_frame", "noref",
+            [ffprobe_exe(), "-v", "error", "-select_streams", "V:0", "-skip_frame", "noref",
              "-read_intervals", f"%+#{LOOK_FRAMES}", "-show_entries",
              "stream=width,height,avg_frame_rate,has_b_frames"
              ":frame=best_effort_timestamp_time",
@@ -130,7 +131,7 @@ def extract_frames(
     seek, first = _from(path, t0, dur)
     proc = ffbin.run(
         [ffmpeg_exe(), "-v", "error", *_needed_only(path, dur / n),
-         *seek, *ffbin.turn(rotation), "-i", path,
+         *seek, *ffbin.turn(rotation), "-i", path, *PICTURE,
          "-vf", f"{first}{_fps(path, n / dur)},scale={w}:{h}",
          "-frames:v", str(n), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
          *(stills.options(first) if stills else ())],
@@ -146,6 +147,10 @@ def _fitted(max_side: int) -> str:
     return (f"scale='min(iw,{max_side})':'min(ih,{max_side})'"
             ":force_original_aspect_ratio=decrease")
 
+
+# The picture track that `mm cut` cuts. ffmpeg would take the larger of two, or the one
+# that is marked as the default.
+PICTURE = ["-map", "0:V:0"]
 
 # rgb24 keeps the PPM at 8 bits a channel; from 10-bit video ffmpeg would
 # otherwise write 16.
@@ -202,7 +207,7 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
     seek, first = _from(path, float(t))
     ppm = _decoded(
         # Not -t, which counts from the first frame that comes, however late that is.
-        [ffmpeg_exe(), "-v", "error", *options, *seek, "-i", path,
+        [ffmpeg_exe(), "-v", "error", *options, *seek, "-i", path, *PICTURE,
          "-vf", f"{first}trim=end={STANDS_S},{_fitted(max_side)}", "-frames:v", "1", *_AS_PPM, "-"])
     if ppm:
         return ppm, False
@@ -218,11 +223,22 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
                 seek, _ = _from(path, max(0.0, float(t) - back))
             _decoded(
                 [ffmpeg_exe(), "-v", "error", *options, "-noaccurate_seek", "-copyts", *seek,
-                 "-i", path, "-an", "-vf", up_to_t + _fitted(max_side), "-fps_mode", "passthrough",
+                 "-i", path, *PICTURE, "-vf", up_to_t + _fitted(max_side), "-fps_mode", "passthrough",
                  *only, "-f", "image2", "-update", "1", "-c:v", "ppm", "-pix_fmt", "rgb24", str(out)])
             if out.exists():
                 return out.read_bytes(), True
     raise EOFError(f"no frame at {t} s")
+
+
+def _check_undamaged(path: str, first: float, last: float) -> None:
+    """Refuse a video whose picture stands in all stills from `first` to `last` because it
+    is damaged there."""
+    try:
+        place = damaged(path, max(0.0, first - 1), last + 1)
+    except subprocess.CalledProcessError:
+        place = first, last
+    if place:
+        raise RuntimeError(f"the picture at {place[0]:.1f} s cannot be decoded, so the file is damaged there")
 
 
 def extract_stills(path: str, times, max_side: int, rotation: int | None = None,
@@ -237,16 +253,23 @@ def extract_stills(path: str, times, max_side: int, rotation: int | None = None,
     4.7 s, and at fewer stills a second the gap grows. A picture that stands, as a slide
     does and the last one of a video until its end, comes once for all `times` in a row
     that show it, because each still is paid for, or once for each of them with `for_each`.
+    That one judges a whole video, so damage, over which the last good picture would stand
+    too, is an error.
     """
-    stills = []
+    stills, seen = [], []
     options = (*_needed_only(path, min((b - a for a, b in zip(times, times[1:])), default=1.0)),
                *ffbin.turn(rotation))
     changed = os.stat(path).st_mtime_ns
     for t in times:
         with suppress(EOFError):
             ppm, stands = _still(path, changed, f"{t:.3f}", max_side, options)
+            seen.append((stands, t))
             if for_each or not stands or stills[-1:] != [ppm]:
                 stills.append(ppm)
+    for stands, row in itertools.groupby(seen, key=lambda s: s[0]):
+        if for_each and stands:
+            standing = [t for _, t in row]
+            _check_undamaged(path, standing[0], standing[-1])
     return [_read_ppm(io.BytesIO(ppm)) for ppm in stills]
 
 
@@ -292,10 +315,10 @@ class _Stills:
         shown = f"{first}{self._could_be_one},{_fitted(self._max_side)}"
         as_they_come = ["-fps_mode", "passthrough", "-enc_time_base", "1:1000000"]
         return [
-            "-vf", shown, *as_they_come, *_AS_PPM, f"pipe:{into_pictures}",
+            *PICTURE, "-vf", shown, *as_they_come, *_AS_PPM, f"pipe:{into_pictures}",
             # ffmpeg stretches every picture to the shape of the first one. Here it
             # does not, and one column more gives 640x360 and 360x640 another size.
-            "-an", "-autoscale", "0",
+            *PICTURE, "-autoscale", "0",
             "-vf", f"{shown}:flags=neighbor,format=gray,pad=iw+1",
             *as_they_come, "-f", "framecrc", f"pipe:{into_times}"]
 
@@ -374,7 +397,7 @@ def _stream_frames(path: str, fps: float, w: int, h: int, options=(),
             options = [*KEEP_JUMPS, *options]
         first = f"setpts=PTS+{about['video_start'] - about['start_time']:.6f}/TB,"
     proc = subprocess.Popen(
-        [ffmpeg_exe(), "-v", "error", *options, "-i", path,
+        [ffmpeg_exe(), "-v", "error", *options, "-i", path, *PICTURE,
          "-vf", f"{first}{_fps(path, fps)},scale={w}:{h}",
          "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
          *(stills.options(first) if stills else ())],
