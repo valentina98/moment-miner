@@ -205,6 +205,7 @@ def index_pending(
             if max_duration is not None and duration > max_duration:
                 log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.1f}s): "
                     f"longer than --max-duration {max_duration:g}s, left out")
+                manifest.note_length(path, duration)
                 counts["too_long"] += 1
                 continue
             log(f"[{i}/{len(videos)}] {on_host(path)} ({duration:.0f}s): "

@@ -702,6 +702,42 @@ def test_another_drive_with_a_copy_of_one_video_does_not_empty_the_index(tmp_pat
 
 
 @requires_ffmpeg
+def test_after_a_no_there_is_nothing_to_estimate(tmp_path, synthetic_video):
+    data_dir = _indexed(tmp_path, synthetic_video)
+    no = CliRunner().invoke(main, ["--data-dir", str(data_dir), "index", str(synthetic_video.parent),
+                                   "--backend", "mock", "--no-asr", "--window", "4"], input="n\n")
+    assert "left as is: 1 video(s)" in no.output and "unavailable" not in no.output, no.output
+
+
+@requires_ffmpeg
+def test_a_model_is_loaded_only_when_there_is_something_to_index(
+        tmp_path, synthetic_video, monkeypatch):
+    from moment_miner import embeddings
+
+    def index(*options):
+        return _mm(data_dir, "index", str(synthetic_video.parent), "--backend", "mock", "--no-asr",
+                   *options)
+
+    def offline(name):
+        raise OSError("couldn't connect to huggingface.co")
+
+    data_dir, loaded = _indexed(tmp_path, synthetic_video), embeddings.get_backend
+    monkeypatch.setattr("moment_miner.embeddings.get_backend", offline)
+    renamed = synthetic_video.rename(synthetic_video.with_name("renamed.mp4"))
+    again = index()
+    assert again.exit_code == 0 and f"found again: {renamed}" in again.output, again.output
+    new = renamed.parent / "new.mp4"
+    new.write_bytes(renamed.read_bytes() + b"n")
+    assert isinstance(index().exception, OSError)
+    # Once its length is known, one that --max-duration leaves out needs no model either.
+    with monkeypatch.context() as m:
+        m.setattr("moment_miner.embeddings.get_backend", loaded)
+        assert "'too_long': 1" in index("--max-duration", "5", "--no-estimate").output
+    left_out = index("--max-duration", "5")
+    assert left_out.exit_code == 0 and "'too_long': 1" in left_out.output, left_out.output
+
+
+@requires_ffmpeg
 def test_a_moved_video_is_not_embedded_again_by_any_model(tmp_path, synthetic_video, monkeypatch):
     from moment_miner.embeddings.mock import MockBackend
     from moment_miner.store import SegmentStore
@@ -984,8 +1020,8 @@ def test_a_model_that_fails_is_tried_again_unasked_and_costs_no_other_its_index(
         return "failed with second: MemoryError: the graphics card is full" in result.output
 
     data_dir = _indexed(tmp_path, synthetic_video)
-    monkeypatch.setattr("moment_miner.embeddings.get_backend",
-                        lambda name: Second() if name == "second" else MockBackend())
+    monkeypatch.setattr("moment_miner.embeddings.backend_class",
+                        lambda name: Second if name == "second" else MockBackend)
     broken = (Second, "embed_segment") if fails_at == "reading" else (SegmentStore, "add")
     for options in (), ("--reindex",):
         with monkeypatch.context() as m:
