@@ -905,6 +905,40 @@ def test_a_video_trimmed_near_an_open_gop_is_cut_as_it_plays(tmp_path, start):
                     str(video)], check=True, capture_output=True)
     out, _, _ = export_clip(str(video), 0, 2, str(tmp_path / "clip.mp4"))
     assert _closest(_frames(out), _frames(video)) == list(range(50))
+    if start == 29:
+        _starts_with_the_hidden_frame(video)
+        out, _, _ = export_clip(str(video), 0, 2, str(tmp_path / "other.mp4"))
+        assert _closest(_frames(out), _frames(video)) == list(range(49))
+
+
+@requires_ffmpeg
+def test_a_trimmed_video_with_an_odd_title_and_a_damaged_start_is_cut_behind_it(tmp_path):
+    camera = _made(tmp_path, "camera.mp4", "-c:v", "libx264", "-g", "30", "-bf", "3",
+                   "-x264-params", "open-gop=1:b-adapt=0")
+    video = tmp_path / "trimmed.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-ss", "1.16", "-i", str(camera), "-c", "copy",
+                    "-metadata", b"title=Caf\xe9", str(video)], check=True, capture_output=True)
+    source = _frames(video)
+    packet = json.loads(subprocess.run(
+        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "packet=pos,size", "-read_intervals", "%+#3", "-of", "json", str(video)],
+        capture_output=True, check=True).stdout)["packets"][2]
+    data = bytearray(video.read_bytes())
+    at, size = int(packet["pos"]), int(packet["size"])
+    data[at:at + size] = b"\xff" * size
+    video.write_bytes(data)
+    out, _, _ = export_clip(str(video), 4, 6, str(tmp_path / "clip.mp4"))
+    assert _closest(_frames(out), source) == list(range(100, 150))
+
+
+def _starts_with_the_hidden_frame(video):
+    """As FFmpeg 9 writes it: without a mark that the second packet is not shown."""
+    data = bytearray(video.read_bytes())
+    at = data.index(b"elst") + 8
+    parts, wait, _, _, length, media = struct.unpack_from(">IIiIIi", data, at)
+    assert parts == 2
+    struct.pack_into(">IIi", data, at, 1, wait + length, media - 512)
+    video.write_bytes(data)
 
 
 @requires_ffmpeg

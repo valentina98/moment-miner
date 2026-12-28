@@ -47,6 +47,7 @@ class MediaContainer:
     video_frame_times_pts: np.ndarray
     video_frame_times: np.ndarray
     video_keyframe_indices: list[int]
+    first_keyframe_time: Fraction
     gop_start_times_pts_s: list[int] # Smallest pts in a GOP, in seconds
 
     gop_start_times_dts: list[int]
@@ -139,6 +140,7 @@ class MediaContainer:
                     is_safe_keyframe = True
                     if first_keyframe:
                         first_keyframe = False  # Only apply to the very first keyframe
+                        self.first_keyframe_time = packet.pts * packet.time_base
                     # Use centralized helper functions for NAL type safety checks
                     elif is_h265:
                         is_safe_keyframe = is_safe_h265_keyframe_nal(nal_type)

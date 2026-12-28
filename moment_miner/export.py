@@ -9,7 +9,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -331,6 +331,25 @@ def _stream_copy(path: str, start: float, end: float, out: str,
     raise RuntimeError("ffmpeg export failed: " + " | ".join(errors))
 
 
+def _unseen(path: str, container) -> int:
+    """How many pictures at the start of the file are never shown: those before the
+    first keyframe, and those behind it that are shown earlier and need one that a
+    trim without encoding has cut away. Not every file marks the latter."""
+    import av
+
+    before = container.video_keyframe_indices[0]
+    if before or container.video_frame_times[0] == container.first_keyframe_time:
+        return before
+    first = None
+    # A damaged start is no reason to refuse a clip behind it.
+    with suppress(av.error.FFmpegError), av.open(path, metadata_errors="ignore") as video:
+        first = next(video.decode(video=0), None)
+    if first is None or first.pts is None:
+        return before
+    return int(np.searchsorted(container.video_frame_times,
+                               min(first.pts * first.time_base, container.first_keyframe_time)))
+
+
 def _frames(path: str) -> int:
     import av
 
@@ -458,6 +477,7 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
         container.start_where_the_file_does()
         only_keyframes = len(container.video_keyframe_indices) == len(container.video_frame_times)
         times = [t - container.start_time for t in container.video_frame_times]
+        unseen = _unseen(path, container)
         frames, begins, ends = 0, None, 0
         asked, spans = spans, [(exact(start), exact(end)) for start, end in spans]
         for (start, end), (a, b) in zip(spans, asked):
@@ -476,7 +496,7 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
                 first -= 1
             if first < last and not copied and end - max(start, times[last - 1]) > HELD_S:
                 container.held_ends.add(stop)
-            first = max(first, container.video_keyframe_indices[0])  # none before can be shown
+            first = max(first, unseen)
             if first >= last:
                 raise RuntimeError(f"no picture between {a:.3f} and {b:.3f} s")
             frames += int(last - first)
