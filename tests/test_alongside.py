@@ -367,6 +367,57 @@ def test_a_connection_that_comes_back_leaves_nothing_to_do(archive, tmp_path, mo
     assert len(_captions(tmp_path)) == 7
 
 
+@pytest.mark.parametrize("writes", [["scan"], ["mark_done", "mark_error"]])
+def test_a_full_disk_ends_the_run_with_what_to_do(archive, tmp_path, monkeypatch, writes):
+    import sqlite3
+
+    def full(*a, **kw):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    _with(monkeypatch, Recording())
+    with monkeypatch.context() as m:
+        for write in writes:
+            m.setattr(Manifest, write, full)
+        result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert "the index cannot be written: database or disk is full" in result.output
+    assert _both(monkeypatch, tmp_path, archive).exit_code == 0
+
+
+@pytest.mark.parametrize("command, error, said", [
+    ("index", "OperationalError", "the index cannot be written: no luck. What it holds is kept"),
+    ("index", "DatabaseError", "manifest.db or captions.db in the data folder cannot be read: no luck"),
+    ("calibrate", "OperationalError", "the speed could not be measured: no luck")])
+def test_an_index_that_fails_ends_in_one_error(archive, tmp_path, monkeypatch, command, error, said):
+    import sqlite3
+
+    def fails(*a, **kw):
+        raise getattr(sqlite3, error)("no luck")
+
+    for write in ("mark_done", "mark_error"):
+        monkeypatch.setattr(Manifest, write, fails)
+    place = archive if command == "index" else next(archive.rglob("*.mp4"))
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), command, str(place),
+                                       "--backend", "mock", *["--no-asr"][:command == "index"]])
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert "Error: " in result.output and said in result.output, result.output
+
+
+def test_a_disk_that_is_full_for_the_segments_ends_in_the_same_message(archive, tmp_path, monkeypatch):
+    def full(*a, **kw):
+        raise RuntimeError("lance error: LanceError(IO): No space left on device (os error 28), a.rs:1")
+
+    index = ["--data-dir", str(tmp_path / "data"), "index", str(archive), "--backend", "mock", "--no-asr"]
+    with monkeypatch.context() as m:
+        m.setattr(SegmentStore, "rebuild_fts", full)
+        result = CliRunner().invoke(main, [*index, "--reindex"])
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.output
+    assert "the index cannot be written: the disk is full. What it holds is kept" in result.output
+    assert "the same command without --reindex goes on from there" in result.output
+    assert CliRunner().invoke(main, index).exit_code == 0
+    assert SegmentStore(tmp_path / "data", "mock").table.list_indices()
+
+
 def test_captions_that_cannot_be_stored_are_not_bought_again(archive, tmp_path, monkeypatch):
     import sqlite3
 

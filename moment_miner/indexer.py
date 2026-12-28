@@ -290,7 +290,8 @@ def index_pending(
             manifest.mark_error(path, failed.get(path) or f"{type(e).__name__}: {e}",
                                 backend.name)
             counts["errors"] += 1
-    if counts["segments"]:
+    # Missing when a run stopped after the last video.
+    if counts["segments"] or store.count() and not store.table.list_indices():
         store.rebuild_fts()
     return counts
 
@@ -694,11 +695,13 @@ def caption_indexed(
         done |= (stored | batches.no_frames) - outdated
         here = {r["id"] for rows in by_path.values() for r in rows}
         if feeds_search and (elsewhere := len(batches.bought - here)):
-            log(f"{elsewhere} of the captions belong to videos outside {on_host(folder)}: "
-                f"`mm caption{cache.option}` over their folder puts them into search")
+            log(f"{elsewhere} of the captions belong to videos outside {on_host(folder)}, which "
+                f"`mm caption{cache.option}` over their folder puts into search, or to a video that "
+                "another file has replaced")
         if elsewhere := len(batches.failed - here):
-            log(f"{elsewhere} of the failed captions belong to videos outside {on_host(folder)}: "
-                f"`mm caption{cache.option}` over their folder buys those that have none")
+            log(f"{elsewhere} of the failed captions belong to videos outside {on_host(folder)}, for "
+                f"which `mm caption{cache.option}` over their folder buys those that have none, or to "
+                "a video that another file has replaced")
         force = False
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": len(batches.failed)}
     failed_requests = 0  # In a row, over all videos.

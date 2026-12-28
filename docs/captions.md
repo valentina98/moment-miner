@@ -109,6 +109,8 @@ An axis a prompt does not ask has no value. A reply that misses an asked axis is
 
 **Without `--batch`, a run of `mm caption` or `mm mark` can pass the budget by the cost of one request**, because a request's cost is known only after its reply. For a default caption (an 8 s segment, eight 16:9 stills) that is at most $0.005 on Haiku 5.5 and $0.45 on Fable 5; nearly all of it is the 8,392-token reply limit, which an ordinary caption stays far under. For `mm mark` it grows with the video: the longest one request can hold, 81 minutes, costs at most about $0.21 on Haiku 5.5 and $4.30 on Fable 5. `mm mark` can pass the budget by two requests: a video whose first answer leaves out all of it gets its second question even when the first one spent the budget, because one answer alone is not kept. A request that times out reports no tokens, so each of its three tries is counted as a reply of full length, without its prompt. That covers a caption, whose prompt costs far less than such a reply, but not `mm mark` on a long video, whose prompt is most of the cost. A try that is followed by an answer, and a request whose connection drops, are not counted; the Console shows the exact bill.
 
+**Ctrl-C during `mm mark`, or during `mm caption` without `--batch`, loses the answer that is on its way**, and the next run asks for it again. Each caption and mark finished before is stored. `mm process` waits for the answer while it reads videos.
+
 The prices are a table in `moment_miner/captions.py` (`PRICES`). A model that is not in it is refused before the first request, with an error that names the models that are.
 
 `mm index` needs no key, and never spends.
