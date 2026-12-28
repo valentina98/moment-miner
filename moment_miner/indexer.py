@@ -11,6 +11,7 @@ from .captions import (
     CaptionBackend,
     DEFAULT_SET,
     CaptionCache,
+    CutOff,
     DEFAULT_STILLS_PER_SECOND,
     GIVE_UP_AFTER,
     STOP_AFTER,
@@ -484,18 +485,25 @@ def _spent(backend: CaptionBackend) -> str:
     return f", ${backend.spent_usd:.4f} spent so far" if backend.spent_usd else ""
 
 
+LEFT_LACKING = "captions that lack a part are left as they are"
+
+
 class CaptionsOnTheWay(RuntimeError):
     """Batches have to be fetched before more captions can be bought."""
 
 
-def captions_to_buy(cache: CaptionCache, batches: Batches, wanted: list[dict],
-                    ends: dict[str, float], batch: bool = False, force: bool = False,
-                    drop_batch: tuple[str, ...] = ()) -> tuple[list[dict], dict, list[dict]]:
-    """Those of the segments `wanted` whose caption is to be bought; {id: end}
-    of the segments whose caption is on its way; and those of `wanted` whose
-    place in the set holds the caption of another --window. `ends` holds the end
-    of each path's last segment. Raises RuntimeError where buying would replace
-    captions unasked, or pay for one twice; the latter as CaptionsOnTheWay."""
+def captions_to_buy(cache: CaptionCache, batches: Batches, backend: CaptionBackend,
+                    wanted: list[dict], ends: dict[str, float], batch: bool = False,
+                    force: bool = False, drop_batch: tuple[str, ...] = (), log=lambda *_: None,
+                    ) -> tuple[list[dict], set[str], dict, list[dict]]:
+    """Those of the segments `wanted` whose caption is to be bought; the ids of
+    those among them that have one with a part missing, asked for a second time;
+    {id: end} of the segments whose caption is on its way; and those of `wanted`
+    whose place in the set holds the caption of another --window. `ends` holds
+    the end of each path's last segment. Raises RuntimeError where buying would
+    replace captions unasked, or pay for one twice; the latter as
+    CaptionsOnTheWay. A second request alone is no reason to fail: when it
+    cannot be sent, it is left to a later run."""
     sent = batches.on_the_way(without=drop_batch)
     if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in wanted):
         raise RuntimeError(
@@ -509,10 +517,24 @@ def captions_to_buy(cache: CaptionCache, batches: Batches, wanted: list[dict],
             "these segments, and the new ones would replace them. Once `mm index` has indexed "
             "the videos with this --window, `mm caption --force` replaces them; --caption-set NAME "
             "keeps the new ones apart, in a set that search does not read.")
-    to_buy = [r for r in wanted if force or cache.get(r) is None]
-    if sent and to_buy and (force or not batch):
+    lacking = {r["id"] for r in wanted if force or cache.get(r) is None}
+    if sent and lacking and (force or not batch):
         raise CaptionsOnTheWay(_on_the_way(cache, sent))
-    return [r for r in to_buy if r["id"] not in sent], sent, replaced
+    again = set()
+    if not force and (batch or not sent) and (asked_once := cache.to_ask_again(backend.name)):
+        # Not with a prompt for other axes, whose answer would take the place of
+        # what the first one filled.
+        again = {r["id"] for r in wanted if r["id"] in asked_once
+                 and set(cache.get(r) or ()) == set(backend.axes)} - set(sent)
+    if again and not lacking:
+        try:
+            backend.preflight()
+            cache.check_writable()
+        except RuntimeError as e:
+            log(f"{LEFT_LACKING}: {e}")
+            again = set()
+    return ([r for r in wanted if r["id"] in lacking | again and r["id"] not in sent],
+            again, sent, replaced)
 
 
 def _on_the_way(cache: CaptionCache, sent: dict) -> str:
@@ -588,15 +610,14 @@ def caption_indexed(
     for b in drop_batch:
         if not batches.rows(b):
             raise RuntimeError(f"no batch {b} is on the way for set {caption_set!r}")
-    to_buy, sent, replaced = captions_to_buy(cache, batches, wanted, ends, batch, force, drop_batch)
+    to_buy, again, sent, replaced = captions_to_buy(
+        cache, batches, caption_backend, wanted, ends, batch, force, drop_batch, log)
     if sent and not batch:
         log(_on_the_way(cache, sent))
-    # Stored during the indexing with a part missing: asked for once more.
-    second = {r["id"] for r in batches.again} & batches.incomplete
-    incomplete = [r for r in wanted if r["id"] in second]
     # The captions this run is to make, whether each has an older one, and which
-    # are done: made, or without a frame to show.
-    ids = {r["id"] for r in to_buy} | (set(sent) if batch else set())
+    # are done: made, or without a frame to show. Not those that have a first
+    # answer, which stays when the second one fails.
+    ids = ({r["id"] for r in to_buy} | (set(sent) if batch else set())) - again
     due = {r["id"]: cache.get(r) is not None for r in wanted if r["id"] in ids}
     done, outdated = set(), set()
     refused = None
@@ -604,26 +625,33 @@ def caption_indexed(
         caption_backend.preflight()
         cache.check_writable()
         # Without --force too: a video's last segment can have another end now.
-        bought = {r["id"] for r in to_buy}
+        bought = {r["id"] for r in to_buy} - again
         old = Counter(r["model"] for r in cache.rows() if r["id"] in bought)
         if old:
             log(f"this replaces captions in set {caption_set!r}: "
                 + ", ".join(f"{n} by {model}" for model, n in old.items())
                 + "; --caption-set NAME keeps both")
-        if confirm and to_buy:
-            confirm([len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy])
+        if again:
+            log(f"{len(again)} captions lack a part and are asked for once more")
+        if confirm and to_buy and not confirm(
+                [len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy], bool(due)):
+            log(LEFT_LACKING)
+            to_buy, again, drop_batch = [], set(), ()
     for b in drop_batch:
         batches.forget(b)
     feeds_search = caption_set == cache.search_set
-    if batch and (to_buy or sent or incomplete):
+    if batch and (to_buy or sent):
         if index_lock:
             index_lock.release()
         try:
-            batches.buy(caption_backend, to_buy + incomplete, stills_per_second,
-                        replaced=replaced, log=log, answered=answered, rotation=rotation)
+            batches.buy(caption_backend, to_buy, stills_per_second, again, replaced=replaced,
+                        log=log, answered=answered, rotation=rotation)
         except RuntimeError as e:
-            # Raised at the end: what has been fetched goes into the index first.
-            refused = e
+            if due or isinstance(e.__cause__, sqlite3.Error):
+                # Raised at the end: what has been fetched goes into the index first.
+                refused = e
+            else:
+                log(f"{LEFT_LACKING}: {e}")
         # On a full disk the index cannot be written either, and its error would
         # hide the one that says what to do about the captions.
         unwritable = refused is not None and isinstance(refused.__cause__, sqlite3.Error)
@@ -662,8 +690,11 @@ def caption_indexed(
     failed_requests = 0  # In a row, over all videos.
     if only_marked:
         counts["not_important"] = 0
+    fills_index = bool(again)
+    if batch:
+        again = set()
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
-        cached = {} if force else {r["id"]: cache.get(r) for r in rows}
+        cached = {} if force else {r["id"]: cache.get(r) for r in rows if r["id"] not in again}
         skip = {r["id"] for r in rows if cached.get(r["id"]) is None
                 and (path in long or marks is not None and marks.get(r) is False)}
         if only_marked:
@@ -698,8 +729,10 @@ def caption_indexed(
                         continue
                     caption_backend.preflight()
                     failed_requests += 1
+                    unfilled = caption_backend.unfilled
                     try:
-                        axes = caption_backend.caption(stills, t1 - t0)
+                        ask = caption_backend.caption_once if r["id"] in again else caption_backend.caption
+                        axes = ask(stills, t1 - t0)
                     finally:
                         if answered:
                             answered(len(stills))
@@ -707,8 +740,11 @@ def caption_indexed(
                 except MissingCaptionCredentials:
                     raise
                 except Exception as e:
-                    counts["errors"] += 1
+                    # The first answer of one in `again` stays.
+                    counts["reused" if r["id"] in again else "errors"] += 1
                     log(f"    {fmt_ts(t0)}: ERROR: {e}")
+                    if r["id"] in again and isinstance(e, (ModelRefused, CutOff)):  # paid for
+                        cache.asked_again(r["id"])
                     if isinstance(e, ModelRefused):
                         failed = failed_requests = 0
                         continue
@@ -725,15 +761,20 @@ def caption_indexed(
                 # --force, and only now, when a request has been answered.
                 cache.forget(replaced)
                 replaced = []
-                cache.put(r["id"], t0, t1, axes, caption_backend.name)
+                if cache.put(r["id"], t0, t1, axes, caption_backend.name, second=r["id"] in again,
+                             lacks=caption_backend.unfilled > unfilled) and r["id"] in again:
+                    caption_backend.unfilled = unfilled
                 done.add(r["id"])
                 counts["captioned"] += 1
             counts["videos"] += not any(r["id"] in due and r["id"] not in done for r in rows)
         except RuntimeError as e:
             # Every later request would fail too, so the run stops here,
             # once the index has taken in the captions already bought.
-            refused = e
-            break
+            if due:
+                refused = e
+                break
+            log(f"{LEFT_LACKING}: {e}")
+            again = set()
         except sqlite3.Error as e:
             # Every later caption would be paid for and lost too. The index is
             # on the same disk, and the next run fills it from the cache.
@@ -754,7 +795,7 @@ def caption_indexed(
     counts.update(unfilled=caption_backend.unfilled,
                   without_caption=not_made.count(False) + len(outdated),
                   older_kept=not_made.count(True))
-    if feeds_search and (counts["captioned"] or counts["reused"]):
+    if feeds_search and (counts["captioned"] or counts["reused"] or fills_index):
         store.rebuild_fts()
     if refused:
         if counts["without_caption"]:

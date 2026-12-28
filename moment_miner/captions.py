@@ -191,6 +191,10 @@ class ModelRefused(RuntimeError):
     not say that the next request will fail."""
 
 
+class CutOff(RuntimeError):
+    """The reply reached the token limit, and is paid for all the same."""
+
+
 def refuses(reply: str, asked: tuple[str, ...], axes: Axes) -> bool:
     """Whether a model says in words that it will not answer: a caption is a
     label and never says "I"."""
@@ -249,6 +253,10 @@ class CaptionBackend(ABC):
     @abstractmethod
     def caption(self, frames: list[np.ndarray], span: float) -> dict[str, str]:
         """(h, w, 3) uint8 stills of one segment -> one value per axis."""
+
+    def caption_once(self, frames: list[np.ndarray], span: float) -> dict[str, str]:
+        """The same with one request, whatever the reply lacks."""
+        return self.caption(frames, span)
 
     def ask(self, images: list[np.ndarray], text: str, max_tokens: int) -> str:
         """Any images and a question -> the reply's text, for a pass that is
@@ -455,23 +463,25 @@ class HostedCaptionBackend(CaptionBackend):
     def _content(self, frames: list[np.ndarray], span: float) -> list[dict]:
         return self._message(frames, self.prompt.format(n=len(frames), span=span))
 
-    def caption(self, frames: list[np.ndarray], span: float) -> dict[str, str]:
+    def caption(self, frames: list[np.ndarray], span: float, tries: int = 2) -> dict[str, str]:
         content = self._content(frames, span)
-        self.preflight()
-        text = self._ask(content)
         # A reply missing a field is a format slip, and would be stored with
         # every later axis "unclear". Replies vary between identical requests,
         # so one more ask is worth its call; a second miss is counted, so a
         # model or prompt that changes the format shows in the run's totals.
-        if (refuses(text, self.axes, self._defined)
-                or not fills_axes(text, self.axes, self._defined)):
+        for left in reversed(range(tries)):
             self.preflight()
             text = self._ask(content)
-            if refuses(text, self.axes, self._defined):
+            refused = refuses(text, self.axes, self._defined)
+            if not refused and fills_axes(text, self.axes, self._defined):
+                break
+            if refused and not left:
                 raise ModelRefused(f"the model refused: {' '.join(text.split())[:200]}")
-            if not fills_axes(text, self.axes, self._defined):
-                self.unfilled += 1
+            self.unfilled += not left
         return caption_values(text, self.axes, self._defined)
+
+    def caption_once(self, frames: list[np.ndarray], span: float) -> dict[str, str]:
+        return self.caption(frames, span, tries=1)
 
     def ask(self, images: list[np.ndarray], text: str, max_tokens: int) -> str:
         return self._ask(self._message(images, text), max_tokens)
@@ -480,7 +490,7 @@ class HostedCaptionBackend(CaptionBackend):
         limit = max_tokens or self.max_tokens
         text = self._reply(self._create(content, limit))
         if text is None:
-            raise RuntimeError(f"the reply was cut off at {limit} tokens")
+            raise CutOff(f"the reply was cut off at {limit} tokens")
         return text
 
 
@@ -657,7 +667,7 @@ CREATE TABLE IF NOT EXISTS captions (
     t0 REAL NOT NULL,
     t1 REAL NOT NULL,
     axis TEXT NOT NULL,
-    item INTEGER NOT NULL,
+    item INTEGER NOT NULL,  -- -1: the reply lacked this axis and is to be asked for once more
     value TEXT NOT NULL,
     model TEXT NOT NULL,
     written TEXT NOT NULL,
@@ -792,17 +802,41 @@ class CaptionCache:
             self.conn.executemany("DELETE FROM captions WHERE caption_set = ? AND id = ?",
                                   [(self.caption_set, s["id"]) for s in segments])
 
+    def to_ask_again(self, model: str) -> set[str]:
+        """The segments whose caption lacks a part that `model` was asked for only once."""
+        return {r[0] for r in self.conn.execute(
+            "SELECT id FROM captions WHERE caption_set = ? AND item < 0 AND model = ?",
+            (self.caption_set, model))}
+
+    def asked_again(self, seg_id: str) -> None:
+        """The second answer brought nothing, so the first one stays for good."""
+        with self.conn:
+            self.conn.execute("UPDATE captions SET item = 0 WHERE caption_set = ? AND id = ? "
+                              "AND item < 0", (self.caption_set, seg_id))
+
     def put(self, seg_id: str, t0: float, t1: float, axes: dict[str, str],
-            model: str) -> None:
+            model: str, ask_again: bool = False, second: bool = False,
+            lacks: bool = False) -> bool:
+        """With `ask_again`, a later run asks once more for the axes the reply lacked.
+        A `second` answer never takes away what the first one said: the first one goes
+        ahead when the second `lacks` an axis, otherwise the second one. Whether every
+        axis has a value now."""
+        if second:
+            first = {a: v for a, v in (self.get({"id": seg_id, "t1": t1}) or {}).items()
+                     if v != UNKNOWN or a not in axes}
+            known = {a: v for a, v in axes.items() if v != UNKNOWN}
+            axes = {**axes, **known, **first} if lacks else {**axes, **first, **known}
         with self.conn:
             self.conn.execute("DELETE FROM captions WHERE caption_set = ? AND id = ?",
                               (self.caption_set, seg_id))
             self.conn.executemany(
                 "INSERT INTO captions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [(self.caption_set, seg_id, seg_id.split(":")[0], t0, t1, axis, i, item, model,
+                [(self.caption_set, seg_id, seg_id.split(":")[0], t0, t1, axis,
+                  -1 if ask_again and value == UNKNOWN else i, item, model,
                   date.today().isoformat())
                  for axis, value in axes.items()
                  for i, item in enumerate(self.axes.split(axis, value))])
+        return UNKNOWN not in axes.values()
 
     def rows(self, video_ids: list[str] | None = None) -> list[dict]:
         """This set's captions, every one or those of these videos, in time order."""

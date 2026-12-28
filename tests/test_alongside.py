@@ -540,6 +540,16 @@ def test_what_a_batch_lacks_is_asked_for_once_more(archive, tmp_path, monkeypatc
     assert len(api.sent) == 8 and len(_captions(tmp_path)) == 7
 
 
+def test_the_next_run_asks_once_more_for_what_the_budget_left_incomplete(
+        archive, tmp_path, monkeypatch, api):  # noqa: F811
+    api.answer = lambda n: _succeeded("wall flip" if n < 2 else CAPTION, 8000)
+    _both(monkeypatch, tmp_path, archive / "c", "--batch", "--paid-budget-usd", "0.0045")
+    assert len(api.sent) == 2 and len(_captions(tmp_path)) == 2
+    result = _both(monkeypatch, tmp_path, archive / "c", "--batch")
+    assert result.exit_code == 0, result.output
+    assert len(api.sent) == 4 and {c["action"] for c in _captions(tmp_path)} == {"kong vault"}
+
+
 def test_a_budget_that_is_all_on_its_way_does_not_hold_up_the_indexing(
         archive, tmp_path, monkeypatch, api):  # noqa: F811
     from moment_miner.captions import ClaudeCaptionBackend

@@ -16,7 +16,8 @@ from moment_miner.cli import main
 from moment_miner.guard import Lock
 
 from .conftest import requires_ffmpeg
-from .test_captions import CAPTION, _add_first_video, _bought, _five_segments, _fts, _indexed, _mm
+from .test_captions import (CAPTION, _add_first_video, _api, _bought, _error, _five_segments,
+                            _fts, _indexed, _mm)
 
 class Api:
     """A local stand-in for the batch endpoints. `answer(n)` gives the result of
@@ -209,8 +210,12 @@ def test_a_failed_or_incomplete_caption_is_asked_for_once_more(
 
 
 @requires_ffmpeg
-def test_incomplete_captions_are_kept_when_the_budget_ends_before_the_second_ask(
-        tmp_path, synthetic_video, monkeypatch, api):
+@pytest.mark.parametrize("second, action, unfilled, final", [
+    (_succeeded(CAPTION), "kong vault", 0, True), (_succeeded("wall spin"), "wall flip", 2, True),
+    (_succeeded("kong vault, one person, plaza, unclear, rail"), "kong vault", 0, True),
+    (_succeeded(""), "wall flip", 2, True), ({"type": "expired"}, "wall flip", 2, False)])
+def test_captions_that_the_budget_left_incomplete_are_asked_for_once_more_by_the_next_run(
+        tmp_path, synthetic_video, monkeypatch, api, second, action, unfilled, final):
     _, store = _indexed(tmp_path, synthetic_video)
     # Two captions cost up to $0.0042 and then $0.0040, which leaves too little for a third.
     api.answer = lambda n: _succeeded("wall flip", 8000)
@@ -218,11 +223,230 @@ def test_incomplete_captions_are_kept_when_the_budget_ends_before_the_second_ask
                  "--paid-budget-usd", "0.0045")
     assert result.exit_code == 1 and "--paid-budget-usd is used up" in result.output
     assert ": 2 captions stored, " in result.output
-    assert "2 captions are stored with a part missing: only `mm caption --force`" in result.output
+    assert "2 captions are stored with a part missing: the next run asks" in result.output
     assert len(api.sent) == 2 and len(_fts(store, "flip")) == 2
+    api.answer = lambda n: second
     again = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
-    assert again.exit_code == 0 and "'captioned': 0, 'reused': 2" in again.output
+    assert "estimate: 2 captions" in again.output and "asked for once more" in again.output
+    assert "this replaces" not in again.output and len(api.sent) == 4
+    assert again.exit_code == 0 and f"'unfilled': {unfilled}" in again.output, again.output
+    assert {r["action"] for r in _values(tmp_path)} == {action}
+    third = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert third.exit_code == 0 and len(api.sent) == (4 if final else 6)
+
+
+@requires_ffmpeg
+def test_a_run_without_batch_asks_once_more_too(tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    api.answer = lambda n: _succeeded("wall flip", 8000)
+    _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+        "--paid-budget-usd", "0.0045")
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        for _ in range(2):
+            result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
+            assert result.exit_code == 0, result.output
+            assert len(seen) == 2 and {r["action"] for r in _values(tmp_path)} == {"kong vault"}
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("batch", [[], ["--batch"]])
+@pytest.mark.parametrize("second, stored, unfilled", [
+    ("wall spin, unclear, plaza", ("kong vault", "one person", "plaza", "unclear"), 2),
+    ("wall spin, , plaza, sunny, rail", ("kong vault", "one person", "plaza", "sunny"), 0),
+    # One with every part goes ahead of the first, but its "unclear" takes nothing away.
+    ("wall spin, unclear, plaza, sunny, rail", ("wall spin", "one person", "plaza", "sunny"), 0)])
+def test_a_second_answer_takes_nothing_away(
+        tmp_path, synthetic_video, monkeypatch, api, second, stored, unfilled, batch):
+    _indexed(tmp_path, synthetic_video)
+    api.answer = lambda n: _succeeded("kong vault, one person", 8000)
+    _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+        "--paid-budget-usd", "0.0045")
+    api.answer = lambda n: _succeeded(second)
+    with _api(monkeypatch, _bought(second)) if not batch else contextlib.nullcontext(api.sent) as sent:
+        before = len(sent)
+        result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, *batch)
+        assert result.exit_code == 0 and f"'unfilled': {unfilled}" in result.output, result.output
+        assert _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, *batch).exit_code == 0
+        assert len(sent) == before + 2
+    assert [tuple(r[a] for a in ("action", "who", "scene", "light"))
+            for r in _values(tmp_path)] == [stored] * 2
+
+
+@requires_ffmpeg
+def test_a_forced_caption_of_a_stopped_run_that_lacks_a_part_leaves_the_older_one(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _incomplete(tmp_path, synthetic_video, monkeypatch, api, "kong vault, one person")
+    api.answer, api.ended = lambda n: _succeeded("wall spin, , plaza"), False
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent, "--force")
+    api.ended = True
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 0 and len(api.sent) == 4, result.output
+    assert {(r["action"], r["who"], r["scene"]) for r in _values(tmp_path)} == {
+        ("kong vault", "one person", "unclear")}
+    api.answer = lambda n: _succeeded("wall flip, one person, plaza, sunny, rail")
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 0 and len(api.sent) == 6, result.output
+    assert {r["action"] for r in _values(tmp_path)} == {"wall flip"}
+
+
+@requires_ffmpeg
+def test_a_forced_answer_to_another_prompt_that_lacks_a_part_is_reported(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _incomplete(tmp_path, synthetic_video, monkeypatch, api, "kong vault, one person")
+    api.answer, api.ended = lambda n: _succeeded("wall spin, , plaza"), False
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent, "--force",
+                     "--caption-prompt", "parkour")
+    api.ended = True
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+                 "--caption-prompt", "parkour")
+    assert "a part of it is missing, and the older one stays" in result.output, result.output
+    assert {r["action"] for r in _values(tmp_path)} == {"kong vault"}
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("args", [[], ["--batch"]])
+def test_nobody_has_to_say_yes_to_a_second_request(
+        tmp_path, synthetic_video, monkeypatch, api, args):
+    store = _incomplete(tmp_path, synthetic_video, monkeypatch, api)
+    store.set_texts([{"id": r["id"], "text": ""} for r in store.segments()])
+    store.rebuild_fts()
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, *args, answer="n\n")
+    assert result.exit_code == 0 and len(api.sent) == 2, result.output
+    assert "captions that lack a part are left as they are" in result.output
+    assert len(_fts(store, "flip")) == 2
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("command, args", [
+    ("caption", ["--drop-batch", "m"]), ("process", ["--no-asr"])])
+def test_a_no_to_a_second_request_holds_while_other_captions_are_on_their_way(
+        tmp_path, synthetic_video, monkeypatch, api, command, args):
+    _incomplete(tmp_path, synthetic_video, monkeypatch, api)
+    cache = CaptionCache(tmp_path / "data")
+    row = min(cache.rows(), key=lambda r: r["t0"])
+    with cache.conn:
+        cache.conn.execute("INSERT INTO batched VALUES ('m', '0', 'default', ?, ?, ?, 8, "
+                           "'claude-haiku-4-5', 'action', 0.1, 1)", (row["id"], row["t0"], row["t1"]))
+    result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent, "--batch", *args, answer="n\n")
+    assert "captions that lack a part are left as they are" in result.output, result.output
     assert len(api.sent) == 2
+    assert cache.conn.execute("SELECT count(*) FROM batched").fetchone()[0] == 1
+
+
+def _only_once(send):
+    """The run ends before its second requests."""
+    calls = []
+
+    def once(self, segments):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("stopped")
+        send(self, segments)
+    return once
+
+
+def _incomplete(tmp_path, synthetic_video, monkeypatch, api, first="wall flip"):
+    """Two captions of which the budget paid for the first answers only."""
+    _, store = _indexed(tmp_path, synthetic_video)
+    api.answer = lambda n: _succeeded(first, 8000)
+    _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+        "--paid-budget-usd", "0.0045")
+    assert {r["action"] for r in _values(tmp_path)} == {first.split(",")[0]} and len(api.sent) == 2
+    return store
+
+
+@requires_ffmpeg
+def test_force_asks_for_an_incomplete_caption_as_for_any_other(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _incomplete(tmp_path, synthetic_video, monkeypatch, api)
+    api.answer = lambda n: {"type": "expired"}
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch", "--force")
+    assert len(api.sent) == 6 and result.exit_code == 1, result.output
+    assert "2 caption(s) not made: expired, and the older one stays" in result.output
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("reason", ["refusal", "max_tokens"])
+def test_a_second_answer_without_a_caption_is_paid_for_only_once(
+        tmp_path, synthetic_video, monkeypatch, api, reason):
+    _incomplete(tmp_path, synthetic_video, monkeypatch, api)
+    status, message = _bought("wall")
+    with _api(monkeypatch, (status, {**message, "stop_reason": reason})) as seen:
+        for _ in range(2):
+            result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
+            assert result.exit_code == 0 and len(seen) == 2, result.output
+    assert {r["action"] for r in _values(tmp_path)} == {"wall flip"}
+
+
+@requires_ffmpeg
+def test_an_incomplete_caption_that_cannot_be_asked_for_again_still_goes_into_search(
+        tmp_path, synthetic_video, monkeypatch, api):
+    store = _incomplete(tmp_path, synthetic_video, monkeypatch, api)
+    store.set_texts([{"id": r["id"], "text": ""} for r in store.segments()])
+    store.rebuild_fts()
+    assert len(_fts(store, "flip")) == 0
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "caption",
+                                       str(synthetic_video.parent), "--backend", "mock"])
+    assert result.exit_code == 0, result.output
+    assert "captions that lack a part are left as they are: " in result.output
+    assert len(_fts(store, "flip")) == 2
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("args", [[], ["--batch", "--paid-budget-usd", "0.0001"]])
+def test_a_second_request_that_is_refused_keeps_no_video_out_of_search(
+        tmp_path, synthetic_video, monkeypatch, api, args):
+    _add_first_video(synthetic_video)
+    _, store = _indexed(tmp_path, synthetic_video)
+    api.answer = lambda n: _succeeded("wall flip")
+    api.ended = True
+    monkeypatch.setattr(batches.Batches, "_send", _only_once(batches.Batches._send))
+    _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert {r["action"] for r in _values(tmp_path)} == {"wall flip"} and len(api.sent) == 3
+    monkeypatch.undo()
+    store.set_texts([{"id": r["id"], "text": ""} for r in store.segments()])
+    store.rebuild_fts()
+    with _api(monkeypatch, _error(401, "authentication_error", "expired")) as seen:
+        result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, *args)
+    assert result.exit_code == 0 and len(seen) == (not args), result.output
+    assert "captions that lack a part are left as they are: " in result.output
+    assert len(_fts(store, "flip")) == 3
+
+
+@requires_ffmpeg
+def test_an_incomplete_caption_does_not_stop_a_run_while_others_are_on_the_way(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _incomplete(tmp_path, synthetic_video, monkeypatch, api)
+    cache = CaptionCache(tmp_path / "data")
+    with cache.conn:
+        cache.conn.execute("INSERT INTO batched VALUES ('m', '0', 'default', 'v:0.0', 0, 8, 8, "
+                           "'x', 'y', 0.1, 0)")
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
+    assert result.exit_code == 0 and "'reused': 2" in result.output, result.output
+
+
+@requires_ffmpeg
+def test_only_the_same_model_and_axes_ask_again(tmp_path, synthetic_video, monkeypatch, api):
+    _incomplete(tmp_path, synthetic_video, monkeypatch, api)
+    prompt = tmp_path / "short.txt"
+    prompt.write_text("- action: what happens")
+    for other in (["--model", "mock"], ["--caption-prompt", str(prompt)]):
+        result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, *other)
+        assert result.exit_code == 0 and "'reused': 2" in result.output, result.output
+    assert {r["action"] for r in _values(tmp_path)} == {"wall flip"} and len(api.sent) == 2
+
+
+@requires_ffmpeg
+def test_an_incomplete_caption_of_another_end_does_not_hide_a_missing_one(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _incomplete(tmp_path, synthetic_video, monkeypatch, api)
+    cache = CaptionCache(tmp_path / "data")
+    with cache.conn:
+        cache.conn.execute("UPDATE captions SET t1 = t1 + 1 WHERE t0 > 0")
+    api.answer = lambda n: {"type": "expired"}
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert result.exit_code == 1 and "1 segment(s) got no caption" in result.output, result.output
 
 
 @requires_ffmpeg
@@ -257,7 +481,7 @@ def test_an_incomplete_caption_is_kept_when_its_stills_cannot_be_read_again(
 
 @requires_ffmpeg
 @pytest.mark.parametrize("second, action, unfilled", [
-    (_succeeded(CAPTION), "kong vault", 0), (_succeeded("wall spin"), "wall spin", 2),
+    (_succeeded(CAPTION), "kong vault", 0), (_succeeded("wall spin"), "wall flip", 2),
     ({"type": "expired"}, "wall flip", 2)])
 def test_a_run_stopped_during_the_second_ask_keeps_the_first_answer_until_it_comes(
         tmp_path, synthetic_video, monkeypatch, api, second, action, unfilled):
@@ -309,7 +533,7 @@ def test_a_batch_that_the_table_cannot_hold_is_not_sent(tmp_path, synthetic_vide
 
 
 @requires_ffmpeg
-def test_a_second_ask_that_is_given_up_leaves_the_first_answer(
+def test_a_run_without_batch_leaves_the_second_answers_on_the_way_alone(
         tmp_path, synthetic_video, monkeypatch, api):
     _indexed(tmp_path, synthetic_video)
 
@@ -319,10 +543,28 @@ def test_a_second_ask_that_is_given_up_leaves_the_first_answer(
 
     api.answer = answer
     _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent)
+    assert result.exit_code == 0 and "2 captions of set 'default' are on the way" in result.output
+    assert seen == [] and {r["action"] for r in _values(tmp_path)} == {"wall flip"}
+
+
+@requires_ffmpeg
+def test_a_second_ask_that_is_given_up_is_sent_again(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+
+    def answer(n):
+        api.ended = n not in (2, 3)
+        return _succeeded("wall flip" if n < 4 else CAPTION)
+
+    api.answer = answer
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
                  "--drop-batch", "msgbatch_2")
     assert result.exit_code == 0, result.output
-    assert "'captioned': 0, 'reused': 2" in result.output and len(api.sent) == 4
+    assert "'captioned': 2, 'reused': 0" in result.output and len(api.sent) == 6
+    assert {r["action"] for r in _values(tmp_path)} == {"kong vault"}
 
 
 @requires_ffmpeg
@@ -586,8 +828,8 @@ def test_a_run_that_only_fetches_buys_nothing_and_names_what_it_leaves(
     _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
     api.ended = True
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video, "--batch")
-    assert "ERROR: 1 caption(s) not made: a part of it is missing" in result.output
-    assert len(api.sent) == 3 and len(_fts(store, "vault")) == 2
+    assert "1 captions are stored with a part missing: the next run asks" in result.output
+    assert result.exit_code == 0 and len(api.sent) == 3 and len(_fts(store, "vault")) == 2
     api.answer = lambda n: _succeeded(CAPTION)
     rest = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert "estimate: 1 captions" in rest.output and len(_fts(store, "vault")) == 3
@@ -655,7 +897,8 @@ def test_what_is_on_the_way_is_kept_by_caption_set(tmp_path, monkeypatch):
         for ended in (True, False):
             cache.conn.execute(
                 "INSERT OR REPLACE INTO batched VALUES ('m', '0', 'a', 'v:0.0', 0, 8, 8, 'x', 'y', 0.1, 0)")
-            b.buy(types.SimpleNamespace(batch_ended=lambda batch: b.forget(batch) or ended), [], 1.0)
+            b.buy(types.SimpleNamespace(
+                name="m", unfilled=0, batch_ended=lambda batch: b.forget(batch) or ended), [], 1.0)
             assert b.on_the_way() == {} and not b.bought
 
 
