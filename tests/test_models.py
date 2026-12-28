@@ -5,6 +5,8 @@ from click.testing import CliRunner
 from moment_miner import models
 from moment_miner.cli import main
 
+from .conftest import requires_unix
+
 
 def _models(monkeypatch, gb):
     monkeypatch.setattr(models, "memory_gb", lambda: gb)
@@ -25,6 +27,7 @@ def test_too_little_memory_is_said_but_does_not_rule_a_model_out(monkeypatch):
                for m in models.MODELS if m.ram_gb)
 
 
+@requires_unix
 def test_a_containers_memory_limit_counts_not_the_machines(monkeypatch, tmp_path):
     v2, v1 = tmp_path / "v2", tmp_path / "v1"
     monkeypatch.setattr(models, "CGROUP_LIMITS", (v2, v1))

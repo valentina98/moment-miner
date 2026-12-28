@@ -352,7 +352,7 @@ def test_a_list_is_checked_whole_before_a_video_is_turned(tmp_path, video):
     assert result.exit_code == 1 and "line 3" in result.output
     assert Manifest(tmp_path / "data" / "manifest.db").rotation(str(video)) is None
     path.write_text(f"video,rotate\n{tmp_path}/gone.mp4,90\n{video},90\n")
-    assert read_list(path) == [(f"{tmp_path}/gone.mp4", 90, None), (str(video), 90, None)]
+    assert read_list(path) == [(str(tmp_path / "gone.mp4"), 90, None), (str(video), 90, None)]
     result = mm(tmp_path, "rotate", path)
     assert result.exit_code == 1 and "1 video(s) not turned" in result.output
     assert Manifest(tmp_path / "data" / "manifest.db").rotation(str(video)) == 90

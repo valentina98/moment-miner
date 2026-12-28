@@ -1,5 +1,4 @@
 import csv
-import os
 
 import pytest
 from click.testing import CliRunner
@@ -7,6 +6,8 @@ from click.testing import CliRunner
 from moment_miner.cli import main
 from moment_miner.compare import agreement, balanced_order, build, tokens
 from moment_miner.manifest import Manifest
+
+from .conftest import requires_permissions, requires_unix
 
 
 def rows(n, text, video="v"):
@@ -142,6 +143,7 @@ def test_cli_names_a_set_that_is_not_in_the_cache(tmp_path):
     assert result.exit_code != 0 and "no captions in set 'nope'" in result.output
 
 
+@requires_unix
 def test_frames_dir_is_used_when_the_archive_is_offline(tmp_path):
     import base64
 
@@ -204,7 +206,7 @@ def test_a_default_folder_that_cannot_be_made_is_one_error_line(tmp_path, comman
     assert line.startswith(f"Error: cannot write to {data / 'cuts' / command}_") and "-o" in line
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+@requires_permissions
 @pytest.mark.parametrize("command", ["caption-export", "caption-compare"])
 def test_a_read_only_data_folder_needs_a_writable_output_folder(tmp_path, command):
     data, locked, out = tmp_path / "data", tmp_path / "locked", tmp_path / "out"

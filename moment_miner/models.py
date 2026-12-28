@@ -1,5 +1,6 @@
 """The default model of each step, and whether this machine can run it."""
 
+import ctypes
 import os
 from dataclasses import dataclass
 from importlib.util import find_spec
@@ -41,6 +42,10 @@ MODELS = (
 
 def memory_gb() -> float:
     """The memory this process may use: the machine's, or its container's limit."""
+    if os.name == "nt":  # has no sysconf
+        kib = ctypes.c_ulonglong()
+        ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(kib))
+        return kib.value * 1024 / GIB
     total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     for limit in CGROUP_LIMITS:
         try:

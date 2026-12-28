@@ -402,7 +402,9 @@ def picture_span(path: str, length: float) -> tuple[float, float, float] | None:
     out = json.loads(ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          "-show_entries", "packet=pts_time,duration_time:format=start_time", "-of", "json",
-         "-read_intervals", f"%+1,{max(0.0, length - 1):.6f}%", path],
+         # The second one has an end too, far past the clip's, because without it
+         # ffprobe on Windows can stop after a few packets.
+         "-read_intervals", f"%+1,{max(0.0, length - 1):.6f}%+3600", path],
         capture_output=True, text=True, check=True).stdout)
     offset = float(out["format"].get("start_time") or 0)
     frames = [(float(p.get("pts_time", "nan")) - offset, float(p.get("duration_time") or 0))

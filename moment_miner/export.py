@@ -1,5 +1,7 @@
+import functools
 import json
 import math
+import ntpath
 import os
 import re
 import sqlite3
@@ -259,7 +261,7 @@ def _say_rotation(clip: str, rotation: int) -> None:
     try:
         result = ffbin.run_while_growing(
             [ffmpeg_exe(), "-y", "-v", "error", *ffbin.turn(rotation), "-i", clip,
-             "-map", "0", "-map_metadata", "0", "-c", "copy", said], said, text=True)
+             "-map", "0", "-map_metadata", "0", "-c", "copy", said], said, encoding=ffbin.ENCODING)
         if result.returncode != 0 or not os.path.isfile(said):
             raise RuntimeError(f"ffmpeg could not turn the clip: {result.stderr.strip()}")
         _check_rotation(said, rotation)
@@ -301,7 +303,7 @@ def _stream_copy(path: str, start: float, end: float, out: str,
             [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{seek:.6f}",
              *ffbin.turn(rotation), "-i", path, "-t", f"{length:.6f}", *mapping, *unreadable, "-c", "copy",
              "-avoid_negative_ts", "make_zero", out],
-            out, text=True,
+            out, encoding=ffbin.ENCODING,
         )
         if result.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 1024:
             if not has_picture(out):
@@ -907,7 +909,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     cmd += ["-map_metadata", "0"]
     if source.get("timecode") and source.get("fps"):
         cmd += ["-timecode", shift_timecode(source["timecode"], source["fps"], start)]
-    result = ffbin.run_while_growing(cmd + [out], out, text=True)
+    result = ffbin.run_while_growing(cmd + [out], out, encoding=ffbin.ENCODING)
     if result.returncode != 0 or not os.path.isfile(out):
         raise RuntimeError(f"ffmpeg re-encode failed: {result.stderr.strip()}")
     if not has_picture(out):
@@ -999,11 +1001,25 @@ def project_file(out_dir: str | Path, name: str, taken: Callable[[Path], bool]) 
     return out
 
 
+@functools.cache  # once, not for each project
+def _say_other_drive(here: str, there: str) -> None:
+    click.echo(f"LosslessCut cannot open the projects on {here} whose videos are on {there}: it finds a video "
+               "only on the project's own drive. Search again with the results on that drive", err=True)
+
+
 def write_project(out: Path, path: str, segments: list[dict]) -> None:
     """Every segment needs a `name`, or LosslessCut does not open the project."""
+    video, folder = on_host(path), on_host(out.parent)
+    drives = [ntpath.splitdrive(p)[0].upper() for p in (folder, video)]
+    if drives[0] != drives[1]:
+        _say_other_drive(*drives)
+    try:
+        video = os.path.relpath(video, folder)
+    except ValueError:  # Windows has no relative path from one drive to another.
+        pass
     write_text(out, json.dumps({
         "version": 2,
-        "mediaFileName": os.path.relpath(on_host(path), on_host(out.parent)),
+        "mediaFileName": video,
         "cutSegments": segments,
     }, indent=2))
 
@@ -1033,7 +1049,7 @@ def read_project(project: str | Path) -> tuple[str, list[tuple[float, float, str
     on the host, then mapped back into the container.
     """
     try:
-        text = Path(project).read_text()
+        text = Path(project).read_text(encoding="utf-8")
         # Ours are JSON, which writes an emoji as two escapes; json5 reads two characters.
         try:
             data = json.loads(text)

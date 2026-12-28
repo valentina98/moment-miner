@@ -18,7 +18,7 @@ from moment_miner.manifest import Manifest
 from moment_miner.probe import (keyframe_after, keyframe_before, may_lack_its_end, probe,
                                 unreadable_sound)
 
-from .conftest import requires_ffmpeg, with_unreadable_sound
+from .conftest import requires_ffmpeg, requires_unix, with_unreadable_sound
 
 # fast_video is 10 s @ 50 fps with -g 25: keyframes on every 0.5 s, one
 # frame is 0.02 s. The 15 fps fixture is too coarse to catch small errors —
@@ -109,7 +109,7 @@ def test_a_clip_that_ends_soon_after_a_long_held_frame_has_its_own_length(
 @requires_ffmpeg
 @pytest.mark.parametrize("name, pix_fmt", [
     ("a.mp4", "yuv420p"), ("a.mkv", "yuv444p"), ("a.mov", "yuv420p10le")])
-def test_a_clip_of_a_lossless_video_is_lossless(tmp_path, monkeypatch, name, pix_fmt):
+def test_a_clip_of_a_lossless_video_is_lossless(tmp_path, name, pix_fmt):
     source, out = tmp_path / name, tmp_path / f"clip-{name}"
     subprocess.run(
         [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=6:size=320x240:rate=25",
@@ -118,12 +118,16 @@ def test_a_clip_of_a_lossless_video_is_lossless(tmp_path, monkeypatch, name, pix
     parts = [_decoded(str(source), a, b - a, pix_fmt) for a, b in ((0.52, 2.6), (3.2, 5.4))]
     assert all(parts) and _decoded(str(out), 0, 9, pix_fmt) == b"".join(parts)
 
-    killed = tmp_path / "ffmpeg"
+
+@requires_unix
+@requires_ffmpeg
+def test_a_killed_look_for_loss_ends_the_cut(tmp_path, monkeypatch):
+    source, killed = _made(tmp_path, "a.mp4", "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv444p"), tmp_path / "ffmpeg"
     killed.write_text("#!/bin/sh\nkill -9 $$\n")
     killed.chmod(0o755)
     monkeypatch.setattr("moment_miner.export.ffmpeg_exe", lambda: str(killed))
     with pytest.raises(RuntimeError, match="memory runs out$"):
-        cut_here(str(source), [(0.52, 2.6)], str(tmp_path / f"b-{name}"))
+        cut_here(str(source), [(0.52, 2.6)], str(tmp_path / "b.mp4"))
 
 
 @requires_ffmpeg
@@ -243,6 +247,7 @@ def test_a_cut_that_stops_midway_leaves_no_file(tmp_path, monkeypatch, stop):
     assert list(tmp_path.iterdir()) == []
 
 
+@requires_unix
 @requires_ffmpeg
 def test_a_cut_killed_for_memory_is_named_and_the_next_clip_is_cut(tmp_path, fast_video, monkeypatch):
     clips, python = tmp_path / "clips", tmp_path / "python"
@@ -734,6 +739,7 @@ def test_prores_is_cut_where_its_picture_ends_before_its_sound_but_not_beside_a_
             export_clip(str(tmp_path / "held.mov"), start, 7, str(tmp_path / "no.mov"))
 
 
+@requires_unix
 @requires_ffmpeg
 def test_a_title_in_another_encoding_does_not_stop_a_cut(tmp_path):
     video = _made(tmp_path, "cafe.mp4", "-c:v", "libx264", "-g", "25", "-metadata", b"title=Caf\xe9")

@@ -9,7 +9,7 @@ import pytest
 
 from moment_miner import ffbin, frames, probe
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, requires_unix
 
 
 def _fake(tmp_path, name, real):
@@ -23,6 +23,7 @@ def _fake(tmp_path, name, real):
     return str(exe)
 
 
+@requires_unix
 def test_run_kills_a_call_that_never_returns(monkeypatch):
     monkeypatch.setattr(ffbin, "TIMEOUT_S", 0.5)
     t = time.monotonic()
@@ -41,6 +42,7 @@ def test_a_call_that_decodes_a_long_part_gets_longer(monkeypatch):
     assert limits == [0.5 + 90 * ffbin.DECODE_RATE, ffbin.DECODE_LIMIT_S]
 
 
+@requires_unix
 def test_a_stalled_stream_raises_instead_of_ending_quietly(tmp_path, monkeypatch):
     monkeypatch.setattr(ffbin, "TIMEOUT_S", 0.5)
     fake = _fake(tmp_path, "ffmpeg", "false")
@@ -61,6 +63,7 @@ def test_a_slow_consumer_is_not_a_stall(synthetic_video, monkeypatch):
     assert got >= 9
 
 
+@requires_unix
 @requires_ffmpeg
 def test_a_hanging_file_is_marked_failed_and_the_run_completes(
         tmp_path, synthetic_video, monkeypatch):
@@ -114,6 +117,7 @@ def test_a_calibration_timeout_drops_the_estimate_not_the_run(monkeypatch, capsy
     assert "estimate: unavailable" in capsys.readouterr().out
 
 
+@requires_unix
 def test_a_call_still_writing_is_not_killed(tmp_path, monkeypatch):
     monkeypatch.setattr(ffbin, "TIMEOUT_S", 0.5)
     out = tmp_path / "out.bin"
@@ -124,6 +128,7 @@ def test_a_call_still_writing_is_not_killed(tmp_path, monkeypatch):
     assert out.read_text().count("x") == 10
 
 
+@requires_unix
 def test_a_call_that_stops_writing_is_killed(tmp_path, monkeypatch):
     monkeypatch.setattr(ffbin, "TIMEOUT_S", 0.5)
     out = tmp_path / "out.bin"
@@ -133,6 +138,7 @@ def test_a_call_that_stops_writing_is_killed(tmp_path, monkeypatch):
     assert time.monotonic() - t < 5
 
 
+@requires_unix
 def test_a_stopped_mm_leaves_no_ffmpeg_working(tmp_path):
     pid, out = tmp_path / "pid", tmp_path / "out.bin"
     script = tmp_path / "ffmpeg"
@@ -156,6 +162,7 @@ def test_a_stopped_mm_leaves_no_ffmpeg_working(tmp_path):
 
 @requires_ffmpeg
 @pytest.mark.parametrize("encode", [False, True])
+@requires_unix
 def test_a_clip_that_runs_out_of_memory_says_so_and_leaves_nothing(
         tmp_path, synthetic_video, monkeypatch, encode):
     from moment_miner import export
@@ -172,6 +179,7 @@ def test_a_clip_that_runs_out_of_memory_says_so_and_leaves_nothing(
     assert not list(clips.iterdir())
 
 
+@requires_unix
 def test_a_killed_look_for_a_picture_does_not_say_that_there_is_none(tmp_path, monkeypatch):
     from moment_miner import probe
 
@@ -183,6 +191,7 @@ def test_a_killed_look_for_a_picture_does_not_say_that_there_is_none(tmp_path, m
         probe.has_picture("clip.mp4")
 
 
+@requires_unix
 @requires_ffmpeg
 def test_a_killed_stream_copy_leaves_no_partial_clip(tmp_path, synthetic_video, monkeypatch):
     from moment_miner import export

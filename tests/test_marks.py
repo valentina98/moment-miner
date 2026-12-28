@@ -1,10 +1,9 @@
-import os
 import types
 
 import numpy as np
 import pytest
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, requires_permissions
 from moment_miner.captions import (CaptionCache, ClaudeCaptionBackend, MockCaptionBackend,
                                    ModelRefused)
 from moment_miner.marks import (COLS, THINKING_ROOM, TILE_H, TILE_W, Mark, MarkStore, best_part, grids,
@@ -534,7 +533,7 @@ def test_a_store_that_cannot_be_written_stops_before_any_request(tmp_path, synth
     assert backend.asked == []
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+@requires_permissions
 def test_a_store_in_a_folder_that_cannot_be_written_fails_the_write_check(tmp_path):
     MarkStore(tmp_path)
     tmp_path.chmod(0o555)

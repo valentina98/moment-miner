@@ -1,4 +1,5 @@
 import json
+import os
 
 import numpy as np
 import pytest
@@ -137,7 +138,7 @@ def test_an_example_stands_for_the_segments_inside_it_or_those_that_hold_its_mid
 
 
 def test_an_example_the_index_has_no_picture_of_is_an_error(store):
-    with pytest.raises(ValueError, match="/x/wall.mp4: the index holds no picture at 482.0 s"):
+    with pytest.raises(ValueError, match="wall.mp4: the index holds no picture at 482.0 s"):
         store.like([JUMP_AT_THE_WALL, ("wall", 481.0, 483.0)])
 
 
@@ -215,7 +216,7 @@ def test_an_example_that_cannot_be_used_says_why(tmp_path, synthetic_video, sile
     # Another video of the same name, which cameras use again in each folder.
     (tmp_path / "trip").mkdir()
     silent_video.rename(tmp_path / "trip" / "test_video.mp4")
-    assert "trip/test_video.mp4 is not indexed with the model 'mock'" in search_like(
+    assert f"trip{os.sep}test_video.mp4 is not indexed with the model 'mock'" in search_like(
         "trip/test_video.mp4", (1, 2))
     assert "gone.mp4 is not there" in search_like("gone.mp4", (1, 2))
     assert "has no segment" in search_like("archive/test_video.mp4", (1, None))

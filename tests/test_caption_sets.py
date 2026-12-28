@@ -14,7 +14,7 @@ from moment_miner.guard import Lock
 from moment_miner.manifest import Manifest
 from moment_miner.store import SegmentStore
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, requires_unix
 from .test_batches import _stopped, api  # noqa: F401
 from .test_captions import _fts, _indexed, _read_only
 from .test_captions import _mm as _paid
@@ -29,6 +29,7 @@ def _add_set(data_dir, name, action, model, only=None):
             cache.put(s["id"], s["t0"], s["t1"], {"action": action}, model)
 
 
+@requires_unix
 @requires_ffmpeg
 def test_search_reads_the_set_that_was_named_until_another_one_is(tmp_path, synthetic_video):
     data_dir = _captioned(tmp_path, synthetic_video)
@@ -193,6 +194,7 @@ def test_captions_that_cannot_be_written_are_one_error_line(tmp_path, monkeypatc
         assert isinstance(result.exception, SystemExit) and "cannot write captions" in result.output
 
 
+@requires_unix
 @requires_ffmpeg
 def test_a_caption_that_only_the_index_holds_is_never_taken_out(tmp_path, synthetic_video):
     data_dir = _captioned(tmp_path, synthetic_video)

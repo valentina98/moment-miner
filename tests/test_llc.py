@@ -8,6 +8,8 @@ from moment_miner import export
 from moment_miner.export import NameTaken, cut_project, read_project, write_llc_projects
 from moment_miner.hostpaths import in_container, on_host, shared_places
 
+from .conftest import requires_unix
+
 
 def test_write_llc_one_project_per_video_hits_in_time_order(tmp_path):
     video = tmp_path / "clips" / "a.mp4"
@@ -61,6 +63,7 @@ def test_different_queries_never_share_a_project(tmp_path):
                                       [str(tmp_path / "a-back-flip.llc")], [])
 
 
+@requires_unix
 def test_write_llc_in_a_container_names_the_video_by_host_paths(tmp_path, monkeypatch):
     videos, data = tmp_path / "videos", tmp_path / "data"
     video = videos / "src" / "a.mp4"
@@ -231,6 +234,7 @@ def test_cut_refuses_a_project_whose_video_is_gone(tmp_path):
         cut_project(project, tmp_path / "out")
 
 
+@requires_unix
 def test_a_host_path_maps_into_the_deepest_mount(monkeypatch):
     """An output folder inside the footage is its own writable mount: mapping
     it into the read-only footage mount would refuse every write."""
@@ -241,6 +245,7 @@ def test_a_host_path_maps_into_the_deepest_mount(monkeypatch):
     assert in_container("/videos/b.mp4") == "/videos/b.mp4"
 
 
+@requires_unix
 def test_a_windows_path_is_taken_with_either_slash(monkeypatch):
     """The tool prints a Windows path with `/`, Explorer copies it with a backslash."""
     monkeypatch.setenv("MM_HOST_PATHS", "/videos=C:/Users/Jörg/My Videos;/data/cuts=C:/Users/Jörg/Moments")
@@ -249,6 +254,13 @@ def test_a_windows_path_is_taken_with_either_slash(monkeypatch):
     assert in_container("back\\slash.llc") == "back\\slash.llc"
 
 
+@requires_unix
+def test_a_path_of_an_index_made_on_windows_is_shown_as_it_is():
+    for path in ("C:\\Films\\a.mp4", "\\\\nas\\films\\a.mp4"):
+        assert on_host(path) == path
+
+
+@requires_unix
 def test_a_mounted_folder_may_have_a_semicolon_or_an_equals_sign(monkeypatch):
     monkeypatch.setenv("MM_HOST_PATHS", "/videos=D:/Rome; a=b;/data/cuts=D:/Moments")
     assert in_container("D:/Rome; a=b/x.mp4") == "/videos/x.mp4"
@@ -261,3 +273,14 @@ def test_only_a_place_that_can_change_its_folder_is_shared(monkeypatch):
     # mm.cmd puts D:/Holiday at /videos/D/Holiday, whatever folder is open.
     monkeypatch.setenv("MM_HOST_PATHS", "/videos/C=C:/;/videos/D=D:/;/data/cuts=D:/Moments")
     assert shared_places() == []
+
+
+@requires_unix
+def test_a_project_on_another_drive_of_windows_says_that_losslesscut_cannot_open_it(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MM_HOST_PATHS", f"/videos=D:/Films;{tmp_path}=C:/Users/me/Moments")
+    export._say_other_drive.cache_clear()
+    for name in ("a", "b"):
+        export.write_project(tmp_path / f"{name}.llc", f"/videos/{name}.mp4", [])
+    assert capsys.readouterr().err.count("projects on C: whose videos are on D:") == 1
+    assert read_project(tmp_path / "a.llc")[0] == "/videos/a.mp4"

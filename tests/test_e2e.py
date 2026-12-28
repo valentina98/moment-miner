@@ -18,7 +18,7 @@ from moment_miner.probe import last_frame_end, probe
 from moment_miner.search import search
 from moment_miner.store import SegmentStore
 
-from .conftest import requires_ffmpeg, with_unreadable_sound
+from .conftest import requires_ffmpeg, requires_unix, with_unreadable_sound
 
 
 def test_windows_step_forward_and_the_last_one_ends_at_the_video_end():
@@ -200,6 +200,7 @@ def test_a_model_gets_the_picture_size_it_asks_for(tmp_path, synthetic_video):
     assert len(manifest.pending(index_settings("larger"))) == 1
 
 
+@requires_unix
 @requires_ffmpeg
 def test_a_drive_that_drops_out_stops_the_run_and_leaves_the_rest_to_do(tmp_path, monkeypatch):
     manifest, store, result = _three_videos_and(
@@ -336,6 +337,7 @@ def test_a_video_that_is_not_done_leaves_its_captions_alone(tmp_path, monkeypatc
     assert filled == ["a.mp4", "c.mp4"]
 
 
+@requires_unix
 @requires_ffmpeg
 @pytest.mark.parametrize("seconds", [20, 6])  # one pass over the file, one seek
 def test_a_killed_ffmpeg_does_not_pass_for_the_end_of_the_file(tmp_path, monkeypatch, seconds):

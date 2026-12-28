@@ -12,14 +12,13 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-import pathspec
 
 from . import ffbin
 from .export import merge_spans, project_file, read_project, write_project
 from .ffbin import ffmpeg_exe
 from .frames import extract_stills
 from .guard import output_folder, writable, write_text
-from .hostpaths import in_container, on_host
+from .hostpaths import gitignore, in_container, on_host
 from .manifest import VIDEO_EXTS, Manifest, checksum
 from .marks import MarkStore, best_part, worth_keeping
 from .probe import last_frame_end, probe
@@ -65,7 +64,7 @@ def fault_of(file: str, expected: float, n_parts: int, held: float = 0.0) -> str
                 [ffmpeg_exe(), "-v", "error", "-xerror", "-i", file, "-map", "0:v:0",
                  "-map", "0:a?", "-enc_time_base", "demux", "-progress", str(progress),
                  "-f", "null", "-"],
-                progress, text=True)
+                progress, encoding=ffbin.ENCODING)
         except (ffbin.FFmpegTimeout, ffbin.FFmpegKilled) as e:
             return f"does not play to its end ({e})"
         reached = [int(line.partition("=")[2]) / 1e6 for line in progress.read_text().splitlines()
@@ -147,8 +146,8 @@ class Protected:
         if home := [p for p in patterns if p.startswith("~")]:
             raise ValueError(f"--protect {home[0]}: write the whole path instead of ~, which means "
                              "another folder inside the container")
-        self._all = pathspec.GitIgnoreSpec.from_lines(patterns)
-        self._each = {p: pathspec.GitIgnoreSpec.from_lines([p]) for p in patterns}
+        self._all = gitignore(patterns)
+        self._each = {p: gitignore([p]) for p in patterns}
         self.count = dict.fromkeys(patterns, 0)
 
     def __contains__(self, path: str) -> bool:

@@ -18,6 +18,7 @@ import os
 import platform
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 from . import ffbin
@@ -60,7 +61,7 @@ def _path(data_dir) -> Path:
 
 def _entries(data_dir) -> dict:
     try:
-        entries = json.loads(_path(data_dir).read_text())
+        entries = json.loads(_path(data_dir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return entries if isinstance(entries, dict) else {}
@@ -133,8 +134,9 @@ def calibrate(data_dir, backend, video, log=print, seconds: float = SAMPLE_S) ->
         manifest = Manifest(Path(tmp) / "manifest.db")
         manifest.scan(folder)
         t = time.time()
-        result = index_pending(manifest, SegmentStore(Path(tmp) / "data", backend.name),
-                               backend, use_asr=False, log=lambda *_: None)
+        with closing(manifest.conn):  # Windows deletes no file that is open.
+            result = index_pending(manifest, SegmentStore(Path(tmp) / "data", backend.name),
+                                   backend, use_asr=False, log=lambda *_: None)
         elapsed = time.time() - t
     if not result["segments"]:
         raise RuntimeError(f"calibration sample produced no segments: {result}")

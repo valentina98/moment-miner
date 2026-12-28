@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 
 import click
+import pathspec
 
 
 def _pairs() -> list[tuple[str, str]]:
@@ -26,6 +27,8 @@ def on_host(path: str | Path) -> str:
     name its video relative to where both files sit there. And a folder
     mounted twice, as footage and as output, is one place only by host path.
     """
+    if os.name != "nt" and re.match(r"[A-Za-z]:\\|\\\\", str(path)):  # in an index made on Windows
+        return str(path)
     path = os.path.abspath(path)
     for inside, outside in _pairs():
         if Path(path).is_relative_to(inside):
@@ -49,6 +52,14 @@ def in_container(path: str | Path) -> str:
         return path
     inside, outside = max(matches, key=lambda m: len(m[1]))
     return os.path.join(inside, os.path.relpath(path, outside))
+
+
+def gitignore(patterns) -> pathspec.GitIgnoreSpec:
+    """The user's `patterns` in .gitignore syntax, where a backslash is an escape:
+    in a Windows path it stands for `/`."""
+    return pathspec.GitIgnoreSpec.from_lines(
+        p.replace("\\", "/") if os.sep == "\\" or re.match(r"[A-Za-z]:\\", p) else p
+        for p in patterns)
 
 
 class UserPath(click.Path):
