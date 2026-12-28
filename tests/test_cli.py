@@ -553,6 +553,32 @@ def test_a_reindex_keeps_the_stored_captions(tmp_path, synthetic_video):
 
 
 @requires_ffmpeg
+def test_a_search_says_which_files_are_not_those_it_knows(tmp_path, synthetic_video):
+    def search(query):
+        result = CliRunner().invoke(main, [
+            "--data-dir", str(tmp_path / "data"), "search", query, "--backend", "mock"])
+        assert result.exit_code == 0, result.output
+        return result.stderr
+
+    def index(*args):
+        assert CliRunner().invoke(main, [
+            "--data-dir", str(tmp_path / "data"), "index", str(synthetic_video.parent),
+            "--backend", "mock", "--no-asr", "--no-estimate", *args]).exit_code == 0
+
+    index()
+    assert "mm index" not in search("one")
+    away = synthetic_video.parent.rename(tmp_path / "unplugged")
+    assert f"not there: {synthetic_video}: plug in the drive, or `mm index`" in search("two")
+    away.rename(synthetic_video.parent)
+    with synthetic_video.open("ab") as f:
+        f.write(b"more")
+    replaced = f"replaced by another file since the index was made: {synthetic_video}: "
+    assert replaced in search("three")
+    index("--max-duration", "5")
+    assert replaced in search("four")
+
+
+@requires_ffmpeg
 def test_a_renamed_video_keeps_its_captions_in_search(tmp_path, synthetic_video):
     import subprocess
 
