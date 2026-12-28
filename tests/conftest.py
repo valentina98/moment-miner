@@ -1,7 +1,11 @@
+import functools
 import os
 import re
 import shutil
 import subprocess
+import tempfile
+import time
+from pathlib import Path
 
 import pytest
 
@@ -15,19 +19,31 @@ requires_unix = pytest.mark.skipif(
     os.name == "nt", reason="needs shell scripts, links, or paths and names that Windows does not take")
 
 
+@functools.cache
+def _made(*args) -> bytes:
+    """The MP4 that ffmpeg makes with `args`, made once in a run for all tests that write it."""
+    with tempfile.TemporaryDirectory() as folder:
+        out = Path(folder) / "made.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", *args, str(out)], check=True, capture_output=True)
+        return out.read_bytes()
+
+
+def _write_made(out, *args):
+    out.write_bytes(_made(*args))
+    # The time of a file moves in steps of some milliseconds: with a time of now,
+    # a test that changes the file at once can leave it the same time.
+    os.utime(out, (time.time() - 60,) * 2)
+    return out
+
+
 @pytest.fixture
 def synthetic_video(tmp_path):
     (tmp_path / "archive").mkdir()
-    out = tmp_path / "archive" / "test_video.mp4"
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-y",
-         "-f", "lavfi", "-i", "testsrc=duration=10:size=320x240:rate=15",
-         "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
-         "-c:v", "libx264", "-preset", "ultrafast", "-g", "30",
-         "-c:a", "aac", "-shortest", str(out)],
-        check=True, capture_output=True,
-    )
-    return out
+    return _write_made(
+        tmp_path / "archive" / "test_video.mp4",
+        "-f", "lavfi", "-i", "testsrc=duration=10:size=320x240:rate=15",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
+        "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-c:a", "aac", "-shortest")
 
 
 @pytest.fixture
@@ -35,16 +51,11 @@ def fast_video(tmp_path):
     """50 fps, keyframe every 0.5 s — fine-grained enough to expose a cut
     that is only a few frames out. The 15 fps fixture is not: four frames
     there is 0.27 s, which hides inside any loose tolerance."""
-    out = tmp_path / "fast.mp4"
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-y",
-         "-f", "lavfi", "-i", "testsrc=duration=10:size=320x240:rate=50",
-         "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
-         "-c:v", "libx264", "-preset", "ultrafast", "-g", "25",
-         "-c:a", "aac", "-shortest", str(out)],
-        check=True, capture_output=True,
-    )
-    return out
+    return _write_made(
+        tmp_path / "fast.mp4",
+        "-f", "lavfi", "-i", "testsrc=duration=10:size=320x240:rate=50",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
+        "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-c:a", "aac", "-shortest")
 
 
 def with_unreadable_sound(video, track, codec=b"apac"):
