@@ -319,7 +319,7 @@ class SegmentStore:
         return (rows.drop_columns("vector").append_column("score", pa.array(score))
                 .take(order[keep[order]]))
 
-    def count(self) -> int:
+    def count(self, where: str | None = None) -> int:
         if self.table_name not in self._names():
             return 0
-        return self.table.count_rows()
+        return self.table.count_rows(where)

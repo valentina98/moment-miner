@@ -58,6 +58,44 @@ def test_a_longer_list_adds_hits_below_and_leaves_the_first_ones_as_they_are(tmp
                        for b in many[:i])
 
 
+def test_a_hit_in_a_small_archive_is_not_the_whole_video(tmp_path):
+    be = MockBackend()
+    store = SegmentStore(tmp_path, be.name)
+    store.add(_rows(be, [f"crowd waiting {i}" for i in range(4)] + ["double cork"]
+                    + [f"crowd leaving {i}" for i in range(5)]))
+    hits = search("double cork", be, store)
+    assert (hits[0]["t0"], hits[0]["t1"]) != (0, 44) and hits[0]["t1"] - hits[0]["t0"] <= 12
+    assert hits[0]["t0"] <= 16 and hits[0]["t1"] >= 24
+
+
+def test_every_second_of_a_small_archive_is_in_a_hit(tmp_path):
+    be = MockBackend()
+    store = SegmentStore(tmp_path, be.name)
+    store.add(_rows(be, [f"jump {i}" for i in range(40)]))
+    hits = sorted((h["t0"], h["t1"]) for h in search("jump 7", be, store, k=100))
+    assert len(hits) > 5
+    assert hits[0][0] == 0 and hits[-1][1] == 164
+    assert all(a[1] == b[0] for a, b in zip(hits, hits[1:]))
+
+
+def test_a_hit_in_a_small_archive_lists_the_caption_of_every_segment_it_shows(tmp_path):
+    be = MockBackend()
+    store = SegmentStore(tmp_path, be.name)
+    store.add(_rows(be, [f"jump {i}" for i in range(10)]))
+    for hit in search("jump 7", be, store, k=100):
+        assert {c["text"] for c in hit["captions"]} == {
+            f"jump {i}" for i in range(10)
+            if min(hit["t1"], i * 4 + 8) - max(hit["t0"], i * 4) >= 4}
+
+
+def test_a_search_ends_when_the_table_appears_while_it_counts(tmp_path, monkeypatch):
+    be = MockBackend()
+    store = SegmentStore(tmp_path, be.name)
+    store.add(_rows(be, ["jump", "crowd"]))
+    monkeypatch.setattr(store, "count", lambda where=None: 0)
+    assert search("jump", be, store)
+
+
 def test_a_new_table_is_searchable_before_its_index_is_rebuilt(tmp_path):
     """An index pass stopped before rebuild_fts leaves rows no full-text index
     covers; their words must still match."""

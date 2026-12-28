@@ -92,6 +92,16 @@ def test_hits_of_an_example_are_merged_like_any_other(tmp_path):
     assert [c["text"] for c in hit["captions"]] == ["jump"]
 
 
+def test_the_long_video_of_an_example_does_not_stretch_the_hits_of_a_short_one(tmp_path):
+    store = SegmentStore(tmp_path, "mock")
+    rows = _video("park", PARK, jumps=(20,), start=2, n=40)
+    for r in rows:
+        r["t0"], r["t1"] = r["t0"] / 2, r["t0"] / 2 + 8
+    store.add(_video("wall", WALL, jumps=(2,), start=1, n=200) + rows)
+    hit = search("", None, store, k=1, examples=[JUMP_AT_THE_WALL])[0]
+    assert hit["id"] == "park:20" and hit["t1"] - hit["t0"] < 80
+
+
 def test_several_examples_count_alike(store):
     """Of two movements, each example alone brings one, and both together both."""
     rows = _video("both", _look(3), jumps=(4,), start=6) + _video("turn", PARK, (), start=7)
