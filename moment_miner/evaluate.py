@@ -1,8 +1,9 @@
 import csv
 from collections import defaultdict
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .embeddings.base import EmbeddingBackend
+from .hostpaths import in_container, on_host
 from .search import search
 from .store import SegmentStore
 from .timefmt import parse_ts
@@ -44,12 +45,27 @@ def load_labels(path: str, timed: bool = True) -> list[dict]:
     return labels
 
 
-def _matches(hit: dict, label: dict) -> bool:
-    return (
-        Path(hit["path"]).name == label["video"]
-        and hit["t1"] > label["t0"]
-        and hit["t0"] < label["t1"]
-    )
+def file_names(video: str) -> set[str]:
+    """The names that a label's `video` can mean: `2026\\C1.MP4` is a file in a folder
+    as Windows writes it, and elsewhere it can be a file of that name."""
+    return {Path(video).name, PureWindowsPath(video).name}
+
+
+def names(video: str, path: str | Path) -> bool:
+    """Whether a label's `video` is the one at `path`: a file name, or the end of
+    a path such as `2026/C0001.MP4`, because cameras use their names again. Or a
+    whole path as the host has it."""
+    parts = Path(path).parts
+    ends = Path(video).parts, Path(in_container(video.replace("\\", "/"))).parts
+    return any(parts[-len(end):] == end for end in ends if end)
+
+
+def shortest_name(path: str | Path, others) -> str:
+    """As much of the end of `path` as it takes to tell it from all `others`."""
+    parts = Path(path).parts
+    ends = ("/".join(parts[-n:]) for n in range(1, len(parts)))
+    same = {str(o) for o in others if Path(o).name == parts[-1]} - {str(path)}
+    return next((e for e in ends if not any(names(e, o) for o in same)), on_host(path))
 
 
 def evaluate(
@@ -58,8 +74,26 @@ def evaluate(
     store: SegmentStore,
     k: int = 10,
     axes: tuple[str, ...] = (),
+    copies: dict[str, set[str]] | None = None,
 ) -> dict:
-    """Recall@k and MRR: a label is found if any top-k hit overlaps it."""
+    """Recall@k and MRR: a label is found if any top-k hit overlaps it. The index
+    holds one path of a video; `copies` are all it has, by video id."""
+    paths, ids = defaultdict(set), defaultdict(set)
+    for s in store.segments():
+        paths[s["video_id"]].add(s["path"])
+    for vid in paths:
+        paths[vid] |= (copies or {}).get(vid, set())
+        for p in paths[vid]:
+            ids[Path(p).name].add(vid)
+    meant = {}
+    for video in sorted({lb["video"] for lb in labels}):
+        fits = {vid: p for name in file_names(video) for vid in ids[name]
+                for p in sorted(paths[vid]) if names(video, p)}
+        meant[video] = fits.keys()
+        if len(fits := sorted(fits.values())) > 1:
+            raise ValueError(f"{video} is the name of {len(fits)} indexed videos: "
+                             f"{', '.join(map(on_host, fits))}. Name the folder too in the labels, "
+                             f"such as {shortest_name(fits[0], fits)}")
     by_query: dict[str, list[dict]] = defaultdict(list)
     for lb in labels:
         by_query[lb["query"]].append(lb)
@@ -72,7 +106,8 @@ def evaluate(
         found = 0
         for lb in query_labels:
             rank = next(
-                (i + 1 for i, h in enumerate(hits) if _matches(h, lb)), None
+                (i + 1 for i, h in enumerate(hits) if h["video_id"] in meant[lb["video"]]
+                 and h["t1"] > lb["t0"] and h["t0"] < lb["t1"]), None
             )
             if rank is not None:
                 found += 1

@@ -126,19 +126,19 @@ def _prefix(folder: str | Path) -> str:
     return os.path.join(Path(folder).resolve(), "")
 
 
-def _is_hidden(name: str) -> bool:
+def is_hidden(name: str) -> bool:
     return name.startswith(".") or name.lower() in WINDOWS_OWN
 
 
-def _videos_in(root: str | Path, onerror=None) -> list[Path]:
+def videos_in(root: str | Path, onerror=None) -> list[Path]:
     """Every file under `root` with the name of a video. Not the hidden ones: a Mac
     leaves a `._` file beside each video on a card, and deleted videos lie in
     `.Trashes` or `.Trash-1000`. `onerror` gets a folder that cannot be listed,
     which Path.rglob takes for an empty one."""
     files = []
     for parent, folders, names in os.walk(root, onerror=onerror):
-        folders[:] = [f for f in folders if not _is_hidden(f)]
-        files += [Path(parent, name) for name in names if not _is_hidden(name)]
+        folders[:] = [f for f in folders if not is_hidden(f)]
+        files += [Path(parent, name) for name in names if not is_hidden(name)]
     return sorted(p for p in files if p.suffix.lower() in VIDEO_EXTS)
 
 
@@ -391,7 +391,7 @@ class Manifest:
             if not spec.match_file(Path(e.filename).relative_to(root).as_posix() + "/"):
                 unreadable[e.filename] = e.strerror
 
-        for p in _videos_in(root, cannot_list):
+        for p in videos_in(root, cannot_list):
             if on_host(p) in exported and self._holds_a_clip(p):
                 continue
             if spec.match_file(p.relative_to(root).as_posix()):
@@ -466,7 +466,7 @@ class Manifest:
             if p in seen or p in unreadable or p.startswith(inside):
                 continue
             name = p[len(prefix):]
-            why = ("hidden" if any(map(_is_hidden, Path(name).parts))
+            why = ("hidden" if any(map(is_hidden, Path(name).parts))
                    else "excluded" if spec.match_file(name) else "missing")
             counts[why].append(p)
         return counts

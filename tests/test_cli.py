@@ -42,6 +42,30 @@ def test_annotate_from_template_and_append(tmp_path):
     assert any(r["query"] == "backflip" and r["category"] == "flips" for r in rows)
 
 
+def test_annotate_lists_what_index_reads_and_names_the_folder_where_it_has_to(tmp_path):
+    for name in ("2025/C1.MP4", "2026/C1.MP4", "2026/C2.MP4", "2026/._C2.MP4", ".Trashes/old.MP4"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes(b"x")
+    result = CliRunner().invoke(main, [
+        "--data-dir", str(tmp_path / "data"), "annotate", str(tmp_path),
+    ], input="backflip\n2\n0:02\n0:05\n\n")
+    assert "  [1] 2025/C1.MP4\n  [2] 2026/C1.MP4\n  [3] C2.MP4\nquery" in result.output, result.output
+    assert "backflip,2026/C1.MP4,2.0,5.0" in (tmp_path / "data" / "labels.csv").read_text()
+
+
+def test_annotate_tells_a_video_from_the_indexed_ones_and_from_one_in_the_folder_itself(
+        tmp_path, monkeypatch):
+    for name in ("2025/C1.MP4", "2026/C1.MP4", "2026/new/C1.MP4"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes(name.encode())
+    Manifest(tmp_path / "data" / "manifest.db").scan(tmp_path / "2025")
+    monkeypatch.chdir(tmp_path)
+    for folder, listed in (("2026", ["2026/C1.MP4", "new/C1.MP4"]), ("2025", ["C1.MP4"])):
+        result = CliRunner().invoke(main, ["--data-dir", "data", "annotate", folder], input="\n")
+        lines = "".join(f"  [{i}] {name}\n" for i, name in enumerate(listed, 1))
+        assert f"videos:\n{lines}query" in result.output, result.output
+
+
 def test_annotate_appends_to_a_labels_file_without_a_category_column(tmp_path):
     """footage/labels.csv predates the column, so the four-field header must still work."""
     folder = tmp_path / "footage"

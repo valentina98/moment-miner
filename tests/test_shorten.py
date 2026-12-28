@@ -887,6 +887,18 @@ def test_a_folder_without_an_indexed_video_ends_in_one_line(tmp_path):
     assert result.exit_code == 1 and "no indexed video" in result.output
 
 
+@requires_unix  # Windows allows no backslash in a name.
+@requires_ffmpeg
+@pytest.mark.parametrize("name, label", [
+    ("AC\\DC.mp4", "AC\\DC.mp4"), ("C1.MP4", "2026\\C1.MP4"), ("C1.MP4", "D:\\2026\\C1.MP4")])
+def test_a_label_with_a_backslash_protects_its_video(world, name, label):
+    video = world.video.rename(world.video.with_name(name))
+    world.index()
+    world.mark(video=video)
+    (world.data / "labels.csv").write_text(f"query,video,start,end\nkong,{label},2,3\n")
+    assert "0 listed" in world.shorten() and world.listed() == ""
+
+
 @requires_ffmpeg
 def test_labels_that_cannot_be_read_stop_the_run(world):
     """They say which videos the user has worked on."""
