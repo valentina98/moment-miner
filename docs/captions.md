@@ -160,8 +160,8 @@ Prices read from [Anthropic's pricing page](https://platform.claude.com/docs/en/
 ## Running it
 
 ```bash
-mm caption /videos --paid-budget-usd 2
-mm caption /videos --model claude-opus-5 --stills-per-second 0.5 --paid-budget-usd 20
+mm caption FOLDER --paid-budget-usd 2
+mm caption FOLDER --model claude-opus-5 --stills-per-second 0.5 --paid-budget-usd 20
 make caption VIDEOS=footage/src ARGS="--paid-budget-usd 2"
 ```
 

@@ -6,7 +6,7 @@ import pytest
 
 from moment_miner import export
 from moment_miner.export import NameTaken, cut_project, read_project, write_llc_projects
-from moment_miner.hostpaths import in_container, on_host, shared_places
+from moment_miner.hostpaths import UserPath, in_container, on_host
 
 from .conftest import requires_unix
 
@@ -267,12 +267,57 @@ def test_a_mounted_folder_may_have_a_semicolon_or_an_equals_sign(monkeypatch):
     assert on_host("/data/cuts/x.llc") == "D:/Moments/x.llc"
 
 
-def test_only_a_place_that_can_change_its_folder_is_shared(monkeypatch):
-    monkeypatch.setenv("MM_HOST_PATHS", "/videos=/footage/2025;/data=/home/me/.mm_data")
-    assert shared_places() == [("/videos", "/footage/2025"), ("/data", "/home/me/.mm_data")]
-    # mm.cmd puts D:/Holiday at /videos/D/Holiday, whatever folder is open.
-    monkeypatch.setenv("MM_HOST_PATHS", "/videos/C=C:/;/videos/D=D:/;/data/cuts=D:/Moments")
-    assert shared_places() == []
+@requires_unix
+def test_with_every_host_path_under_videos_the_containers_own_are_still_found(tmp_path, monkeypatch):
+    """`make` mounts /home/me/2025 at /videos/home/me/2025."""
+    monkeypatch.setenv("MM_HOST_PATHS", f"{tmp_path}/videos=/;/data=/home/me/.mm_data")
+    video = f"{tmp_path}/videos/home/me/2025/a.mp4"
+    assert on_host(video) == "/home/me/2025/a.mp4"
+    assert in_container("/home/me/2025/a.mp4") == video
+    assert in_container(video) == video
+    assert in_container("/home/me/.mm_data/labels.csv") == "/data/labels.csv"
+    assert in_container("/data/labels.csv") == "/data/labels.csv"
+    own = tmp_path / "rotate.csv"
+    own.write_text("")
+    assert in_container(str(own)) == str(own)
+    # Footage under /data on the host does not hide the data folder.
+    (tmp_path / "videos" / "data" / "footage").mkdir(parents=True)
+    assert in_container("/data") == "/data"
+    assert in_container("/data/footage") == f"{tmp_path}/videos/data/footage"
+
+
+@requires_unix
+def test_a_host_folder_can_itself_be_named_videos(tmp_path, monkeypatch):
+    """`make best VIDEOS=/videos SUB=a.mp4` passes /videos/videos/a.mp4."""
+    host = f"{tmp_path}/videos"
+    inside = f"{host}{host}"
+    monkeypatch.setenv("MM_HOST_PATHS", f"{host}=/;{inside}={host}")
+    (tmp_path / "videos" / host.lstrip("/")).mkdir(parents=True)
+    for name in ("a.mp4", "b.mp4"):
+        (tmp_path / "videos" / host.lstrip("/") / name).write_bytes(b"x")
+    assert in_container(f"{inside}/a.mp4") == f"{inside}/a.mp4"
+    assert in_container(f"{host}/b.mp4") == f"{inside}/b.mp4"
+
+
+@requires_unix
+def test_a_new_file_goes_into_a_data_folder_that_is_under_data_on_the_host(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("MM_HOST_PATHS", f"{tmp_path}/videos=/;{data}={data}/mm")
+    assert in_container(f"{data}/mm/labels.csv") == f"{data}/labels.csv"
+
+
+def test_a_typed_path_means_the_footage_when_the_data_folder_holds_it_too(monkeypatch):
+    monkeypatch.setenv("MM_HOST_PATHS", "/videos=/;/videos/drive/f=/drive/f;/data=/drive/f")
+    assert in_container("/drive/f/a.mp4") == "/videos/drive/f/a.mp4"
+    assert on_host("/data/cuts") == "/drive/f/cuts"
+
+
+@requires_unix
+def test_an_error_shows_a_path_as_it_was_typed(tmp_path, monkeypatch):
+    monkeypatch.setenv("MM_HOST_PATHS", f"{tmp_path}=/")
+    with pytest.raises(click.BadParameter, match="Path '/home/me/x.llc' does not exist"):
+        UserPath(exists=True).convert("/home/me/x.llc", None, None)
 
 
 @requires_unix

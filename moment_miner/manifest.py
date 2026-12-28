@@ -4,11 +4,10 @@ import sqlite3
 import stat
 import time
 from collections.abc import Iterable
-from contextlib import suppress
 from pathlib import Path
 
 from .guard import writable
-from .hostpaths import gitignore, in_container, on_host, shared_places
+from .hostpaths import gitignore, in_container, on_host
 from .probe import probe
 
 VIDEO_EXTS = {
@@ -67,10 +66,6 @@ CREATE TABLE IF NOT EXISTS partly_read (
 );
 CREATE TABLE IF NOT EXISTS exports (
     path TEXT PRIMARY KEY
-);
-CREATE TABLE IF NOT EXISTS footage_folders (
-    place TEXT PRIMARY KEY,
-    folder TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS rotations (
     video_id TEXT PRIMARY KEY,
@@ -323,7 +318,7 @@ class Manifest:
                 "which several indexed videos have: export the project into the folder of its video")
         raise FileNotFoundError(
             f"its video {on_host(video)} is not there; plug in its drive"
-            + (", name its footage folder with VIDEOS" if shared_places() else "")
+            + (", name its footage folder with VIDEOS" if os.environ.get("MM_HOST_PATHS") else "")
             + (", or `mm index` the folder it was moved to" if note or beside else ""))
 
     def shorter_versions(self, video_id: str) -> list[dict]:
@@ -359,18 +354,6 @@ class Manifest:
         with self.conn:
             self.conn.execute("UPDATE shorter_files SET checked = ? WHERE project = ? AND file = ?",
                               (state, project, file))
-
-    def footage_folder(self, place: str) -> str | None:
-        """The host folder that the container path `place` stood for in the last
-        `mm index`."""
-        row = self.conn.execute("SELECT folder FROM footage_folders WHERE place = ?",
-                                (place,)).fetchone()
-        return row and row["folder"]
-
-    def set_footage_folder(self, place: str, folder: str) -> None:
-        with self.conn:
-            self.conn.execute("INSERT OR REPLACE INTO footage_folders VALUES (?, ?)",
-                              (place, folder))
 
     def scan(self, folder: str | Path, skip: Iterable[str] = ()) -> dict:
         """Register new/changed videos under folder. Returns counts.
@@ -471,23 +454,6 @@ class Manifest:
                    else "excluded" if spec.match_file(name) else "missing")
             counts[why].append(p)
         return counts
-
-    def renamed(self, place: str | Path, paths: list[str]) -> dict[str, str]:
-        """Those of the videos `paths`, which are gone, whose content is under
-        `place` with another name that `scan` takes: that by theirs."""
-        # Several indexed paths can have had the same content.
-        gone, found, exported = {}, {}, set(self.exported())
-        for path in paths:
-            video = self.video(path)
-            gone.setdefault((video["size"], video["id"]), []).append(path)
-        sizes = {size for size, _ in gone}
-        for p in _videos_in(place) if gone else ():
-            with suppress(OSError, UnicodeError):  # One that cannot be read is not found.
-                str(p).encode()
-                size = os.stat(p).st_size
-                if size in sizes and on_host(p) not in exported:
-                    found.update(dict.fromkeys(gone.get((size, fingerprint(str(p))), ()), str(p)))
-        return found
 
     def all_paths(self, video_id: str) -> list[str]:
         """Where the index has known a video, now and before it was renamed or moved."""

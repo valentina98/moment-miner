@@ -28,7 +28,7 @@ CACHE    ?= $(HOME)/.cache/moment-miner
 SUB      ?= .
 # SUB is the folder under VIDEOS a command works on (a video, for `calibrate`;
 # one video, for `best` and `rotate`; a folder or one video, for `caption`, `mark`,
-# `shorten` and `rotate-suggest`).
+# `shorten`, `prune` and `rotate-suggest`).
 # It reaches mm as make gets it: `make index "SUB=my clips"` or `SUB=my\ clips`
 # both work, while a backslash inside quotes (`"SUB=my\ clips"`) reaches mm.
 # LABELS is the labels file `annotate` writes, `eval` scores and `shorten` reads, a host path under
@@ -49,11 +49,15 @@ ARGS     ?=
 empty :=
 space := $(empty) $(empty)
 no_space = $(if $(findstring $(space),$($(1))),$(error $(1) holds a space: "$($(1))". make would split it into two paths. Give a path without a space: rename it or link the top folder to a name without one and reach everything under it through that link))
+# Each footage folder has a place of its own in the container, so an index can hold several.
+IN = /videos$(abspath $(VIDEOS))
+THERE = $(shell test -d "$(abspath $(VIDEOS))" && echo yes)
 # Host paths let the tool print and take the paths you use, let projects name
 # their video from the host, and let the tool see that an OUT inside VIDEOS is
-# the same place, so it never indexes its own clips. Only a DATA that is a host
-# folder has a host path.
-HOST_PATHS = -e MM_HOST_PATHS="/videos=$(abspath $(VIDEOS))$(if $(OUT),;/out=$(abspath $(OUT)),)$(if $(filter /%,$(DATA)),;/data=$(DATA),)"
+# the same place, so it never indexes its own clips. VIDEOS is named once more by
+# itself, because the longest path wins and DATA or OUT can hold it. A volume has
+# no host path and keeps its own.
+HOST_PATHS = -e MM_HOST_PATHS="/videos=/$(if $(OUT),;/out=$(abspath $(OUT)),);$(IN)=$(abspath $(VIDEOS));/data=$(if $(filter /%,$(DATA)),$(DATA),/data)"
 OUT_OPT = $(if $(OUT),-o $(abspath $(OUT)),)
 LABELS_OPT = $(call no_space,LABELS)$(if $(LABELS),--labels $(abspath $(LABELS)),)
 PORT     ?= 7700
@@ -85,7 +89,7 @@ RUN_NO_KEYS = $(foreach v,VIDEOS DATA CACHE OUT,$(call no_space,$(v)))$(if $(fil
 	exec docker run --rm --init $(GPUS) \
 	--user $(shell id -u):$(shell id -g) -e HOME=/tmp -e XDG_CACHE_HOME=/cache \
 	$(HOST_PATHS) \
-	-v $(abspath $(VIDEOS)):/videos:ro \
+	$(if $(THERE),-v "$(abspath $(VIDEOS)):$(IN):ro") \
 	-v $(CACHE):/cache \
 	-v $(DATA):/data \
 	$(if $(OUT),-v $(abspath $(OUT)):/out,)
@@ -102,6 +106,8 @@ NEED_VIDEOS = index caption process mark shorten best rotate-suggest rotate anno
 ifeq ($(if $(strip $(VIDEOS)),$(origin VIDEOS),file),file)
 $(foreach t,$(filter $(NEED_VIDEOS),$(MAKECMDGOALS)),$(error name the folder with your videos: make $(t) VIDEOS=/path/to/your/videos))
 endif
+# Docker would make a folder that is not there. Only prune takes one that is gone.
+$(if $(filter $(filter-out prune,$(NEED_VIDEOS)),$(MAKECMDGOALS)),$(if $(findstring $(space),$(VIDEOS)),,$(if $(THERE),,$(error no folder $(abspath $(VIDEOS)); is its drive connected?))))
 ifeq ($(if $(strip $(Q)),$(origin Q),file)$(findstring --example,$(ARGS)),file)
 $(if $(filter search,$(MAKECMDGOALS)),$(error say what to search for: make search Q="two people hugging"))
 endif
@@ -123,14 +129,14 @@ test: dev-image
 # Each target runs the mm command of the same name; ARGS adds options to any of them.
 # Measures this machine once on 24 s of SUB (a video), so `index` can print an ETA; index runs it itself when missing.
 calibrate: image
-	$(RUN_NO_KEYS) $(IMAGE) calibrate "/videos/$(SUB)" $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) $(IMAGE) calibrate "$(IN)/$(SUB)" $(PROFILE_OPT) $(ARGS)
 
 # Asks before it indexes videos again or adds speech to indexed ones; ARGS=--yes does so
 # without asking. It gets the input only in the foreground of a terminal: a shell loop
 # over folders keeps its own, and a run in the background is not stopped for reading the
 # terminal.
 index: image
-	$(RUN_NO_KEYS) $(if $(ASK),$$(test -t 0 && ps -o stat= -p $$$$ | grep -q + && echo $(ASK))) $(IMAGE) index "/videos/$(SUB)" $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) $(if $(ASK),$$(test -t 0 && ps -o stat= -p $$$$ | grep -q + && echo $(ASK))) $(IMAGE) index "$(IN)/$(SUB)" $(PROFILE_OPT) $(ARGS)
 
 # A command that can spend asks first, which needs the terminal's input. With --yes it
 # does not, and leaves the input alone, so that a shell loop can call it.
@@ -139,32 +145,32 @@ ASK = $(if $(filter --yes,$(ARGS)),,-i)
 # Captions an index that already exists. Can spend, as `mark` and `probe RANKER=jev` can;
 # ARGS=--yes spends without asking.
 caption: image
-	$(RUN) $(ASK) $(IMAGE) caption "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
+	$(RUN) $(ASK) $(IMAGE) caption "$(IN)/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
 
 # Everything that is set up, with each video read once: `index` and, with a budget,
 # `caption`. Asks once, at the start.
 process: image
-	$(RUN) $(ASK) $(IMAGE) process "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
+	$(RUN) $(ASK) $(IMAGE) process "$(IN)/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(if $(CAPTION_PROMPT),--caption-prompt "$(CAPTION_PROMPT)",) $(PROFILE_OPT) $(ARGS)
 
 # Finds the parts in which nothing is going on, for `shorten` and `mm caption --only-marked`.
 mark: image
-	$(RUN) $(ASK) $(IMAGE) mark "/videos/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(PROFILE_OPT) $(ARGS)
+	$(RUN) $(ASK) $(IMAGE) mark "$(IN)/$(SUB)" $(if $(CAPTION_MODEL),--model $(CAPTION_MODEL),) $(PROFILE_OPT) $(ARGS)
 
 # Projects without those parts, and a list of the videos that could go; deletes nothing.
 shorten: image
-	$(RUN_NO_KEYS) $(IMAGE) shorten "/videos/$(SUB)" $(OUT_OPT) $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) $(IMAGE) shorten "$(IN)/$(SUB)" $(OUT_OPT) $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
 
 # A project with only the best part of one video, SUB.
 best: image
-	$(RUN_NO_KEYS) $(IMAGE) best "/videos/$(SUB)" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) $(IMAGE) best "$(IN)/$(SUB)" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
 
 # Lists the videos that seem to lie on their side, with a picture of each; changes nothing.
 rotate-suggest: image
-	$(RUN_NO_KEYS) $(IMAGE) rotate-suggest "/videos/$(SUB)" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) $(IMAGE) rotate-suggest "$(IN)/$(SUB)" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
 
 rotate: image
 	@test -z "$(LIST)" || test -f "$(LIST)" || { echo "no list at $(LIST)"; exit 1; }
-	$(call no_space,LIST)$(RUN_NO_KEYS) $(if $(LIST),-v "$(abspath $(LIST))":/rotate.csv:ro) $(IMAGE) rotate "$(if $(LIST),/rotate.csv,/videos/$(SUB))" $(PROFILE_OPT) $(ARGS)
+	$(call no_space,LIST)$(RUN_NO_KEYS) $(if $(LIST),-v "$(abspath $(LIST))":/rotate.csv:ro) $(IMAGE) rotate "$(if $(LIST),/rotate.csv,$(IN)/$(SUB))" $(PROFILE_OPT) $(ARGS)
 
 # Examples in ARGS take the place of the words, so then only a Q typed on the
 # command line is passed on, for mm to refuse both together.
@@ -177,7 +183,7 @@ cut: image
 
 # Interactive.
 annotate: image
-	$(RUN_NO_KEYS) -it $(IMAGE) annotate "/videos/$(SUB)" $(if $(TEMPLATE),--template $(TEMPLATE),) $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
+	$(RUN_NO_KEYS) -it $(IMAGE) annotate "$(IN)/$(SUB)" $(if $(TEMPLATE),--template $(TEMPLATE),) $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
 
 eval: image
 	$(RUN_NO_KEYS) $(IMAGE) eval $(LABELS_OPT) $(PROFILE_OPT) $(ARGS)
@@ -189,11 +195,10 @@ status: image
 models: image
 	$(RUN) $(IMAGE) models $(PROFILE_OPT) $(ARGS)
 
-# Asks before removing (-i for the answer); ARGS=--yes removes without asking. VIDEOS
-# must be the folder the index was built from, wherever it is now, or every video looks
-# missing.
+# Asks before removing (-i for the answer); ARGS=--yes removes without asking. Looks
+# only at VIDEOS, because the videos of every other folder are out of reach in this run.
 prune: image
-	$(RUN_NO_KEYS) -i $(IMAGE) prune $(ARGS)
+	$(RUN_NO_KEYS) -i $(IMAGE) prune "$(IN)/$(SUB)" $(ARGS)
 
 # Keys only for the hosted ranker.
 probe: image

@@ -402,6 +402,21 @@ def test_a_video_that_was_in_a_folder_which_cannot_be_read_is_not_listed(world, 
 
 
 @requires_ffmpeg
+def test_a_project_under_the_old_name_counts_after_its_folder_moved_too(world):
+    world.mark()
+    _llc(world.video.with_name("test_video-proj.llc"), "test_video.mp4", (4.0, 6.0))
+    renamed = world.video.rename(world.video.with_name("renamed.mp4"))
+    world.index()
+    world.manifest.forget(str(world.video))
+    folder = renamed.parent.rename(renamed.parent.with_name("elsewhere"))
+    world.manifest.scan(folder)
+    world.manifest.mark_done(str(folder / "renamed.mp4"), 10.0, SETTINGS)
+    world.manifest.forget(str(renamed))
+    output = world.mm("shorten", folder, "-o", world.out)
+    assert "not listed" in output and "0 listed" in output
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("pattern, listed", [
     ("archive/", 0), ("*.mp4", 0), ("{video}", 0), ("./test_video.mp4", 0), ("family/", 1),
     ("rchive/", 1)])
