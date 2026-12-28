@@ -1714,8 +1714,9 @@ def test_batches_do_not_report_a_segment_without_frames_as_missing(tmp_path, mon
 
     b = batches.Batches(CaptionCache(tmp_path))
     b.log, b.rate, b.rotation = lambda *a: None, 1.0, lambda path: None
+    b.check_still = lambda *a: None
     monkeypatch.setattr(batches, "extract_stills", lambda *args: [])
-    b._send([{"id": "v:0.0", "path": "/a.mp4", "t0": 0.0, "t1": 8.0}])
+    b._send([{"id": "v:0.0", "video_id": "v", "path": "/a.mp4", "t0": 0.0, "t1": 8.0}])
     assert b.no_frames == {"v:0.0"} and not b.failed
 
 

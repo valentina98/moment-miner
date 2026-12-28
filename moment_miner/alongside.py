@@ -117,6 +117,10 @@ class CaptionsAlongside:
                 if s["id"] not in self._asked and self.cache.get(s) is None}
 
     def _buy(self, segment: dict, stills) -> None:
+        try:
+            self.manifest.check_still(segment["path"], segment["video_id"])
+        except RuntimeError:
+            return  # Only this video's captions: the indexing ends with an error for it too.
         if self.batches:
             self._asked.add(segment["id"])
             self.batches.add(segment, stills, wait=False)

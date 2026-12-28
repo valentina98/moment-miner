@@ -91,7 +91,7 @@ class Batches:
 
     def buy(self, backend: ClaudeCaptionBackend, segments: list[dict], stills_per_second: float,
             again: set[str] = frozenset(), replaced: list[dict] = (), log=print, answered=None,
-            rotation=lambda path: None) -> None:
+            rotation=lambda path: None, check_still=lambda path, video_id: None) -> None:
         """Fetch what is on its way, buy captions for `segments`, and wait for
         them all, those that `add` sent too.
 
@@ -105,7 +105,8 @@ class Batches:
         captions of `replaced` go once the first batch is accepted. No more is
         sent at a time than the rest of the budget pays for if every reply were
         as long as it may be, so a run cannot pass its budget."""
-        self.rate, self.replaced, self.rotation = stills_per_second, replaced, rotation
+        self.rate, self.replaced = stills_per_second, replaced
+        self.rotation, self.check_still = rotation, check_still
         backend.unfilled += len(again - self.incomplete)
         self.incomplete |= again
         # What `add` sent and has to be asked for again is in `segments`.
@@ -155,6 +156,7 @@ class Batches:
                     stills = extract_stills(
                         path, still_times(r["t0"], r["t1"], self.rate), MAX_STILL_SIDE,
                         self.rotation(path))
+                    self.check_still(path, r["video_id"])
                 except Exception as e:
                     if r["id"] not in self.incomplete:
                         self.failed.add(r["id"])

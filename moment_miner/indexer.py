@@ -311,6 +311,7 @@ def _add_transcript(manifest: Manifest, row, info: dict, asr_model: str,
         if 0 in unreadable_sound(row["path"]):
             raise RuntimeError("its first sound track is in a format ffmpeg cannot read")
         lines = transcribe(row["path"], model_size=asr_model, language=language)
+    manifest.check_still(row["path"], row["id"])
     manifest.add_transcript(row["id"], lines)
     return len(lines)
 
@@ -648,7 +649,8 @@ def caption_indexed(
             index_lock.release()
         try:
             batches.buy(caption_backend, to_buy, stills_per_second, again, replaced=replaced,
-                        log=log, answered=answered, rotation=rotation)
+                        log=log, answered=answered, rotation=rotation,
+                        check_still=manifest.check_still)
         except RuntimeError as e:
             if due or isinstance(e.__cause__, sqlite3.Error):
                 # Raised at the end: what has been fetched goes into the index first.
@@ -726,6 +728,7 @@ def caption_indexed(
                     stills = extract_stills(
                         path, still_times(t0, t1, stills_per_second), MAX_STILL_SIDE,
                         rotation(path))
+                    manifest.check_still(path, r["video_id"])
                     if len(stills) == 0:
                         log(f"    {r['id']}: no frames decoded, skipped")
                         done.add(r["id"])
@@ -867,6 +870,7 @@ def mark_indexed(
             # whole video is decoded for a request that will not be sent.
             backend.preflight()
             stills = extract_stills(path, times, TILE_W, manifest.rotation(path), for_each=True)
+            manifest.check_still(path, rows[0]["video_id"])
             # Tiles are numbered in order, so a missing still would move every
             # later number onto the wrong second.
             if len(stills) != n:
