@@ -2,6 +2,7 @@ import csv
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -254,6 +255,94 @@ def test_another_video_under_the_same_name(tmp_path, video, manifest):
     assert manifest.rotation(str(video)) is None
     assert manifest.drop_outdated_rotations() == [str(video)]
     assert manifest.drop_outdated_rotations() == [] and manifest.rotation(str(kept)) == 90
+
+
+def test_two_videos_that_swap_their_names_keep_what_was_set(tmp_path, video, manifest):
+    upright = lying(video.with_name("a.mp4"), stored="null", seconds=3)
+    manifest.scan(video.parent)
+    manifest.set_rotation(str(video), 90)
+    aside = video.rename(tmp_path / "aside.mp4")
+    upright.rename(video)
+    aside.rename(upright)
+    manifest.scan(video.parent)
+    assert manifest.drop_outdated_rotations() == []
+    assert (manifest.rotation(str(upright)), manifest.rotation(str(video))) == (90, None)
+
+
+def test_a_file_that_comes_back_from_a_backup_says_that_its_turn_is_gone(tmp_path, video, manifest):
+    backup = shutil.copy2(video, tmp_path / "backup.mp4")
+    manifest.scan(video.parent)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(backup), "-c", "copy",
+                    "-metadata", "title=tower", str(video)], check=True)
+    manifest.scan(video.parent)
+    manifest.set_rotation(str(video), 90)
+    shutil.copy2(backup, video)
+    manifest.scan(video.parent)
+    assert manifest.drop_outdated_rotations() == [str(video)]
+
+
+@pytest.mark.parametrize("copied", [True, False])
+def test_the_turn_of_a_changed_file_is_never_lost_without_a_word(tmp_path, video, manifest, copied):
+    manifest.scan(video.parent)
+    manifest.set_rotation(str(video), 90)
+    if copied:  # and met before the video itself
+        new = video.with_name("a.mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-c", "copy",
+                        "-metadata", "title=tower", str(new)], check=True)
+        shutil.copy2(new, video)
+    else:
+        put_right(video, 270)
+        manifest.scan(video.parent)
+        new = video.rename(video.with_name("renamed.mp4"))
+    manifest.scan(video.parent)
+    assert str(new) in manifest.drop_outdated_rotations()
+
+
+def test_a_turn_outlives_a_change_that_no_scan_sees(tmp_path, video, manifest):
+    before, data = video.stat(), bytearray(video.read_bytes())
+    manifest.scan(video.parent)
+    manifest.set_rotation(str(video), 90)
+    data[-1] ^= 1
+    video.write_bytes(data)
+    os.utime(video, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert manifest.scan(video.parent)["unchanged"] == 1
+    assert manifest.rotation(str(video)) == 90
+    manifest.set_rotation(str(video), 0)
+    assert not manifest.rotation(str(video))
+    manifest.set_rotation(str(video), 180)
+    assert manifest.rotation(str(video)) == 180
+
+
+def test_a_turn_of_a_file_changed_in_place_is_its_own(tmp_path, video, manifest):
+    copy = Path(shutil.copy2(video, video.with_name("copy.mp4")))
+    manifest.scan(video.parent)
+    manifest.set_rotation(str(copy), 90)
+    put_right(video, 270)
+    manifest.set_rotation(str(video), 0)
+    assert manifest.rotation(str(copy)) == 90
+    manifest.set_rotation(str(video), 180)
+    renamed = video.rename(video.with_name("renamed.mp4"))
+    manifest.scan(video.parent)
+    assert manifest.rotation(str(renamed)) == 90
+
+
+def test_a_project_is_cut_after_the_file_was_put_right_itself(tmp_path, video):
+    def run(*args):
+        result = mm(tmp_path, *args)
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    index = ("index", video.parent, "--backend", "mock", "--no-asr", "--no-estimate")
+    run(*index)
+    run("rotate", video, "--by", 90)
+    put_right(video)
+    assert "is forgotten" in run(*index)
+    run("search", "tower", "--backend", "mock", "-k", 1, "-o", tmp_path / "out")
+    [project] = (tmp_path / "out").glob("*.llc")
+    run("cut", project, "-o", tmp_path / "out")
+    [clip] = (tmp_path / "out").glob("*.mp4")
+    assert is_upright(first_frame(clip))
+    assert "reads 1 video(s) again" in run("rotate", video, "--by", 90)
 
 
 def test_a_known_video_copied_over_a_turned_one_is_not_reported(tmp_path, video, manifest):

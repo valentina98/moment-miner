@@ -590,6 +590,22 @@ def test_clips_that_are_not_every_part_in_full_quality_list_nothing(world, optio
 
 
 @requires_ffmpeg
+def test_a_cut_that_misses_a_part_says_how_to_get_a_shorter_version(world, tmp_path):
+    advice, project = "cut it into another folder", world.out / "test_video-short.llc"
+    world.out.mkdir()
+    (world.out / "test_video-00.00.01.000-00.00.04.000.mp4").write_bytes(b"mine")
+    world.mark((2, 3), (7, 8))
+    world.shorten()
+    assert advice in world.mm("cut", project, "-o", world.out, code=1)
+    assert advice not in world.mm("cut", project, "--no-smart", "-o", world.out, code=1)
+    (world.out / "test_video-short.mp4").write_bytes(b"mine")
+    assert advice in world.mm("cut", project, "--join", "-o", world.out, code=1)
+    assert advice not in world.mm("cut", project, "-o", tmp_path / "whole")
+    assert " 1 listed" in world.shorten()
+    assert advice not in world.mm("cut", project, "-o", tmp_path / "whole", code=1)
+
+
+@requires_ffmpeg
 def test_best_keeps_one_part_of_one_video_and_never_lists_its_original(world):
     assert "not marked, `mm mark` it first" in world.mm("best", world.video, "-o", world.out, code=1)
     world.mark((2, 3), (7, 8))
@@ -718,6 +734,7 @@ def test_a_project_is_cut_from_its_own_video_and_not_from_one_of_that_name_besid
     def damaged(path):
         raise OSError("input/output error")
 
+    other.touch()  # so its content has to be read to know which video it is
     with monkeypatch.context() as m:
         m.setattr("moment_miner.manifest.fingerprint", damaged)
         assert "cannot be read (input/output error)" in world.mm(
@@ -1144,6 +1161,65 @@ def test_a_project_counts_also_after_its_video_got_a_title(world, tmp_path, copi
     world.index()
     world.mark()
     assert f"not listed: {world.video}: " in world.shorten()
+
+
+@requires_ffmpeg
+def test_what_was_done_with_a_video_counts_also_when_a_copy_of_the_changed_file_comes_first(world, tmp_path):
+    world.mark((2, 3))
+    world.mm("best", world.video, "-o", tmp_path / "elsewhere")
+    copy = world.video.parent / "a" / "copy.mp4"
+    copy.parent.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-i", world.video, "-map", "0", "-c", "copy",
+                    "-metadata", "title=holiday", copy], check=True)
+    shutil.copy2(copy, world.video)
+    world.index()
+    world.mark()
+    assert " 0 listed, 2 kept whole" in world.shorten()
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("replaced", [False, True])
+def test_what_was_done_with_a_video_counts_also_when_it_was_changed_in_place_and_renamed_later(
+        world, tmp_path, replaced):
+    world.mark((2, 3))
+    world.mm("best", world.video, "-o", tmp_path / "elsewhere")
+    before, data = world.video.stat(), bytearray(world.video.read_bytes())
+    data[-1] ^= 1
+    world.video.write_bytes(data)
+    os.utime(world.video, ns=(before.st_atime_ns, before.st_mtime_ns))
+    index = ("index", world.video.parent, "--backend", "mock", "--no-asr", "--no-estimate")
+    renamed = world.video.with_name("jump.mp4")
+    if replaced:
+        subprocess.run(["ffmpeg", "-v", "error", "-i", world.video, "-t", "5", "-c", "copy", renamed], check=True)
+    assert "'unchanged': 1" in world.mm(*index)
+    world.video.replace(renamed)
+    world.mm(*index)
+    world.mark(video=renamed)
+    assert " 0 listed, 1 kept whole" in world.shorten()
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("did", ["best", "cut", "label"])
+def test_what_was_done_with_a_video_counts_also_after_a_new_name_and_two_new_titles(world, tmp_path, did):
+    world.mark((2, 3))
+    if did == "best":
+        world.mm("best", world.video, "-o", tmp_path / "elsewhere")
+    elif did == "cut":
+        _llc(tmp_path / "mine.llc", world.video, (2, 3))
+        world.mm("cut", tmp_path / "mine.llc", "-o", tmp_path / "elsewhere")
+    else:
+        (world.data / "labels.csv").write_text("query,video,start,end\njump,test_video.mp4,2,3\n")
+    renamed = world.video.rename(world.video.with_name("jump.mp4"))
+    world.mm("index", renamed.parent, "--backend", "mock", "--no-asr", "--no-estimate")
+    for title in ("holiday", "holiday 2026"):
+        titled = tmp_path / "titled.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", renamed, "-map", "0", "-c", "copy",
+                        "-metadata", f"title={title}", titled], check=True)
+        titled.replace(renamed)
+        world.index()
+    world.mark(video=renamed)
+    assert f"not listed: {renamed}: nothing worth keeping found, but it is labelled, cut" in world.shorten()
+    assert world.listed() == ""
 
 
 @requires_ffmpeg

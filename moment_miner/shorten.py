@@ -211,7 +211,7 @@ def _why_not_judged(video, marks: MarkStore) -> str | None:
     if video["status"] == "error":
         return f"could not be indexed ({video['error']})"
     if not os.path.isfile(path):
-        return "its file is gone"
+        return "its file is gone; if it was renamed or moved, `mm index` its folder first"
     st = os.stat(path)
     if video["status"] != "done" or (st.st_size, st.st_mtime) != (video["size"], video["mtime"]):
         return "changed since it was indexed, `mm index` its folder first"
@@ -411,8 +411,7 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             itself = {p for p in manifest.all_paths(video["id"])
                       if (row := manifest.video(p)) and row["id"] == video["id"]
                       and not is_another_file(row)}
-            if (not listable or earlier or names.keys() & labelled.keys()
-                    or manifest.was_cut(video["id"]) or manifest.best_projects(video["id"])
+            if (not listable or names.keys() & labelled.keys() or manifest.was_worked_on(video["id"])
                     or any(cut_by_hand(p, itself, exported, projects) for p in known_as)):
                 log(f"not listed: {host}: nothing worth keeping found, but it is "
                     + (f"labelled, cut, shortened, named to `mm best` or in a LosslessCut project{also}"
