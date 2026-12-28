@@ -11,6 +11,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 import click
@@ -22,10 +23,11 @@ from .ffbin import ffmpeg_exe
 from .guard import WriteRefused, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
-from .probe import (BREAK_S, damaged, frames_around, has_picture, interlaced, keyframe_before,
-                    last_frame_end, last_packet, longest_gap, malformed, may_lack_its_end,
-                    packet_times, picture_sizes, picture_span, probe, seek_delay,
-                    unreadable_sound)
+from .probe import (BREAK_S, H265_FIELDS, HELD_S, ROUNDED_S, damaged, frames_around, has_picture,
+                    interlaced, keyframe_before, last_frame_end, last_packet, longest_gap,
+                    malformed, may_lack_its_end, packet_times, picture_sizes, picture_span, probe,
+                    seek_delay, unreadable_sound)
+from .smartcut import PYAV
 
 
 class NameTaken(click.ClickException):
@@ -69,26 +71,7 @@ _SOUND_IN = {".mov": (*_PCM, "aac", "alac", "mp3", "mp2", "ac3", "eac3", "dts", 
 _SOUND_FOR_PHONES = ("aac", "mp3", "opus")
 # Files that ffmpeg writes H.265 to, so that it can be read there.
 _HOLDS_H265 = (".mp4", ".mov", ".m4v", ".mkv", ".ts", ".mts", ".m2ts")
-# A time this close to a frame means that frame: LosslessCut and others write
-# the time of a frame with 3 or 6 digits, and rounding to 3 moves it this far.
-ROUNDED_S = 0.0005
-COLORS = ("color_range", "color_primaries", "color_trc", "colorspace")
-# Screen recordings store one frame for as long as nothing changes. One that is
-# held this long into a clip or up to its end is shown there: a guess at what a
-# viewer sees, not measured.
-HELD_S = 0.1
-
 NOTHING_LEFT = "nothing to cut from {:.3f} s on: the part, or the video, ends at {:.3f} s"
-
-# The type of an H.264 frame that nothing after it reaches behind, and those of
-# HEVC.
-IDR = 5
-CLEAN = {"h264": (IDR,), "hevc": (19, 20)}
-# H.265 stores each half of an interlaced frame as a picture of its own. ffmpeg
-# decodes these without joining them, and x265 is not told that they are halves.
-H265_FIELDS = ("this interlaced H.265 video would come out at half its height; cut single clips "
-               "with --no-smart, which starts at the keyframe before")
-
 
 @dataclass(frozen=True)
 class Encode:
@@ -210,8 +193,8 @@ def _size(path: str, start: float, end: float, source: dict) -> tuple[int, int]:
 
 
 def _check_size(path: str, spans: list[tuple[float, float]]) -> None:
-    """Refuse a cut that smartcut would give another size: it encodes in that of
-    the video's start."""
+    """Refuse a cut that would come out in another size: smart_cut encodes in
+    that of the video's start."""
     source = probe(path)
     for start, end in spans:
         size = _size(path, start, end, source)
@@ -250,8 +233,8 @@ def _new_clip(out: str, note: Callable | None = None):
     if Path(out).exists():
         raise NameTaken(out)
     writable(out)
-    # ffmpeg takes the format from the ending, and for .m4v one that smartcut writes
-    # without a picture.
+    # ffmpeg takes the format from the ending, and for .m4v one that holds less than
+    # an MP4, such as no H.265.
     m4v = Path(out).suffix.lower() == ".m4v"
     part = str(Path(out).with_name(PARTIAL + Path(out).name + (".mp4" if m4v else "")))
     try:
@@ -273,7 +256,7 @@ def _without(unreadable: list[int]) -> list[str]:
 
 def _say_rotation(clip: str, rotation: int) -> None:
     """Write into a finished clip how far players turn it; its packets stay as
-    they are. smartcut only copies what the source says."""
+    they are. smart_cut only copies what the source says."""
     said = str(Path(clip).with_name(f"{PARTIAL}turned-{Path(clip).name.removeprefix(PARTIAL)}"))
     try:
         result = ffbin.run_while_growing(
@@ -345,277 +328,6 @@ def _stream_copy(path: str, start: float, end: float, out: str,
     raise RuntimeError("ffmpeg export failed: " + " | ".join(errors))
 
 
-def _complete_cutter(cutter) -> None:
-    """Eight things smartcut 1.7 leaves out.
-
-    It muxes the frames it re-encodes without a packet duration.
-    The MP4's last sample then lasts 0, its edit list ends where that sample
-    starts, and every decoder drops the last frame of a cut that ends between
-    keyframes (upstream skeskinen/smartcut#27, unanswered). Gives each such
-    packet one frame's duration; remuxed source packets keep their own.
-
-    A GOP that does not start with an IDR frame can need the GOP before it.
-    smartcut encodes the frames that do again in HEVC, but fails when that is
-    the file's first and has no decode times, as in MKV. In H.264 it copies
-    them all, and a decoder drops frames. Encodes such a GOP again, unless it
-    follows the copy of the GOP before it.
-
-    A part that starts while a frame is held has no picture until the next one,
-    and one that ends so is too short, because the frame gets the length of any
-    other. Shows the frame at each start in the source's `held_starts`, and once
-    more before each end in its `held_ends`. An MP4 ends with the frame that is
-    decoded last, which has to be that one: with B-frames it is not.
-
-    It encodes interlaced frames as progressive ones, which a player shows with
-    both fields at once.
-
-    It encodes the ends of a lossless video with loss. ffmpeg's H.264 decoder,
-    which many players use, shows garbage when lossless frames follow others.
-
-    It encodes AV1 as 8-bit 4:2:0 without the source's color tags, and at the
-    default speed of ffmpeg's encoder, where a frame takes seconds. The fastest
-    normal one is seven times as slow as the realtime mode, which also keeps the
-    picture better at the same `crf`, with 5% more bytes for these frames.
-    AV1, VP9 and HEVC from x265 it holds down to the bit rate of the source, which
-    encoded a second time looks worse.
-
-    With B-frames, the first frames it copies are decoded at the times of frames
-    before the clip. Behind a frame that was held for a minute that is a minute
-    before the start, and the file counts it into its length. So it does with a
-    frame's duration, which in the source is the time until the next is decoded,
-    not shown.
-
-    More than two minutes before the GOP it looks for, it seeks to 30 s before
-    it. Where no keyframe lies in between, that is the same place again, and it
-    never ends. Seeks once for each GOP."""
-    if getattr(cutter, "_completed", False):
-        return
-    from av.codec.context import Flags
-
-    segment, finish, fetch_frame = cutter.segment, cutter.finish, cutter.fetch_frame
-    init, init_encoder, remux_segment = cutter.__init__, cutter.init_encoder, cutter.remux_segment
-    fetch_packet = cutter.fetch_packet
-
-    def with_the_same_colors(self, *args, **kwargs):
-        init(self, *args, **kwargs)
-        if self.codec_name == "libaom-av1":
-            self.out_stream.codec_context.pix_fmt = self.in_stream.codec_context.pix_fmt
-            for part in COLORS:
-                setattr(self.out_stream.codec_context, part, getattr(self.in_stream.codec_context, part))
-
-    def as_the_source_needs(self):
-        init_encoder(self)
-        if self.media_container.lossless:
-            del self.encoding_options["crf"]  # which goes before `qp`, and at 10 bits has loss at 0
-            self.encoding_options["qp"] = "0"
-        if self.codec_name == "av1":
-            self.encoding_options |= {"usage": "realtime", "cpu-used": "8"}
-            self.encoding_options |= {part: str(int(getattr(self.in_stream.codec_context, part)))
-                                      for part in COLORS}
-        if self.codec_name in ("av1", "vp9"):
-            self.encoding_options["b"] = "0"
-        elif self.codec_name == "hevc" and "crf" in self.encoding_options:
-            self.encoding_options["x265-params"] += (
-                f":crf={self.encoding_options['crf']}:strict-cbr=0:vbv-maxrate=0:vbv-bufsize=0")
-        if self.media_container.held_ends:
-            self.encoding_options["bf"] = "0"
-            if "x265-params" in self.encoding_options:  # these hold the source's own number
-                self.encoding_options["x265-params"] += ":bframes=0"
-
-    def one_frame(self):
-        lasts = 1 / self.in_stream.guessed_rate
-        # A frame that is repeated before an end has to come after the one it repeats.
-        return min(lasts, HELD_S / 2) if self.media_container.held_ends else lasts
-
-    def with_held_frames(self, *args, **kwargs):
-        def shown_at(t):
-            frame = self.shown
-            frame.pts, frame.time_base = math.ceil(t / self.in_time_base), self.in_time_base
-            return frame
-
-        start = self.held_start
-        for frame in fetch_frame(self, *args, **kwargs):
-            if frame.interlaced_frame and self.codec_name == "hevc":
-                raise RuntimeError(H265_FIELDS)
-            if frame.interlaced_frame and not self.enc_codec.is_open:
-                self.enc_codec.flags |= Flags.interlaced_dct | Flags.interlaced_me
-            if start is not None and frame.pts * (frame.time_base or self.in_time_base) >= start:
-                yield shown_at(start)
-                start = None
-            # Kept for the next part too, which can start while it is still held.
-            self.shown = frame
-            yield frame
-        if start is not None:
-            yield shown_at(start)
-        if self.held_end is not None:
-            self.media_container.repeated += 1
-            yield shown_at(self.held_end - one_frame(self))
-
-    def filled(self, packets):
-        frame = round(one_frame(self) / self.out_time_base)
-        for p in packets:
-            p.duration = p.duration or frame
-        shown = sorted(packets, key=lambda p: p.pts)
-        for p, following in zip(shown, shown[1:]):
-            p.duration = max(1, min(p.duration, following.pts - p.pts))
-        return packets
-
-    def decoded_close_to_the_start(self, s):
-        packets, frame = remux_segment(self, s), round(one_frame(self) / self.out_time_base)
-        early = [p for p in packets if p.dts is not None and p.dts < 0]
-        for i, p in enumerate(early):
-            p.dts = max(p.dts, (i - len(early)) * frame)
-        return packets
-
-    def seeking_once(self, *args):
-        source, sought = self.input_av_container, set()
-
-        def seek(t, **kwargs):
-            if t not in sought:
-                sought.add(t)
-                source.seek(t, **kwargs)
-
-        self.input_av_container = _Instead(source, seek=seek)
-        try:
-            yield from fetch_packet(self, *args)
-        finally:
-            self.input_av_container = source
-
-    def needs_the_gop_before(self, gop):
-        source = self.media_container
-        if self.last_remuxed_segment_gop_index == gop - 1:
-            return False
-        if self.codec_name == "h264" and not source.gop_has_rasl[gop]:
-            # Behind other frames its B-frames are put in the wrong order.
-            return (source.gop_start_nal_types[gop] != IDR and self.segment_start_in_output > 0
-                    and self.in_stream.codec_context.has_b_frames)
-        untimed = source.gop_start_times_dts[gop - 1] == -100_000_000   # smartcut's own mark
-        return source.gop_has_rasl[gop] and (self.codec_name == "h264" or untimed)
-
-    def decodable(self, s):
-        source = self.media_container
-        self.held_start = s.start_time if s.start_time in source.held_starts else None
-        self.held_end = s.end_time if s.end_time in source.held_ends else None
-        if (needs_the_gop_before(self, s.gop_index) or s.gop_index == 0 and source.starts_beside
-                or self.held_end is not None and self.codec_name in CLEAN):
-            s.require_recode = True
-        if not s.require_recode:  # a copied frame keeps the time it has in the source
-            self.held_end = None
-        return segment(self, s)
-
-    cutter.segment = lambda self, s: filled(self, decodable(self, s))
-    cutter.finish = lambda self: filled(self, finish(self))
-    cutter.fetch_frame = with_held_frames
-    cutter.__init__ = with_the_same_colors
-    cutter.init_encoder = as_the_source_needs
-    cutter.remux_segment = decoded_close_to_the_start
-    cutter.fetch_packet = seeking_once
-    cutter._completed = True
-
-
-class _Instead:
-    """`of`, with some of its attributes replaced."""
-
-    def __init__(self, of, **replaced):
-        self.__dict__.update(replaced, of=of)
-
-    def __getattr__(self, name):
-        return getattr(self.of, name)
-
-
-def _open_known(path: str, *args, **kwargs):
-    """A video for smartcut 1.7, which asks every sound track for its decoder,
-    without those that ffmpeg cannot read, such as an iPhone's spatial sound."""
-    import av
-
-    video = av.open(path, *args, **kwargs)
-    known = [s for s in video.streams.audio if s.codec_context is not None]
-    return _Instead(video, streams=_Instead(video.streams, audio=known))
-
-
-def _mend(container) -> None:
-    """Two kinds of file that smartcut 1.7 reads wrong.
-
-    In a recording that starts between two keyframes, it takes the end of the
-    frames before the first one for the end of the first GOP. Every GOP then
-    has the end of the one before it, and the clip gets no picture.
-
-    A cut starts at the first GOP, wherever the file does. A recording can start
-    with sound alone, which is then left out. A video trimmed without encoding
-    starts at a keyframe before its start and hides what comes too early, which
-    is then copied too. The GOP that the file starts in is encoded from there,
-    as one with those before it when its first frames can need them."""
-    if len(container.gop_end_times_dts) > len(container.gop_start_times_dts):
-        del container.gop_end_times_dts[0]
-    gops, start = container.gop_start_times_pts_s, container.start_time
-    codec = container.video_stream.codec_context.name
-    while len(gops) > 1 and gops[1] <= start:
-        joined = codec in CLEAN and container.gop_start_nal_types[1] not in CLEAN[codec]
-        for of_each in (gops, container.gop_start_times_dts, container.gop_start_nal_types,
-                        container.gop_leading_end_dts, container.gop_has_rasl):
-            del of_each[1 if joined else 0]
-        del container.gop_end_times_dts[0]
-    container.starts_beside = (gops[0] < start - ROUNDED_S or gops[0] - start > HELD_S
-                               and codec in CLEAN)
-    if container.starts_beside:
-        gops[0] = start
-
-
-def _mark_open_gops(container, start: float, end: float) -> None:
-    """Tell smartcut which H.264 GOPs between `start` and `end` begin with an
-    IDR frame, and which show frames before their first one. It looks for the
-    second only in HEVC, as `gop_has_rasl`, and for the first only at the start
-    of a packet, where an MP4 can hold something else."""
-    if (container.video_stream.codec_context.name != "h264"
-            or all(nal == IDR for nal in container.gop_start_nal_types)):
-        return
-    import av
-    from av.bitstream import BitStreamFilterContext
-    from smartcut.nal_tools import get_h264_nal_unit_type
-
-    shown = np.array([float(t) for t in container.gop_start_times_pts_s])
-    first = int(np.searchsorted(shown, start, side="right")) - 1
-    seen = set()
-    with av.open(container.path, metadata_errors="ignore") as source:
-        video = source.streams.video[0]
-        annexb = BitStreamFilterContext("h264_mp4toannexb", video)
-        if first > 0:
-            source.seek(container.gop_start_times_dts[first], stream=video)
-        for packet in source.demux(video):
-            if packet.pts is None or not packet.is_keyframe:
-                continue
-            t = float(packet.pts * packet.time_base)
-            gop = max(0, int(np.searchsorted(shown, t, side="right")) - 1)  # 0 if hidden
-            if shown[gop] > end:
-                break
-            if gop not in seen:
-                seen.add(gop)
-                nal = get_h264_nal_unit_type(b"".join(map(bytes, annexb.filter(packet))))
-                container.gop_start_nal_types[gop] = nal
-                container.gop_has_rasl[gop] = nal != IDR and t > shown[gop]
-
-
-def _is_lossless(container) -> bool:
-    """Whether an H.264 video is stored without loss, which only its headers say."""
-    if (container.video_stream.codec_context.name != "h264"
-            or "4:4:4" not in (container.video_stream.codec_context.profile or "")):
-        return False
-    said = ffbin.run([ffmpeg_exe(), "-v", "info", "-nostats", "-i", container.path, "-map", "0:v:0",
-                      "-c", "copy", "-frames:v", "1", "-bsf:v", "trace_headers", "-f", "null", "-"],
-                     check=True, capture_output=True, text=True, errors="replace").stderr
-    return re.search(r"qpprime_y_zero_transform_bypass_flag\s+1 = 1", said) is not None
-
-
-def _starts_clean(container, start: float, end: float) -> bool:
-    """Whether no GOP between `start` and `end` needs the one before it, as in
-    the files of most cameras."""
-    clean = CLEAN.get(container.video_stream.codec_context.name, ())
-    shown = [float(t) for t in container.gop_start_times_pts_s]
-    first = max(0, int(np.searchsorted(shown, start, side="right")) - 1)
-    return all(nal in clean
-               for nal, t in zip(container.gop_start_nal_types[first:], shown[first:]) if t < end)
-
-
 def _frames(path: str) -> int:
     import av
 
@@ -638,15 +350,6 @@ def _check_picture(out: str, begins: float, ends: float, fps: float, sound: bool
             or last > ends + off):
         raise RuntimeError(f"the picture of the clip goes from {max(0.0, first):.2f} to {end:.2f} s "
                            f"instead of from {float(begins):.2f} to {float(ends):.2f} s")
-
-
-class _NoPackets:
-    """What smartcut asks of a track, for one that adds nothing."""
-
-    def segment(self, _):
-        return []
-
-    finish = list
 
 
 # With the import path of `mm`, so that it runs the same copy of the package.
@@ -678,48 +381,40 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str,
 
 
 def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
-    """Frame-accurate export via the `smartcut` package (optional extra): the
-    `spans` of `path`, in time order and apart from each other, as one video.
+    """Frame-accurate export with the code in `smartcut/`: the `spans` of `path`,
+    in time order and apart from each other, as one video.
 
     Stream copy can only begin on a keyframe, so a plain copy snaps
     backwards and hands back up to one GOP of footage nobody asked for
-    (0.48 s on the Canon sources here). smartcut recodes only the GOPs
-    it has to at both ends and passes the rest through untouched: the
-    copied interior decodes bit-identically to the source.
+    (0.48 s on the Canon sources here). This encodes only the GOPs it has to
+    at both ends and passes the rest through untouched: the copied interior
+    decodes bit-identically to the source.
 
-    Pinned deliberately. The package was deprecated in February 2026, but
-    it is MIT, pure Python, and its only heavy dependency is PyAV; if a
-    future PyAV breaks it, vendoring the five modules it uses is the
-    escape hatch. Do not replace it with hand-rolled ffmpeg calls — that
-    is what this code used to be, and it cut four frames early on real
-    50 fps footage while passing its own tests.
+    Do not replace it with ffmpeg calls: those cut four frames early on real
+    50 fps footage while passing their own tests.
     """
     try:
-        from fractions import Fraction
+        import av
+    except ImportError:  # pragma: no cover - depends on install extras
+        av = None
+    if av is None or av.__version__ != PYAV:
+        raise RuntimeError(f"smart cut needs PyAV {PYAV}, "
+                           + (f"and {av.__version__} is installed" if av else "which is not installed")
+                           + ": pip install -e '.[smartcut]'")
+    from .smartcut.cut_video import smart_cut as cut_spans
+    from .smartcut.media_container import MediaContainer
+    from .smartcut.nal_tools import CLEAN
 
-        from smartcut.cut_video import (AudioExportInfo, AudioExportSettings,
-                                        VideoCutter, VideoExportMode,
-                                        VideoExportQuality, VideoSettings,
-                                        smart_cut as _smart_cut)
-        from smartcut import media_container
-    except ImportError as exc:  # pragma: no cover - depends on install extras
-        raise RuntimeError(
-            "smart cut needs the 'smartcut' extra: pip install -e '.[smartcut]'"
-        ) from exc
-    _complete_cutter(VideoCutter)
-
-    media_container.av_open = _open_known
     try:
-        container = media_container.MediaContainer(path)
+        container = MediaContainer(path)
     except BlockingIOError as e:  # what ffmpeg says when it finds no packet for long
         raise RuntimeError(f"smart cut failed: it cannot read this file to its end ({e.strerror}), "
                            "as when a place in it is damaged; try single clips with --no-smart "
                            "or --re-encode, and check them") from e
-    container.av_container = container.av_container.of
 
     def exact(t: float) -> Fraction:
         """The time of the frame that `t` means, or `t` between two frames.
-        smartcut compares exactly, and a rounded time is off its frame."""
+        The cut compares exactly, and a rounded time is off its frame."""
         t, times = Fraction(t), container.video_frame_times
         i = np.searchsorted(times, t + container.start_time)
         near = min((f - container.start_time for f in times[max(0, i - 1):i + 1]),
@@ -728,7 +423,7 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
         if abs(near - t) <= ROUNDED_S + 1e-6:
             return near
         # With only keyframes, as in ProRes, the next frame's time gives the
-        # same picture and leaves nothing to encode, which smartcut cannot do
+        # same picture and leaves nothing to encode, which PyAV cannot do
         # in most such codecs. Behind a frame that is held for longer, it would
         # give the clip another length, so there H.264 and HEVC are encoded, and
         # the others fail.
@@ -739,13 +434,6 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
                 return following
         return t
 
-    def keep_date(output):
-        # smartcut copies no tags. A factory is its one hook that gets the
-        # output file before the header, which holds the date, is written.
-        if shot_at := container.av_container.metadata.get("creation_time"):
-            output.metadata["creation_time"] = shot_at
-        return _NoPackets()
-
     try:
         source_codec = container.video_stream.codec_context.name
         if source_codec == "h264" and container.av_container.format.name == "avi":
@@ -755,19 +443,16 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
         if source_codec == "h264" and color.startswith("gbrp"):
             raise RuntimeError("smart cut failed: it cannot encode RGB color; try single clips "
                                "with --no-smart, which keeps it, or with --re-encode")
-        _mend(container)
+        container.start_where_the_file_does()
         only_keyframes = len(container.video_keyframe_indices) == len(container.video_frame_times)
         times = [t - container.start_time for t in container.video_frame_times]
-        frames, container.repeated = 0, 0
-        begins, ends = None, 0
-        container.held_starts, container.held_ends = set(), set()
+        frames, begins, ends = 0, None, 0
         asked, spans = spans, [(exact(start), exact(end)) for start, end in spans]
         for (start, end), (a, b) in zip(spans, asked):
-            # smartcut writes such a part without a picture and reports nothing.
             first, last = np.searchsorted(container.video_frame_times, [
                 start + container.start_time, end + container.start_time])
             stop, copied = end + container.start_time, False
-            # smartcut then takes all that is left, and rounds to a microsecond.
+            # The cut then takes all that is left, and rounds to a microsecond.
             if end >= container.duration - Fraction(1, 10**6):
                 last, end = len(times), container.duration
                 stop = end + container.start_time + Fraction(1, 10000)  # its own end of the last GOP
@@ -783,45 +468,31 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
             if first >= last:
                 raise RuntimeError(f"no picture between {a:.3f} and {b:.3f} s")
             frames += int(last - first)
-            # Sound before the first GOP is left out, see _mend.
+            # Sound before the first GOP is left out.
             start = max(start, container.gop_start_times_pts_s[0] - container.start_time)
             if begins is None:
                 begins = 0 if held else times[first] - start
             # What is copied to its end stops where the source's own picture does.
             ends += (times[-1] if copied else end) - start
         whole = [float(t + container.start_time) for t in (spans[0][0], spans[-1][1])]
-        _mark_open_gops(container, *whole)
-        audio = [AudioExportSettings(codec="passthru")] * len(container.audio_tracks)
+        container.mark_open_gops(*whole)
         try:
-            container.lossless = _is_lossless(container)
-            failure = _smart_cut(
-                container,
-                spans,
-                out,
-                audio_export_info=AudioExportInfo(output_tracks=audio),
-                video_settings=VideoSettings(VideoExportMode.SMARTCUT,
-                                             VideoExportQuality.NEAR_LOSSLESS, "copy"),
-                log_level="error",
-                external_generator_factories=[keep_date],
-            )
-            # smartcut loses frames of some rare kinds, such as MPEG-2 with open
-            # GOPs, and reports nothing. Counting decodes the whole clip.
-            if failure is None and not only_keyframes and not _starts_clean(container, *whole):
+            cut_spans(container, spans, out)
+            # It loses frames of some rare kinds, such as MPEG-2 with open GOPs,
+            # and reports nothing. Counting decodes the whole clip.
+            if not only_keyframes and not container.starts_clean(*whole):
                 if (got := _frames(out) - container.repeated) != frames:
-                    failure = RuntimeError(f"{got} of {frames} frames came out")
-            if failure is None:
-                _check_picture(out, begins, ends, container.video_stream.guessed_rate,
-                               bool(container.audio_tracks))
-        except Exception as exc:   # it returns some and raises others
-            failure = exc
+                    raise RuntimeError(f"{got} of {frames} frames came out")
+            _check_picture(out, begins, ends, container.video_stream.guessed_rate,
+                           bool(container.audio_tracks))
+        except Exception as e:
+            no_help = isinstance(e, (OSError, ffbin.FFmpegKilled)) or H265_FIELDS in str(e)
+            way_out = "" if no_help else (
+                "; try single clips with --re-encode"
+                + ("" if source_codec in _SOURCE_CODEC else " --codec h264, or prores for editing"))
+            raise RuntimeError(f"smart cut failed: {e}{way_out}") from e
     finally:
         container.close()
-    if failure is not None:
-        no_help = isinstance(failure, (OSError, ffbin.FFmpegKilled)) or H265_FIELDS in str(failure)
-        way_out = "" if no_help else (
-            "; try single clips with --re-encode"
-            + ("" if source_codec in _SOURCE_CODEC else " --codec h264, or prores for editing"))
-        raise RuntimeError(f"smart cut failed: {failure}{way_out}") from failure
 
 
 def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
@@ -905,7 +576,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         filters.append("tpad=stop=1:stop_mode=clone")
         shown = f"if(gt(PTS\\,{tick(held)})\\,{end + offset - 0.04:.6f}/TB\\,{shown})"
     if held_end or Path(out).suffix.lower() == ".avi":
-        # The last frame has to be decoded last, see _complete_cutter, and an AVI
+        # The last frame has to be decoded last, as in VideoCutter, and an AVI
         # does not say when a frame is shown.
         cmd += ["-bf", "0"]
     if shown != "PTS":

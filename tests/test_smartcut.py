@@ -126,7 +126,7 @@ def test_a_killed_look_for_loss_ends_the_cut(tmp_path, monkeypatch):
     source, killed = _made(tmp_path, "a.mp4", "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv444p"), tmp_path / "ffmpeg"
     killed.write_text("#!/bin/sh\nkill -9 $$\n")
     killed.chmod(0o755)
-    monkeypatch.setattr("moment_miner.export.ffmpeg_exe", lambda: str(killed))
+    monkeypatch.setattr("moment_miner.ffbin.ffmpeg_exe", lambda: str(killed))
     with pytest.raises(RuntimeError, match="memory runs out$"):
         cut_here(str(source), [(0.52, 2.6)], str(tmp_path / "b.mp4"))
 
@@ -175,7 +175,7 @@ def test_no_smart_snaps_back_to_a_keyframe(tmp_path, fast_video):
 
 @requires_ffmpeg
 def test_an_m4v_is_cut_like_the_same_video_as_mp4(tmp_path, fast_video):
-    """For this ending ffmpeg has a format of its own, to which smartcut writes no picture."""
+    """For this ending ffmpeg has a format of its own, which holds less than an MP4."""
     video = tmp_path / "film.m4v"
     shutil.copy(fast_video, video)
     clip = export_clip(str(video), 2.2, 4.1, str(tmp_path / "clips.m4v"))[0]
@@ -407,7 +407,7 @@ def test_a_time_that_names_a_frame_cuts_at_that_frame(tmp_path, exact_video, dig
 @pytest.mark.usefixtures("in_this_process")
 @pytest.mark.parametrize("exact_video", ["mp4"], indirect=True)
 def test_a_cut_on_keyframes_encodes_nothing_again(tmp_path, exact_video, monkeypatch):
-    from smartcut.cut_video import VideoCutter
+    from moment_miner.smartcut.cut_video import VideoCutter
 
     def no_recode(*_):
         raise AssertionError("a frame was encoded again")
@@ -445,6 +445,13 @@ def test_no_smart_finds_its_keyframe_among_uneven_frame_times(tmp_path, ext):
                                 str(tmp_path / f"clip.{ext}"), smart=False)
     assert start == pytest.approx(times[50], abs=1e-5)
     assert _closest(_frames(out), _frames(video))[:30] == list(range(50, 80))
+
+
+def test_the_default_cut_refuses_a_version_of_pyav_that_it_is_not_tested_with(tmp_path, monkeypatch):
+    av = pytest.importorskip("av")
+    monkeypatch.setattr(av, "__version__", "99.0")
+    with pytest.raises(RuntimeError, match=r"needs PyAV .*, and 99\.0 is installed: pip install"):
+        cut_here("a.mp4", [(0.0, 1.0)], str(tmp_path / "b.mp4"))
 
 
 def test_a_stream_copy_without_a_picture_is_refused(tmp_path, monkeypatch):
@@ -609,7 +616,7 @@ def test_an_open_gop_is_copied_only_behind_the_one_before(
     """The keyframes are 0, 30, 40 and 70. The one at 40, a change of scene, has
     no frames that need the GOP before, but behind encoded frames a decoder can
     still show the ones after it in the wrong order."""
-    from smartcut.cut_video import VideoCutter
+    from moment_miner.smartcut.cut_video import VideoCutter
 
     again, recode = [], VideoCutter.recode_segment
     monkeypatch.setattr(VideoCutter, "recode_segment",
@@ -771,7 +778,7 @@ def test_a_full_disk_is_not_answered_with_another_way_to_cut(tmp_path, fast_vide
     def full(*_, **__):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr("smartcut.cut_video.smart_cut", full)
+    monkeypatch.setattr("moment_miner.smartcut.cut_video.smart_cut", full)
     with pytest.raises(RuntimeError, match=r"smart cut failed: .*No space left on device$"):
         export_clip(str(fast_video), 1.0, 2.0, str(tmp_path / "clip.mp4"))
 
@@ -898,7 +905,7 @@ def test_a_stream_without_any_times_is_refused_with_the_reason(tmp_path):
 @requires_ffmpeg
 @pytest.mark.usefixtures("in_this_process")
 def test_a_video_trimmed_in_a_held_frame_is_copied_from_the_keyframe_after_it(tmp_path, monkeypatch):
-    from smartcut.cut_video import VideoCutter
+    from moment_miner.smartcut.cut_video import VideoCutter
 
     held, video = _held(tmp_path, options=("-force_key_frames", "10")), tmp_path / "trimmed.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-ss", "6", "-i", str(held), "-c", "copy", str(video)],

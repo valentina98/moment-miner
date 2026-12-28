@@ -259,7 +259,7 @@ def test_an_interlaced_video_stays_interlaced_or_is_deinterlaced(tmp_path, name,
          "-vf", f"interlace=scan={field}:lowpass=0", "-c:v", "libx264", "-flags", "+ildct+ilme",
          "-g", gop, str(source)], check=True)
     assert _marks(source) == {mark}
-    pytest.importorskip("smartcut")
+    pytest.importorskip("av")
     for way, kept, how in [("default", True, {}), ("again", True, {"encode": Encode()}),
                            ("prores", True, {"encode": Encode(codec="prores")}),
                            ("hevc", False, {"encode": Encode(codec="h265")}),
@@ -282,7 +282,7 @@ def test_an_interlaced_h265_video_is_only_copied(tmp_path):
         [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=50:duration=3",
          "-vf", "interlace=scan=tff,separatefields", "-c:v", "libx265", "-x265-params",
          "log-level=none:interlace=tff:keyint=50", str(source)], check=True)
-    pytest.importorskip("smartcut")
+    pytest.importorskip("av")
     for how in ({}, {"encode": Encode()}, {"encode": Encode(codec="h264", size=(160, 120))}):
         with pytest.raises(RuntimeError, match="half its height.*--no-smart") as e:
             export_clip(str(source), 0.7, 2.2, str(tmp_path), **how)

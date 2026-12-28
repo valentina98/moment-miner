@@ -79,7 +79,7 @@ def test_a_clip_across_the_change_is_refused_and_told_where_it_is(videos, tmp_pa
 
 @pytest.mark.parametrize("suffix", [".ts", ".mp4"])
 def test_the_default_cut_leaves_a_part_of_another_size_to_the_others(videos, tmp_path, suffix):
-    pytest.importorskip("smartcut")
+    pytest.importorskip("av")
     video, clip = str(videos / f"video{suffix}"), tmp_path / f"clip{suffix}"
     with pytest.raises(RuntimeError, match="480x270 here and 320x240 at the video's start"):
         export_clip(video, 4.5, 5.9, str(clip))

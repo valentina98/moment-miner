@@ -10,6 +10,18 @@ from . import ffbin
 from .ffbin import ffprobe_exe
 from .timefmt import parse_ts
 
+# A time this close to a frame means that frame: LosslessCut and others write
+# the time of a frame with 3 or 6 digits, and rounding to 3 moves it this far.
+ROUNDED_S = 0.0005
+# Screen recordings store one frame for as long as nothing changes. One that is
+# held this long into a clip or up to its end is shown there: a guess at what a
+# viewer sees, not measured.
+HELD_S = 0.1
+# H.265 stores each half of an interlaced frame as a picture of its own. ffmpeg
+# decodes these without joining them, and x265 is not told that they are halves.
+H265_FIELDS = ("this interlaced H.265 video would come out at half its height; cut single clips "
+               "with --no-smart, which starts at the keyframe before")
+
 # The last frame of a whole file can end a little before the length its
 # container gives; a gap longer than this is a break.
 BREAK_S = 0.5

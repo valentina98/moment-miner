@@ -16,7 +16,7 @@ A clip is named `<video>-<from>-<to>`, as LosslessCut names it, with the rank of
 | `--no-smart` | up to one keyframe distance early, a few frames late | nothing |
 | `--re-encode` | on the exact frame | the whole clip |
 
-A copied stream can only begin on a keyframe, which can be a second before the cut you asked for. It also cannot stop on an exact frame, because a video stores some frames after later ones that they depend on. The default cut therefore encodes the frames next to the two cuts again, at near-lossless quality, and copies everything between them unchanged. It uses [smartcut](https://github.com/skeskinen/smartcut).
+A copied stream can only begin on a keyframe, which can be a second before the cut you asked for. It also cannot stop on an exact frame, because a video stores some frames after later ones that they depend on. The default cut therefore encodes the frames next to the two cuts again, at near-lossless quality, and copies everything between them unchanged. The code for this comes from [smartcut](https://github.com/skeskinen/smartcut) 1.7 (MIT licence) and lies in `moment_miner/smartcut/`.
 
 Some cameras write H.264 with keyframes that depend on the frames before them (open GOP). The default cut then encodes everything up to the next full keyframe again, which can be the whole clip.
 

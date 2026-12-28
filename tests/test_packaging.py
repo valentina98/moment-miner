@@ -26,3 +26,11 @@ def test_the_speech_librarys_usage_reports_are_off_before_it_loads():
     code = "import moment_miner.asr, os; print(os.environ['ORT_DISABLE_TELEMETRY'])"
     done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert done.stdout.strip() == "1", done.stderr
+
+
+def test_the_cuts_ask_for_the_version_of_pyav_that_is_installed_with_them():
+    from moment_miner.smartcut import PYAV
+
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    assert extras["smartcut"] == [f"av=={PYAV}"]
+    assert f"av=={PYAV}" in (ROOT / "constraints.txt").read_text().split()
