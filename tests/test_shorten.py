@@ -16,7 +16,7 @@ from moment_miner.marks import Mark, MarkStore
 from moment_miner.hostpaths import gitignore
 from moment_miner.shorten import Protected, fault_of, lacks
 
-from .conftest import requires_ffmpeg, requires_unix
+from .conftest import requires_ffmpeg, requires_permissions, requires_unix
 
 SETTINGS = {"win": 8.0, "stride": 4.0, "frames_per_window": 8, "frame_w": 456, "frame_h": 256,
             "backend": "mock"}
@@ -328,6 +328,77 @@ def test_a_video_the_user_worked_on_is_never_called_useless(world, worked_on):
     world.mark()
     output = world.shorten(*options)
     assert "labelled, cut, shortened or named to `mm best` before" in output and "0 listed" in output
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("copy", [False, True])
+def test_a_name_that_looks_like_a_cut_of_the_old_one_makes_no_cut(world, copy):
+    other = world.video.with_name("test_video-beach.mp4")
+    if copy:
+        shutil.copy(world.video, other)
+    else:
+        world.video.rename(other)
+    world.mm("index", other.parent, "--backend", "mock", "--no-asr", "--no-estimate")
+    world.mark(video=other)
+    output = world.shorten()
+    assert "not listed" not in output and str(other) in world.listed()
+    if copy:  # Now a real cut has the name, and no `mm index` ran since.
+        other.write_bytes(b"a cut")
+        assert f"not listed: {world.video}: " in world.shorten()
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("to", ["renamed.mp4", "2024/test_video.mp4", "2024/renamed.mp4",
+                                "../moved/renamed.mp4"])
+@pytest.mark.parametrize("known_by", ["label", "project"])
+@pytest.mark.parametrize("shorter", [False, True])
+def test_a_renamed_or_moved_video_keeps_what_the_user_made_for_it(world, to, known_by, shorter):
+    if shorter:
+        world.joined()
+    else:
+        world.mark()
+    if known_by == "label":
+        (world.data / "labels.csv").write_text("query,video,start,end\nflip,test_video.mp4,4.5,5.5\n")
+    else:
+        _llc(world.video.with_name("test_video-proj.llc"), "test_video.mp4", (4.0, 6.0))
+    if "moved" in to:  # its folder too, with the project in it
+        world.manifest.forget(str(world.video))
+        world.video.parent.rename(world.video.parents[1] / "moved")
+        world.video = world.video.parents[1] / "moved" / "test_video.mp4"
+    now = world.video.with_name(Path(to).name) if "moved" in to else world.video.parent / to
+    now.parent.mkdir(exist_ok=True)
+    world.video.rename(now)
+    world.manifest.scan(now.parent)
+    world.manifest.forget(str(world.video))
+    world.manifest.mark_done(str(now), 10.0, SETTINGS)
+    output = world.mm("shorten", now.parent, "-o", world.out)
+    assert f"not listed: {now}: " in output and "0 listed" in output
+    assert ("what names test_video.mp4 counts too" in output) == (now.name != "test_video.mp4")
+    assert (f"what lies in {world.video.parent} counts too" in output) == ("2024" in to)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("before", [
+    pytest.param("unreadable", marks=requires_permissions), "a file", "gone"])
+def test_a_video_that_was_in_a_folder_which_cannot_be_read_is_not_listed(world, before):
+    world.mark()
+    old, now = world.video.parent, world.video.parents[1] / "new" / "renamed.mp4"
+    now.parent.mkdir()
+    world.video.rename(now)
+    world.manifest.scan(now.parent)
+    world.manifest.forget(str(world.video))
+    world.manifest.mark_done(str(now), 10.0, SETTINGS)
+    if before == "unreadable":
+        old.chmod(0)
+    else:
+        old.rename(old.with_name("elsewhere"))
+    if before == "a file":
+        old.touch()
+    output = world.mm("shorten", now.parent, "-o", world.out)
+    if before == "unreadable":
+        old.chmod(0o755)
+        assert f"not listed: {now}: it is or was in {old}, which cannot be read" in output
+    assert f"{int(before != 'unreadable')} listed" in output
 
 
 @requires_ffmpeg

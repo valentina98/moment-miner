@@ -74,7 +74,7 @@ The list is for the owner of the videos, and it is no permission to delete anyth
 
 These are never listed:
 
-- a video with nothing worth keeping that you labelled (`<data>/labels.csv`, or `--labels FILE`), cut, named to `mm best`, or have a LosslessCut project of, beside it or in the folder of `-o`: you had a reason to work on it
+- a video with nothing worth keeping that you labelled (`<data>/labels.csv`, or `--labels FILE`), cut, named to `mm best`, or have a LosslessCut project of, beside it or in the folder of `-o`: you had a reason to work on it. This also counts under the name and in the folder that the video had when `mm index` last saw it there
 - a clip or a joined video that `mm cut` wrote, also after you moved it into the footage
 - a video you protect with `--protect`, repeatable, in `.gitignore` syntax: a folder name (`family/`), a path in FOLDER (`trips/family/`) or a whole path, without `~`. A profile can hold patterns, and those on the command line add to them. The run says how many videos each pattern met, so that a misspelt one shows as 0:
 
