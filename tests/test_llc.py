@@ -307,6 +307,7 @@ def test_a_new_file_goes_into_a_data_folder_that_is_under_data_on_the_host(tmp_p
     assert in_container(f"{data}/mm/labels.csv") == f"{data}/labels.csv"
 
 
+@requires_unix
 def test_a_typed_path_means_the_footage_when_the_data_folder_holds_it_too(monkeypatch):
     monkeypatch.setenv("MM_HOST_PATHS", "/videos=/;/videos/drive/f=/drive/f;/data=/drive/f")
     assert in_container("/drive/f/a.mp4") == "/videos/drive/f/a.mp4"

@@ -8,7 +8,7 @@ from moment_miner.embeddings.mock import MockBackend
 from moment_miner.evaluate import evaluate, load_labels, names, shortest_name
 from moment_miner.store import SegmentStore
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, requires_unix
 
 
 def _store_with(tmp_path, be, docs):
@@ -133,6 +133,7 @@ def test_a_label_may_name_any_copy_of_its_video(tmp_path):
         assert evaluate(label, be, store, k=1, copies=copies)["recall"] == 1, video
 
 
+@requires_unix
 def test_a_whole_path_names_its_video_where_no_shorter_one_does():
     paths = "/footage/C1.MP4", "/old/footage/C1.MP4"
     assert [shortest_name(p, paths) for p in paths] == ["/footage/C1.MP4", "old/footage/C1.MP4"]

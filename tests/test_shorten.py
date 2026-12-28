@@ -1118,6 +1118,7 @@ def test_an_older_list_is_called_out_of_date_when_nothing_may_go(world):
 
 
 @requires_ffmpeg
+@requires_permissions
 def test_projects_in_a_folder_that_cannot_be_read_keep_a_video_off_the_list(world, tmp_path):
     world.joined()
     _llc(world.out / "the jump.llc", "test_video.mp4", (4.5, 5.5))
@@ -1233,6 +1234,7 @@ def test_a_project_that_names_its_video_as_windows_does_counts(world, named):
 
 
 @requires_ffmpeg
+@requires_unix
 def test_a_link_that_leads_to_itself_stops_nothing(world):
     world.mark()
     world.out.mkdir()

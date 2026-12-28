@@ -11,7 +11,7 @@ from moment_miner.captions import CaptionCache
 from moment_miner.cli import main
 from moment_miner.manifest import Manifest
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, requires_unix
 from .test_alongside import _both, _with, archive  # noqa: F401
 from .test_batches import api  # noqa: F401
 from .test_captions import CAPTION, Recording, _api, _bought, _indexed, _mm
@@ -95,6 +95,7 @@ def test_the_speech_of_a_file_that_took_the_name_is_not_kept(tmp_path, synthetic
         assert db.execute("SELECT * FROM transcripts").fetchall() == []
 
 
+@requires_unix  # Windows renames no file that ffmpeg is reading.
 def test_mm_process_goes_on_with_the_captions_of_the_next_video(archive, tmp_path, monkeypatch):  # noqa: F811
     asked, read = _with(monkeypatch, Recording()), alongside.windows_and_stills
 
