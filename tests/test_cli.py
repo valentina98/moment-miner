@@ -453,7 +453,7 @@ def test_a_hit_keeps_its_end_when_the_video_is_shorter_now(tmp_path, synthetic_v
 
     def hits():
         return json.loads(_mm(data_dir, "search", "test pattern", "--backend", "mock", "--json",
-                              "-o", str(tmp_path / "p")).stdout)
+                              "--pad", "0", "-o", str(tmp_path / "p")).stdout)
 
     before = hits()
     Manifest(data_dir / "manifest.db").note_length(str(synthetic_video), 1.0)

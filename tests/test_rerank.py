@@ -90,12 +90,15 @@ def test_segments_are_reranked_before_overlapping_ones_are_merged():
         return hits[::-1]
 
     class Store:
+        def count(self, where):
+            return len(rows)
+
         def search(self, *args, **kwargs):
             return rows
 
     hits = search("flour", MockBackend(), Store(), rerank=last_first)
     assert seen == ["oven", "bowl", "sugar", "flour"]
-    assert [h["path"] for h in hits] == ["b", "a"]
+    assert [h["path"] for h in hits] == ["b", "b", "a"]
 
 
 class Api:
