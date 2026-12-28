@@ -57,7 +57,8 @@ def main(ctx, data_dir):
 
 def _alone(data_dir, work: str) -> guard.Lock:
     """End this command if another one does the same `work` in the data folder:
-    "index", which writes the index, or "paid", which buys for captions.db."""
+    "index", which writes the index, "paid", which buys for captions.db, or "shorten",
+    which writes the list of videos that could go."""
     lock = guard.Lock(data_dir, work)
     if not lock.take():
         raise click.ClickException(
@@ -1537,9 +1538,9 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
         try:
             yield
         except BaseException:
-            # A video that gets this name later is no clip of ours.
-            # It has its name already when the run was stopped right after.
-            if new and os.path.exists(written):
+            # A video that gets this name later is no clip of ours. The clip can be there
+            # all the same: this run was stopped right after, or another one wrote it.
+            if new and not manifest.holds_a_clip(Path(clip)):
                 manifest.forget_export(clip)
             raise
 
@@ -1613,6 +1614,7 @@ def shorten(ctx, folder, output, protect, labels):
     from .shorten import shorten as run_shorten
 
     data_dir = ctx.obj
+    _alone(data_dir, "shorten")
     # One pattern typed must not switch off those a profile protects with.
     protect = dict.fromkeys([*protect, *((ctx.default_map or {}).get("protect") or ())])
     if labels and not Path(labels).is_file():

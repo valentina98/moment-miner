@@ -743,12 +743,12 @@ def caption_indexed(
         here = {r["id"] for rows in by_path.values() for r in rows}
         if feeds_search and (elsewhere := len(batches.bought - here)):
             log(f"{elsewhere} of the captions belong to videos outside {on_host(folder)}, which "
-                f"`mm caption{cache.option}` over their folder puts into search, or to a video that "
-                "another file has replaced")
+                f"`mm caption{cache.option}` over their folder puts into search, or to segments that "
+                "have changed since they were sent: another file, `mm rotate` or `mm index --window`")
         if elsewhere := len(batches.failed - here):
             log(f"{elsewhere} of the failed captions belong to videos outside {on_host(folder)}, for "
                 f"which `mm caption{cache.option}` over their folder buys those that have none, or to "
-                "a video that another file has replaced")
+                "segments that have changed since they were sent")
         force = False
     counts = {"videos": 0, "captioned": 0, "reused": 0, "errors": len(batches.failed)}
     failed_requests = 0  # In a row, over all videos.

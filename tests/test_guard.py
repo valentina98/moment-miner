@@ -293,6 +293,7 @@ BUSY = "Error: another mm command is working on "
     ("index", ["caption", "{videos}", "--backend", "mock", "--model", "mock"]),
     ("paid", ["caption", "{videos}", "--backend", "mock", "--model", "mock"]),
     ("paid", ["mark", "{videos}", "--backend", "mock", "--model", "mock"]),
+    ("shorten", ["shorten", "{videos}"]),
 ])
 def test_a_second_command_on_a_data_folder_ends_at_once(tmp_path, work, command):
     videos = tmp_path / "videos"

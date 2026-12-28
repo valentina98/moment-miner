@@ -376,14 +376,16 @@ def test_a_cut_stopped_when_a_clip_just_got_its_name_keeps_it_noted(tmp_path, sy
                                                                     monkeypatch):
     from moment_miner import export
 
-    data_dir, folder, rename = _indexed(tmp_path, synthetic_video), synthetic_video.parent, os.rename
+    data_dir, folder = _indexed(tmp_path, synthetic_video), synthetic_video.parent
+    how = "rename" if os.name == "nt" else "link"
+    give = getattr(os, how)
 
     def stopped_right_after(part, out):
-        rename(part, out)
+        give(part, out)
         raise KeyboardInterrupt
 
     with monkeypatch.context() as m:
-        m.setattr(export.os, "rename", stopped_right_after)
+        m.setattr(export.os, how, stopped_right_after)
         cut = _mm(data_dir, "cut", str(_project_of_three(synthetic_video)), "-o", str(folder), "--no-smart")
     clips = list(folder.glob("test_video-*.mp4"))
     assert cut.exit_code == 1 and len(clips) == 1
