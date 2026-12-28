@@ -72,23 +72,12 @@ def windows(duration: float, win: float = 8.0, stride: float = 4.0):
     and which segment holds a timestamp can be read off without knowing the
     clip's duration.
 
-    The tail needs its own case, the way the caption sampler needs one for
-    spans under a stride. An unguarded forward walk emitted a segment wherever
-    any video remained, so a 4.04 s clip produced a second segment covering
-    4.00-4.04: forty milliseconds, indexed and searchable as a full row, and
-    captioned at full price by a caption pass. Measured 2026-09-06, a third of the local index
-    and 40% of footage/cuts/ were such fragments, each a duplicate of the tail
-    before it.
-
-    So a leftover under half a stride stretches the last segment forward to the
-    video's end, and a larger leftover gets its own full-length segment ending
-    there. Either way every segment is full length and the video's final frame
-    is inside one.
-
-    Rewritten 2026-09-08 from an end-anchored backward walk, which produced the
-    same spans for every duration the tests pin but read backwards and put the
-    special case at the head. Valya's call: the forward walk is what a reader
-    expects.
+    The tail is a case of its own, because a segment of the fraction of a second
+    that can be left over is a row of its own in search and costs as much to
+    caption as any other, and shows what the one before it shows. So a leftover
+    under half a stride stretches the last segment forward to the video's end,
+    and a larger leftover gets its own full-length segment ending there. Either
+    way every segment is full length and the video's final frame is inside one.
     """
     if duration <= win:
         yield 0.0, duration

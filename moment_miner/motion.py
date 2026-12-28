@@ -19,21 +19,12 @@ backend, and adding or dropping the tag is a schema change on the vectors. A
 backend's own picture size moves it little: by 0.011 at most on 13 clips read at
 456x256 and at 683x384.
 
-**Calibrated 2026-09-06 on 29 full-length windows across both corpora.** Cut
-clips (`footage/cuts/`, 19 windows) are almost all locked-off: 17 score 0.011
-to 0.183, and the two hand-held ones 0.688 and 0.727. Raw camera clips
-(`footage/src/canon_50fps/`, 10 windows) are all 0.480 to 0.903. So the classes
-separate at 0.183 -> 0.480, a gap of 0.30, and the threshold below sits inside
-it and classifies every one of the 29 correctly.
-
-Two caveats on that. The gap was measured on one shooter's footage, so treat
-0.35 as a good default rather than a constant of nature -- which is why the cut
-is applied at search time (`--static-max`) rather than stored, so retuning it
-does not cost a re-index. And an earlier pass
-over the raw clips alone found no static shots at all and an apparent valley at
-0.17-0.45 -- those low scores were degenerate tail windows a few tenths of a
-second long, not locked-off shots. Exclude sub-window segments before reading
-any distribution of this signal.
+**The threshold below lies between two groups.** Of 29 full-length segments, the
+17 from a camera that stood still score 0.011 to 0.183 and the 12 from a moving
+one 0.480 to 0.903. All of them come from one person's cameras, and other footage
+can need another threshold. So it is applied at search time (`--static-max`) and
+not stored: changing it takes no new index. To measure it again, leave out what is
+shorter than a segment, because a few tenths of a second hold little movement.
 """
 
 import math
@@ -44,9 +35,7 @@ import numpy as np
 # move quiet pixels by a few levels between frames a second apart.
 PIXEL_DELTA = 12
 
-# The static/moving cut. Applied at search time, never stored: it is a
-# judgement about the measurement, and baking it into the index made retuning
-# cost a full re-index.
+# Up to here a shot counts as static.
 STATIC_MAX = 0.35
 
 
