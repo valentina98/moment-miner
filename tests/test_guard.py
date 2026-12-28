@@ -2,9 +2,11 @@ import errno
 import hashlib
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -227,6 +229,64 @@ def test_clips_go_into_the_footage_folder_and_a_taken_name_is_skipped(tmp_path, 
     assert f"not written, the name was taken: {clip}" in again.output
     assert (_sha1(clip), clip.stat().st_mtime_ns) == clip_before
     assert (_sha1(synthetic_video), synthetic_video.stat().st_mtime_ns) == original
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("clips", ["", "clips"])
+@pytest.mark.parametrize("take", [os.rename, shutil.copytree])
+def test_clips_stay_out_when_their_whole_folder_is_renamed_or_copied(tmp_path, synthetic_video, clips, take):
+    src, new = synthetic_video.parent, tmp_path / "2026"
+    index = ["--backend", "mock", "--no-asr", "--no-estimate"]
+    for args in (["index", str(src), *index],
+                 ["search", "test pattern", "--backend", "mock", "-k", "1", "-o", str(src / clips)],
+                 ["cut", str(src / clips / "test_video-test-pattern.llc"), "-o", str(src / clips)]):
+        assert _mm(tmp_path, *args).exit_code == 0
+    [clip] = src.glob("**/01_*")
+    take(src, new)
+    known = Manifest(tmp_path / "data" / "manifest.db")
+    for _ in range(2):
+        assert _mm(tmp_path, "index", str(new), *index).exit_code == 0
+        assert [Path(p).name for p in known.paths(new)] == [synthetic_video.name]
+
+    # One that is put into the footage by itself is to be found.
+    (new / "best").mkdir()
+    shutil.move(new / clips / clip.name, new / "best")
+    assert _mm(tmp_path, "index", str(new), *index).exit_code == 0
+    assert [Path(p).name for p in known.paths(new / "best")] == [clip.name]
+
+
+@requires_ffmpeg
+def test_a_clip_stays_out_when_its_videos_were_found_again_first(tmp_path, synthetic_video):
+    src, new = synthetic_video.parent, tmp_path / "2026"
+    index = ["--backend", "mock", "--no-asr", "--no-estimate"]
+    for args in (["index", str(src), *index],
+                 ["search", "test pattern", "--backend", "mock", "-k", "1", "-o", str(src / "clips")],
+                 ["cut", str(src / "clips" / "test_video-test-pattern.llc"), "-o", str(src / "clips")]):
+        assert _mm(tmp_path, *args).exit_code == 0
+    src.rename(new)
+    known = Manifest(tmp_path / "data" / "manifest.db")
+    for skip in (["--skip", "clips/"], []):
+        assert _mm(tmp_path, "index", str(tmp_path), *index, *skip).exit_code == 0
+        assert [Path(p) for p in known.paths()] == [new / synthetic_video.name]
+
+
+@requires_ffmpeg
+def test_a_clip_moved_beside_another_video_of_the_same_name_and_size_is_indexed(tmp_path, synthetic_video):
+    day1, day2 = synthetic_video.parent, tmp_path / "day2"
+    index = ["--backend", "mock", "--no-asr", "--no-estimate"]
+    for args in (["index", str(day1), *index],
+                 ["search", "test pattern", "--backend", "mock", "-k", "1", "-o", str(day1)],
+                 ["cut", str(day1 / "test_video-test-pattern.llc"), "-o", str(day1)]):
+        assert _mm(tmp_path, *args).exit_code == 0
+    [clip] = day1.glob("01_*")
+    day2.mkdir()
+    other = bytearray(synthetic_video.read_bytes())
+    other[-1] ^= 1
+    (day2 / synthetic_video.name).write_bytes(other)
+    shutil.move(clip, day2)
+    assert _mm(tmp_path, "index", str(day2), *index).exit_code == 0
+    known = Manifest(tmp_path / "data" / "manifest.db")
+    assert [Path(p).name for p in known.paths(day2)] == sorted([clip.name, synthetic_video.name])
 
 
 @requires_ffmpeg

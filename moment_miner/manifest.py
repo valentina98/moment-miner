@@ -4,6 +4,7 @@ import sqlite3
 import stat
 import time
 from collections.abc import Iterable
+from contextlib import suppress
 from pathlib import Path
 
 from .guard import open_database, writable
@@ -274,6 +275,25 @@ class Manifest:
         except OSError:
             return False
 
+    def _came_with_its_folder(self, clip: Path) -> bool:
+        """Whether a clip that `mm cut` wrote elsewhere is here because a folder above it
+        was renamed, moved or copied: then a video of that folder is here too, in the
+        same place beside it. One that was put here by itself is to be found."""
+        videos = self.conn.execute(
+            "SELECT path, id FROM (SELECT path, id FROM videos UNION SELECT path, video_id FROM former_paths)"
+            " WHERE id NOT IN (SELECT video_id FROM exported_videos)").fetchall()
+        for old in (Path(in_container(e)) for e in self.exported()):
+            if old.name != clip.name:
+                continue
+            was, here = old.parent, clip.parent
+            while was.name and was.name == here.name:
+                was, here = was.parent, here.parent
+            for video, vid in videos:
+                with suppress(OSError, ValueError):
+                    if fingerprint(str(here / Path(video).relative_to(was))) == vid:
+                        return True
+        return False
+
     def _ids(self, video: str) -> set[str]:
         # By host path: a container can see one folder under two mounts.
         return {r["id"] for r in self.conn.execute("SELECT id, path FROM videos")
@@ -426,6 +446,9 @@ class Manifest:
                     counts["unchanged"] += 1
                     continue
                 vid = fingerprint(str(p))
+                if not row and self.is_own(vid) and self._came_with_its_folder(p):
+                    self.add_export(p)
+                    continue
             except OSError as e:
                 # A file listed a moment ago and gone now is no deletion yet: a
                 # drive that drops out looks the same. Only a link to nothing is.
