@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shutil
 import struct
 import subprocess
 import sys
@@ -170,6 +171,17 @@ def test_no_smart_snaps_back_to_a_keyframe(tmp_path, fast_video):
     _, a0, _ = export_clip(str(fast_video), 2.2, 4.0, str(out), smart=False)
     assert abs(a0 - 2.0) < 0.05
     assert len(_frames(out)) == 100   # 2.0 to 4.0 s; without B-frames the end is exact too
+
+
+@requires_ffmpeg
+def test_an_m4v_is_cut_like_the_same_video_as_mp4(tmp_path, fast_video):
+    """For this ending ffmpeg has a format of its own, to which smartcut writes no picture."""
+    video = tmp_path / "film.m4v"
+    shutil.copy(fast_video, video)
+    clip = export_clip(str(video), 2.2, 4.1, str(tmp_path / "clips.m4v"))[0]
+    same = export_clip(str(fast_video), 2.2, 4.1, str(tmp_path / "clips.mp4"))[0]
+    assert _digest(_decoded(clip, 0, 5)) == _digest(_decoded(same, 0, 5))
+    assert probe(clip)["video_duration"] == pytest.approx(1.9, abs=0.001)
 
 
 @requires_ffmpeg

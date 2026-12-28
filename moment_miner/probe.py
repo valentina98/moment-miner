@@ -65,9 +65,11 @@ def probe(path: str) -> dict:
         "bit_rate": int(v["bit_rate"]) if v.get("bit_rate") else None,
         "timecode": timecode,
         "has_audio": a is not None,
+        "subtitles": any(s["codec_type"] == "subtitle" for s in info["streams"]),
         "pix_fmt": v.get("pix_fmt"),
         "fps": _ratio(v.get("r_frame_rate")),
         "audio_codec": (a or {}).get("codec_name"),
+        "audio_codecs": [s.get("codec_name") for s in info["streams"] if s["codec_type"] == "audio"],
         "audio_rate": (a or {}).get("sample_rate"),
         "audio_channels": (a or {}).get("channels"),
     }

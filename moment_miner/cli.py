@@ -1438,8 +1438,8 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
 @click.option("--size", default=None, callback=lambda c, p, v: v and _frame_size(c, p, v),
               help="With --re-encode: frame size WxH, e.g. 1920x1080.")
 @click.option("--codec", default=None, type=click.Choice(["h264", "h265", "prores"]),
-              help="With --re-encode: h264 for phones and the web, h265 smaller, "
-                   "prores for editing (written as .mov).")
+              help="With --re-encode: h264 for phones and the web (an .mp4), h265 smaller, "
+                   "prores for editing (a .mov).")
 @click.option("--crf", default=None, type=click.IntRange(0, 51),
               help="With --re-encode: ffmpeg's constant quality, lower is better "
                    "and bigger (18 looks lossless). Without it the clip aims at the "
@@ -1538,6 +1538,8 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             click.echo(f"{on_host(out)}  <- {on_host(video)} {fmt_ts(a0)} - {fmt_ts(a1)}")
         if written and not no_audio:
             _say_lost_sound(written[0][1])
+        if written and encode:
+            _say_lost_subtitles(written[0][1])
         # Only the default cut holds the project's exact parts in full quality.
         if written and smart and not (encode or project_taken or project_failed):
             manifest.add_shorter_files(project, written[0][1],
@@ -1693,6 +1695,15 @@ def _say_lost_sound(video: str) -> None:
         if lost := len(unreadable_sound(video)):
             click.echo(f"left out of the clips: {lost} sound track(s) of {on_host(video)}, in a "
                        "format ffmpeg cannot read, such as an iPhone's spatial sound")
+
+
+def _say_lost_subtitles(video: str) -> None:
+    from .probe import probe
+
+    with suppress(Exception):  # as above
+        if probe(video)["subtitles"]:
+            click.echo(f"left out of the clips: the subtitles of {on_host(video)}; a cut without "
+                       "--re-encode keeps them")
 
 
 def _new_file(folder: Path, name: str) -> Path:
