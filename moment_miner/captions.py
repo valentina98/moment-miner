@@ -235,8 +235,12 @@ class BatchNotFound(RuntimeError):
     """The key in use cannot see the batch."""
 
 
+class StoppedBeforeSending(KeyboardInterrupt):
+    """The user stopped the wait for a busy API, so nothing is on its way."""
+
+
 class MayBePaidTwice(RuntimeError):
-    """A batch may be under way that captions.db does not know of."""
+    """A batch may be on the way whose id captions.db does not hold."""
 
 
 class CaptionBackend(ABC):
@@ -589,15 +593,20 @@ class ClaudeCaptionBackend(HostedCaptionBackend):
                     KeyboardInterrupt) as e:
                 status = getattr(e, "status_code", None)
                 if status in (429, 529) and tries_left:
-                    time.sleep(SEND_AGAIN_S)
+                    try:
+                        time.sleep(SEND_AGAIN_S)
+                    except KeyboardInterrupt as stop:
+                        raise StoppedBeforeSending from stop
                     continue
                 if status and (status < 500 or status == 529):
                     raise RuntimeError(f"the API refused a batch of captions ({e})") from e
+                # By name: the package has changed the HTTP client that these come from.
+                if type(e.__cause__).__name__ in ("ConnectError", "ConnectTimeout"):
+                    raise RuntimeError(
+                        f"the API cannot be reached, so no batch of captions was sent ({e})") from e
                 raise MayBePaidTwice(
                     f"no answer after sending a batch of {len(requests)} captions "
-                    f"({str(e) or 'interrupted'}). It may have been made all the same: look at "
-                    f"{CONSOLE_BATCHES} and cancel it there before running the command again, or "
-                    "its captions are paid for twice.") from e
+                    f"({str(e) or 'interrupted'}). It may have been made all the same") from e
 
     def batch_ended(self, batch_id: str) -> bool:
         import anthropic
@@ -616,14 +625,17 @@ class ClaudeCaptionBackend(HostedCaptionBackend):
             raise BatchNotFound("its captions are no longer kept")
         return batch.processing_status == "ended"
 
-    def batch_replies(self, batch_id: str, model: str):
-        """(custom_id, message, why it is no caption) for each request of an
-        ended batch, which `model` answered; no message, no cost."""
+    def batch_replies(self, batch_id: str, model: str, requests):
+        """(custom_id, message, why it is no caption) for each of the `requests` of
+        an ended batch, which `model` answered; no message, no cost. The others were
+        stored before an earlier run stopped, or given up."""
         try:
             lines = list(self.client.messages.batches.results(batch_id))
         except Exception as e:
             raise RuntimeError(f"the captions of {batch_id} cannot be fetched now ({e})") from e
         for line in lines:
+            if line.custom_id not in requests:
+                continue
             result = line.result
             if result.type != "succeeded":
                 why = result.error.error.message if result.type == "errored" else result.type

@@ -770,7 +770,8 @@ def _frame_size(ctx, param, value):
                    "is stopped finds its batches when it is started again.")
 @click.option("--drop-batch", metavar="ID", multiple=True,
               help="With --batch: give up a batch that can no longer be read at "
-                   "Anthropic, and buy its captions again. Can be repeated.")
+                   "Anthropic, or that a stopped run may have sent, and buy its captions "
+                   "again. Can be repeated.")
 @_yes_option
 @click.pass_obj
 def caption(data_dir, folder, model, paid_budget_usd, backend,
@@ -904,7 +905,7 @@ def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
     from .captions import CaptionCache, still_times
     from .indexer import (LEFT_LACKING, CaptionsOnTheWay, caption_indexed, captions_to_buy,
                           segments_to_come)
-    from .batches import Batches
+    from .batches import UNCONFIRMED, Batches
 
     if model != "mock" and paid_budget_usd is None:
         click.echo("captions: skipped, no budget set; --paid-budget-usd DOLLARS "
@@ -1014,15 +1015,19 @@ def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
             except RuntimeError as e:
                 left_out.append(str(e))
         # A second answer too, whose segment has its first one.
-        coming = {s["id"] for s in segments()} & set(Batches(cache).on_the_way())
+        sent = {s["id"] for s in segments()} & set(Batches(cache).on_the_way())
+        coming, unsure = sent & Batches(cache).accepted(), Batches(cache).unconfirmed()
+        if sent & unsure and not any(UNCONFIRMED in why for why in left_out):
+            left_out.append(f"{len(sent & unsure)} caption(s) may be on the way: the same command "
+                            "with --batch says what to do")
         if coming:
             left_out.append(f"{len(coming)} caption(s) are on the way: the same command with "
                             "--batch fetches them")
         if missing is None:
-            missing = len(lacking() - coming)
+            missing = len(lacking() - sent)
         if missing:
             left_out.append(f"{missing} segment(s) have no caption: the same command" + (
-                " with --batch buys them" if coming else ", or `mm caption`, buys them"))
+                " with --batch buys them" if sent else ", or `mm caption`, buys them"))
     finally:
         if paid:
             paid.record()
@@ -1220,14 +1225,15 @@ def caption_drop(data_dir, axis, caption_set, yes):
 
     Captions were paid for, so nothing else deletes them."""
     from .batches import Batches
-    from .captions import CaptionCache
+    from .captions import CONSOLE_BATCHES, CaptionCache
 
     if bool(axis) == bool(caption_set):
         raise click.UsageError("say what to delete: either AXIS or --caption-set NAME")
     if caption_set:
         _alone(data_dir, "paid")
         _alone(data_dir, "index")
-        cache = _caption_set(data_dir, caption_set)
+        batches = Batches(CaptionCache(data_dir, caption_set))
+        cache = _caption_set(data_dir, caption_set, may_be_empty=bool(batches.rows()))
         if caption_set == cache.search_set:
             raise click.ClickException(f"search reads set {caption_set!r}; `mm caption-use` with "
                                        "another set first")
@@ -1235,16 +1241,22 @@ def caption_drop(data_dir, axis, caption_set, yes):
             raise click.ClickException(f"`mm caption-use {cache.coming_set}` was stopped before "
                                        "its end, so search finds captions of two sets; run it "
                                        f"again, or `mm caption-use {cache.search_set}`")
-        if sent := Batches(cache).on_the_way():
+        unsure = batches.unconfirmed()
+        if sent := batches.accepted():
             raise click.ClickException(
                 f"{len(sent)} captions of set {caption_set!r} are on the way and will be paid for; "
                 "fetch them with `mm caption --batch` and this --caption-set, then delete the set")
-        what = (f"set {caption_set!r}: {dict(cache.sets())[caption_set]} caption(s) by "
-                f"{', '.join(cache.models())}")
+        what = (f"set {caption_set!r}: {dict(cache.sets()).get(caption_set, 0)} caption(s)"
+                + (f" by {', '.join(models)}" if (models := cache.models()) else ""))
+        if unsure:
+            click.echo(f"{len(unsure)} more caption(s) of this set may be on the way: look for their "
+                       f"batch at {CONSOLE_BATCHES} and cancel it there")
         if not yes:
             click.confirm(f"Delete {what}? Only buying them again brings them back.", abort=True)
         try:
             cache.drop_set()
+            for batch in batches.what_to_do():
+                batches.forget(batch)
         except (RuntimeError, sqlite3.Error) as e:
             raise click.ClickException(f"nothing was deleted: {e}") from e
         click.echo(f"deleted: {what}")

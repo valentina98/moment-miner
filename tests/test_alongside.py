@@ -682,7 +682,7 @@ def test_after_a_batch_that_may_have_been_sent_no_more_are_bought(
     assert result.exit_code == 1 and "It may have been made all the same" in result.output
     assert len(api.sent) == 1 and len(_rows(tmp_path / "data")) == 7
     assert "1 caption(s) are on the way: the same command with --batch" in result.output
-    assert "6 segment(s) have no caption" in result.output
+    assert "5 segment(s) have no caption" in result.output
 
 
 def test_second_answers_on_the_way_are_named_fetched_and_asked_for_no_third_time(
@@ -729,7 +729,7 @@ def test_incomplete_captions_are_kept_when_no_more_are_bought(
     result = _both(monkeypatch, tmp_path, archive, "--batch")
     assert result.exit_code == 1 and "It may have been made all the same" in result.output
     assert len(api.sent) == 2 and len(_captions(tmp_path)) == 2
-    assert "5 segment(s) have no caption" in result.output
+    assert "3 segment(s) have no caption" in result.output
 
 
 def test_an_incomplete_caption_of_a_video_that_was_not_indexed_is_kept(

@@ -511,27 +511,38 @@ def captions_to_buy(cache: CaptionCache, batches: Batches, backend: CaptionBacke
     CaptionsOnTheWay. A second request alone is no reason to fail: when it
     cannot be sent, it is left to a later run."""
     sent = batches.on_the_way(without=drop_batch)
-    if any(abs(sent.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S for r in wanted):
+    end = {r["id"]: r["t1"] for r in wanted}
+    other = {r["batch"] for r in batches.rows() if r["batch"] not in drop_batch
+             and abs(end.get(r["id"], r["t1"]) - r["t1"]) >= SAME_END_S}
+    if other:
+        # Not to be fetched, whatever the --window.
+        if unsure := [why for b, why in batches.what_to_do().items() if b in other]:
+            raise RuntimeError(". ".join(unsure) + ".")
         raise RuntimeError(
             f"captions of set {cache.caption_set!r} for segments of another length are on the way "
             "and would replace the new ones. Index the folder with that --window and --stride "
             "again and fetch them with --batch first.")
     replaced = [r for r in wanted if cache.holds_other_window(r, ends[r["path"]])]
-    if replaced and not force:
+    # Those of a batch that --force sent can have an older caption.
+    given_up = {r["id"] for b in drop_batch for r in batches.rows(b)}
+    if not force and (held := {r["id"] for r in replaced} - given_up):
+        if unsure := batches.what_to_do(held):
+            raise RuntimeError(". ".join(unsure.values()) + ".")
         raise RuntimeError(
             f"set {cache.caption_set!r} holds captions of another --window for {len(replaced)} of "
             "these segments, and the new ones would replace them. Once `mm index` has indexed "
             "the videos with this --window, `mm caption --force` replaces them; --caption-set NAME "
             "keeps the new ones apart, in a set that search does not read.")
-    lacking = {r["id"] for r in wanted if force or cache.get(r) is None}
+    lacking = {r["id"] for r in wanted if force or r["id"] in given_up or cache.get(r) is None}
     if sent and lacking and (force or not batch):
-        raise CaptionsOnTheWay(_on_the_way(cache, sent))
+        raise CaptionsOnTheWay(_on_the_way(cache, batches, sent))
     again = set()
     if not force and (batch or not sent) and (asked_once := cache.to_ask_again(backend.name)):
         # Not with a prompt for other axes, whose answer would take the place of
         # what the first one filled.
         again = {r["id"] for r in wanted if r["id"] in asked_once
                  and set(cache.get(r) or ()) == set(backend.axes)} - set(sent)
+        lacking -= again
     if again and not lacking:
         try:
             backend.preflight()
@@ -543,9 +554,12 @@ def captions_to_buy(cache: CaptionCache, batches: Batches, backend: CaptionBacke
             again, sent, replaced)
 
 
-def _on_the_way(cache: CaptionCache, sent: dict) -> str:
+def _on_the_way(cache: CaptionCache, batches: Batches, sent: dict) -> str:
+    unsure = len(batches.unconfirmed() & set(sent))
     return (f"{len(sent)} captions of set {cache.caption_set!r} are on the way and will be "
-            "paid for: --batch without --force fetches them.")
+            "paid for: --batch without --force fetches them"
+            + (f", and says what to do about {unsure} that may not have been sent" if unsure else "")
+            + ".")
 
 
 def caption_indexed(
@@ -592,10 +606,11 @@ def caption_indexed(
 
     With `batch` the captions are bought in message batches (batches.py), which
     needs a Claude backend, and are written into the index once all have come.
-    `drop_batch` holds the ids of those to give up first. `batches` are those
-    this run has already sent some with. `index_lock`, the
-    caller's `guard.Lock` on the index, is free while the batches are on the
-    way, which can take a day.
+    `drop_batch` holds the ids of those to give up; what such a batch holds is
+    forgotten as new batches with the same segments are accepted, when another batch
+    holds the segment too, or when the index has it no more. `batches` are those this
+    run has already sent some with. `index_lock`, the caller's `guard.Lock` on the index, is free while the
+    batches are on the way, which can take a day.
 
     `confirm(stills)` is called once, before the first request, with the number
     of stills of each caption to be bought, and raises to buy nothing.
@@ -622,13 +637,27 @@ def caption_indexed(
     ends = {path: max(r["t1"] for r in rows) for path, rows in by_path.items()}
     batches = batches or Batches(cache)
     rotation = functools.cache(manifest.rotation)
+    drop_batch = tuple(dict.fromkeys(drop_batch))
     for b in drop_batch:
         if not batches.rows(b):
-            raise RuntimeError(f"no batch {b} is on the way for set {caption_set!r}")
+            raise RuntimeError(f"no batch {b} is on the way for set {caption_set!r}. If an earlier "
+                               "run has dropped it, leave --drop-batch out")
     to_buy, again, sent, replaced = captions_to_buy(
         cache, batches, caption_backend, wanted, ends, batch, force, drop_batch, log)
     if sent and not batch:
-        log(_on_the_way(cache, sent))
+        log(_on_the_way(cache, batches, sent))
+    gone = set()
+    if drop_batch:
+        given_up = {r["id"] for b in drop_batch for r in batches.rows(b)}
+        # Those in another batch too go with that one, or each would wait for the other.
+        # Every embedding model has its own segments, and they share the captions.
+        unknown = given_up - {r["id"] for b in SegmentStore.backends(cache.path.parent)
+                              for r in SegmentStore(cache.path.parent, b).segments()}
+        gone = given_up & set(sent) | unknown
+        if left := len(given_up - gone - {r["id"] for r in wanted}):
+            log(f"{left} captions of what is dropped are not bought by this run and "
+                f"stay noted: their videos are not in {on_host(folder)}, are not there now, or "
+                "are indexed with another --backend")
     # The captions this run is to make, whether each has an older one, and which
     # are done: made, or without a frame to show. Not those that have a first
     # answer, which stays when the second one fails.
@@ -652,8 +681,12 @@ def caption_indexed(
                 [len(still_times(r["t0"], r["t1"], stills_per_second)) for r in to_buy], bool(due)):
             log(LEFT_LACKING)
             to_buy, again, drop_batch = [], set(), ()
-    for b in drop_batch:
-        batches.forget(b)
+    batches.dropped = set(drop_batch)
+    if drop_batch:
+        batches.give_up(gone)
+        if unknown:
+            log(f"{len(unknown)} captions of what is dropped are forgotten and not bought: their "
+                "segments are not in this index")
     feeds_search = caption_set == cache.search_set
     if batch and (to_buy or sent):
         if index_lock:
@@ -812,20 +845,20 @@ def caption_indexed(
                 store.set_texts(_fill_captions(manifest, cache, rows))
     # Asked of the cache, because another run can have bought one meanwhile.
     try:
-        not_made = [due[r["id"]] for r in wanted if r["id"] in due and r["id"] not in done | outdated
+        not_made = [r["id"] for r in wanted if r["id"] in due and r["id"] not in done | outdated
                     and (due[r["id"]] or cache.get(r) is None)]
+        to_come = batches.on_the_way() if refused else {}
     except sqlite3.Error as e:
         # What ended the run can keep the cache from being read as well.
         raise refused or RuntimeError(f"cannot read {cache.path}: {e}") from e
     counts.update(unfilled=caption_backend.unfilled,
-                  without_caption=not_made.count(False) + len(outdated),
-                  older_kept=not_made.count(True))
+                  without_caption=sum(not due[i] for i in not_made) + len(outdated),
+                  older_kept=sum(due[i] for i in not_made))
     if feeds_search and (counts["captioned"] or counts["reused"] or fills_index):
         store.rebuild_fts()
     if refused:
-        if counts["without_caption"]:
-            log(f"{counts['without_caption']} segment(s) have no caption yet: the same command "
-                "without --force buys them")
+        if n := len(outdated) + sum(not due[i] and i not in to_come for i in not_made):
+            log(f"{n} segment(s) have no caption yet: the same command without --force buys them")
         raise refused
     return counts
 

@@ -2,6 +2,7 @@ import contextlib
 import http.server
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -15,6 +16,7 @@ from moment_miner import batches, indexer
 from moment_miner.captions import CaptionCache
 from moment_miner.cli import main
 from moment_miner.guard import Lock
+from moment_miner.store import SegmentStore
 
 from .conftest import requires_ffmpeg
 from .test_captions import (CAPTION, _add_first_video, _api, _bought, _error, _five_segments,
@@ -506,7 +508,7 @@ def test_a_run_stopped_during_the_second_ask_keeps_the_first_answer_until_it_com
 
 
 @requires_ffmpeg
-def test_a_run_stopped_while_it_stores_first_answers_knows_them_as_its_own(
+def test_a_run_stopped_after_it_stored_first_answers_goes_on_with_the_second_ask(
         tmp_path, synthetic_video, monkeypatch, api):
     _indexed(tmp_path, synthetic_video)
     api.answer = lambda n: _succeeded("wall flip")
@@ -519,7 +521,8 @@ def test_a_run_stopped_while_it_stores_first_answers_knows_them_as_its_own(
     assert {r["action"] for r in _values(tmp_path)} == {"wall flip"} and len(api.sent) == 2
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert result.exit_code == 0 and "'unfilled': 2" in result.output, result.output
-    assert "2 captions are stored with a part missing" in result.output and len(api.sent) == 2
+    assert "2 captions lack a part and are asked for once more" in result.output
+    assert len(api.sent) == 4
 
 
 @requires_ffmpeg
@@ -578,6 +581,8 @@ def test_one_incomplete_answer_does_not_replace_an_older_caption(
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch", "--force",
                  "--paid-budget-usd", budget)
     assert result.exit_code == 1 and len(api.sent) == (6 if second else 4)
+    assert ("2 new captions lack a part and are not kept" in result.output) is (second is None)
+    assert ("with --force it starts again at the first video" in result.output) is (second is None)
     assert len(_fts(store, "vault")) == 2 and len(_fts(store, "flip")) == 0
 
 
@@ -622,10 +627,374 @@ def test_a_busy_api_is_asked_again_and_a_lost_answer_is_not(
     lost = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert lost.exit_code == 1 and not api.sent and not api.create_status
     assert "Error: no answer after sending a batch of 2 captions" in lost.output
+    assert "the same command" not in lost.output
+    name = _unconfirmed(lost)
     api.create_status = [529, 429]
-    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+                 "--drop-batch", name)
     assert result.exit_code == 0, result.output
     assert len(api.sent) == 2
+
+
+@requires_ffmpeg
+def test_a_batch_that_was_never_sent_leaves_nothing_to_look_for(
+        tmp_path, synthetic_video, monkeypatch, api):
+    from moment_miner import captions
+
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    with monkeypatch.context() as offline:
+        offline.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
+        result = _mm(offline, tmp_path, "caption", folder, "--batch")
+    assert result.exit_code == 1 and "no batch of captions was sent" in result.output
+
+    def interrupt(_):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as busy:
+        busy.setattr(captions, "time", types.SimpleNamespace(sleep=interrupt))
+        api.create_status = [529]
+        assert _mm(busy, tmp_path, "caption", folder, "--batch").exit_code == 1
+    result = _mm(monkeypatch, tmp_path, "caption", folder, "--batch")
+    assert result.exit_code == 0 and len(api.sent) == 2, result.output
+
+
+@requires_ffmpeg
+def test_a_batch_that_may_have_been_sent_stops_neither_another_window_nor_a_deletion(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    ids = ("--batch", "--caption-set", "b")
+    assert _mm(monkeypatch, tmp_path, "caption", folder, *ids).exit_code == 0
+    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
+        db.execute("DELETE FROM captions WHERE id LIKE '%:0.0'")
+    api.create_status = [None]
+    name = _unconfirmed(_mm(monkeypatch, tmp_path, "caption", folder, *ids))
+    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
+        db.execute("UPDATE batched SET t1 = t1 - 4")  # as if of another --window
+    other = _mm(monkeypatch, tmp_path, "caption", folder, *ids)
+    assert other.exit_code == 1 and _unconfirmed(other) == name
+    for held in (1, 0):
+        if not held:
+            api.create_status = [None]
+            _unconfirmed(_mm(monkeypatch, tmp_path, "caption", folder, *ids))
+        drop = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "caption-drop",
+                                         "--caption-set", "b", "--yes"])
+        assert drop.exit_code == 0 and f"set 'b': {held} caption(s)" in drop.output, drop.output
+        assert f"{2 - held} more caption(s) of this set may be on the way" in drop.output
+    result = _mm(monkeypatch, tmp_path, "caption", folder, *ids)
+    assert result.exit_code == 0 and "'captioned': 2" in result.output, result.output
+
+
+def _unconfirmed(result):
+    """The name to drop a batch by that may have been sent."""
+    [name] = re.findall(r"--drop-batch (unconfirmed-[-\d]+) --model claude-haiku-5-5 --paid-budget-usd "
+                        "USD`", result.output)
+    return name
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("option, stop", [
+    ((), SystemExit(137)), (("--caption-set", "b"), KeyboardInterrupt())])
+def test_a_run_killed_while_it_sends_a_batch_is_not_paid_for_twice(
+        tmp_path, synthetic_video, monkeypatch, api, option, stop):
+    from moment_miner.captions import ClaudeCaptionBackend
+
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    with monkeypatch.context() as m:
+        def killed(self, requests, real=ClaudeCaptionBackend.send_batch):
+            real(self, requests)
+            raise stop
+
+        m.setattr(ClaudeCaptionBackend, "send_batch", killed)
+        assert _mm(m, tmp_path, "caption", folder, "--batch", *option).exit_code in (137, 1)
+    assert len(api.sent) == 2
+    again = _mm(monkeypatch, tmp_path, "caption", folder, "--batch", *option)
+    assert again.exit_code == 1 and len(api.sent) == 2
+    assert "Error: an earlier run ended while it sent 2 captions" in again.output
+    assert "on the way in" not in again.output and "the same command" not in again.output
+    assert "".join(f"{o} " for o in option) + "--drop-batch" in again.output
+    plain = _mm(monkeypatch, tmp_path, "caption", folder, *option)
+    assert "what to do about 2 that may not have been sent." in plain.output
+    result = _mm(monkeypatch, tmp_path, "caption", folder, "--batch", *option,
+                 "--drop-batch", _unconfirmed(again))
+    assert result.exit_code == 0, result.output
+    assert "'captioned': 2" in result.output and len(api.sent) == 4
+
+
+@requires_ffmpeg
+def test_a_dropped_batch_is_kept_until_a_new_one_is_accepted(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    api.ended = False
+    _left_on_the_way(monkeypatch, tmp_path, folder)
+    api.ended = True
+    small = _mm(monkeypatch, tmp_path, "caption", folder, "--batch", "--drop-batch", "msgbatch_1",
+                "--paid-budget-usd", "0.001")
+    assert small.exit_code == 1 and "Nothing was bought" in small.output
+    api.create_status = [401]
+    refused = _mm(monkeypatch, tmp_path, "caption", folder, "--batch", "--drop-batch", "msgbatch_1")
+    assert refused.exit_code == 1 and "the API refused ANTHROPIC_API_KEY" in refused.output
+    result = _mm(monkeypatch, tmp_path, "caption", folder, "--batch")
+    assert result.exit_code == 0, result.output
+    assert "'captioned': 2" in result.output and len(api.sent) == 2
+
+
+@requires_ffmpeg
+def test_a_batch_that_may_have_been_sent_is_kept_until_a_new_one_is_accepted(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    api.create_status = [None]
+    name = _unconfirmed(_mm(monkeypatch, tmp_path, "caption", folder, "--batch"))
+    drop = ("--batch", "--drop-batch", name)
+    small = _mm(monkeypatch, tmp_path, "caption", folder, *drop, "--paid-budget-usd", "0.001")
+    assert small.exit_code == 1 and "Nothing was bought" in small.output
+    wrong = _mm(monkeypatch, tmp_path, "caption", folder, *drop, "--drop-batch", "msgbatch_9")
+    assert "no batch msgbatch_9 is on the way" in wrong.output
+    assert _mm(monkeypatch, tmp_path, "caption", folder, *drop, answer="n\n").exit_code == 1
+    assert _unconfirmed(_mm(monkeypatch, tmp_path, "caption", folder, "--batch")) == name
+    assert not api.sent
+    result = _mm(monkeypatch, tmp_path, "caption", folder, *drop, "--drop-batch", name)
+    assert result.exit_code == 0 and len(api.sent) == 2, result.output
+    assert "nothing to do" not in result.output
+    assert _mm(monkeypatch, tmp_path, "caption", folder, "--batch").exit_code == 0
+    assert len(api.sent) == 2
+
+
+@requires_ffmpeg
+def test_dropping_a_batch_buys_its_captions_again_where_older_ones_are(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    assert _mm(monkeypatch, tmp_path, "caption", folder, "--batch").exit_code == 0
+    api.create_status = [None]
+    lost = _mm(monkeypatch, tmp_path, "caption", folder, "--batch", "--force")
+    api.answer = lambda n: _succeeded("wall flip, one person, gym, indoor, mat")
+    result = _mm(monkeypatch, tmp_path, "caption", folder, "--batch",
+                 "--drop-batch", _unconfirmed(lost))
+    assert result.exit_code == 0 and "'captioned': 2" in result.output, result.output
+    assert len(api.sent) == 4
+    assert {v["action"] for v in _values(tmp_path)} == {"wall flip"}
+
+
+@requires_ffmpeg
+def test_dropping_a_batch_over_another_folder_says_what_is_not_bought(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _add_first_video(synthetic_video)
+    _, store = _indexed(tmp_path, synthetic_video)
+    api.create_status = [None]
+    name = _unconfirmed(_mm(monkeypatch, tmp_path, "caption", synthetic_video, "--batch"))
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.with_name("first.mp4"),
+                 "--batch", "--drop-batch", name)
+    assert "2 captions of what is dropped are not bought by this run" in result.output
+    assert result.exit_code == 0 and len(api.sent) == 1
+    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
+        db.execute("UPDATE batched SET id = 'gone:0.0' WHERE request = '0'")
+    other = SegmentStore(tmp_path / "data", "other")
+    other.add([{**store.table.to_arrow().to_pylist()[0], "id": "gone:0.0"}])
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.with_name("first.mp4"),
+                 "--batch", "--drop-batch", name)
+    assert "2 captions of what is dropped are not bought by this run and stay" in result.output
+    other.db.drop_table("segments_other")
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.with_name("first.mp4"),
+                 "--batch", "--drop-batch", name)
+    assert "1 captions of what is dropped are forgotten and not bought" in result.output
+    assert "1 captions of what is dropped are not bought by this run and stay" in result.output
+    assert len(api.sent) == 1
+    rest = _mm(monkeypatch, tmp_path, "caption", synthetic_video, "--batch")
+    assert "while it sent 1 captions" in rest.output and _unconfirmed(rest) == name
+
+
+@requires_ffmpeg
+def test_a_dropped_batch_loses_only_what_a_new_one_has_taken_over(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    assert _mm(monkeypatch, tmp_path, "caption", folder, "--batch").exit_code == 0
+    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
+        db.execute("UPDATE captions SET t1 = t1 - 4")  # as if of another --window
+    api.create_status = [None]
+    name = _unconfirmed(_mm(monkeypatch, tmp_path, "caption", folder, "--batch", "--force"))
+    assert _unconfirmed(_mm(monkeypatch, tmp_path, "caption", folder, "--batch")) == name
+    monkeypatch.setattr(batches, "MAX_BATCH_BYTES", 1)
+    api.create_status = [200, 401]
+    half = _mm(monkeypatch, tmp_path, "caption", folder, "--batch", "--drop-batch", name)
+    assert half.exit_code == 1 and len(api.sent) == 3, half.output
+    rest = _mm(monkeypatch, tmp_path, "caption", folder, "--batch", "--drop-batch", name)
+    assert rest.exit_code == 0 and len(api.sent) == 4, rest.output
+    assert _mm(monkeypatch, tmp_path, "caption", folder, "--batch").exit_code == 0
+    assert len(api.sent) == 4
+
+
+@requires_ffmpeg
+def test_the_rest_of_a_batch_that_was_dropped_in_part_can_still_be_fetched(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    api.ended = False
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
+    api.ended = True
+    monkeypatch.setattr(batches, "MAX_BATCH_BYTES", 1)
+    api.create_status = [200, 401]
+    assert _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+               "--drop-batch", "msgbatch_1").exit_code == 1
+    rest = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert rest.exit_code == 0 and len(_values(tmp_path)) == 2, rest.output
+    assert len(api.sent) == 3
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("newer_first", [True, False])
+def test_batches_with_the_same_captions_can_be_dropped_one_after_the_other(
+        tmp_path, synthetic_video, monkeypatch, api, newer_first):
+    _indexed(tmp_path, synthetic_video)
+    drop = ("caption", synthetic_video.parent, "--batch", "--drop-batch")
+    api.ended = False
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
+    api.batches = {"msgbatch_0": []}
+    api.ended, api.create_status = True, [None]
+    names = ["msgbatch_1", _unconfirmed(_mm(monkeypatch, tmp_path, *drop, "msgbatch_1"))]
+    first, second = reversed(names) if newer_first else names
+    result = _mm(monkeypatch, tmp_path, *drop, first)
+    assert result.exit_code == 1 and f"--drop-batch {second} " in result.output, result.output
+    assert len(api.sent) == 2
+    result = _mm(monkeypatch, tmp_path, *drop, second)
+    assert result.exit_code == 0 and len(api.sent) == 4, result.output
+    assert _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch").exit_code == 0
+
+
+@requires_ffmpeg
+def test_a_batch_of_another_window_is_named_before_one_that_may_have_been_sent(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    buy = ("caption", synthetic_video.parent, "--batch")
+    api.ended = False
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
+    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
+        db.execute("UPDATE batched SET t1 = t1 - 4")
+    api.ended, api.create_status = True, [None]
+    drop = (*buy, "--drop-batch", _unconfirmed(
+        _mm(monkeypatch, tmp_path, *buy, "--drop-batch", "msgbatch_1")))
+    for command in (buy, drop):
+        result = _mm(monkeypatch, tmp_path, *command)
+        assert "for segments of another length are on the way" in result.output, result.output
+    assert not _values(tmp_path) and len(api.sent) == 2
+    result = _mm(monkeypatch, tmp_path, *drop, "--drop-batch", "msgbatch_1")
+    assert result.exit_code == 0 and len(api.sent) == 4 and len(_values(tmp_path)) == 2
+
+
+@requires_ffmpeg
+def test_captions_that_arrive_leave_no_other_batch_to_drop(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    buy = ("caption", synthetic_video.parent, "--batch")
+    api.ended = False
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video.parent)
+    api.ended, api.create_status = True, [None]
+    _unconfirmed(_mm(monkeypatch, tmp_path, *buy, "--drop-batch", "msgbatch_1"))
+    result = _mm(monkeypatch, tmp_path, *buy)
+    assert result.exit_code == 0 and len(_values(tmp_path)) == 2, result.output
+    assert _mm(monkeypatch, tmp_path, *buy).exit_code == 0 and len(api.sent) == 2
+
+
+@requires_ffmpeg
+def test_the_rest_after_a_forced_batch_was_dropped_needs_force_again(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    buy = ("caption", synthetic_video.parent, "--batch")
+    assert _mm(monkeypatch, tmp_path, *buy).exit_code == 0
+    with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
+        db.execute("UPDATE captions SET t1 = t1 - 4")  # as if of another --window
+    monkeypatch.setattr(batches, "MAX_BATCH_BYTES", 1)
+    api.create_status = [None]
+    drop = (*buy, "--drop-batch", _unconfirmed(_mm(monkeypatch, tmp_path, *buy, "--force")))
+    result = _mm(monkeypatch, tmp_path, *drop)
+    assert "`mm caption --force` replaces them" in result.output and len(api.sent) == 2
+    result = _mm(monkeypatch, tmp_path, *drop, "--force")
+    assert result.exit_code == 0 and len(api.sent) == 4, result.output
+
+
+@requires_ffmpeg
+def test_a_set_that_cannot_be_deleted_keeps_the_note_of_its_batch(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    ids = ("caption", synthetic_video.parent, "--batch", "--caption-set", "b")
+    api.create_status = [None]
+    name = _unconfirmed(_mm(monkeypatch, tmp_path, *ids))
+
+    def locked(self):
+        raise RuntimeError("database is locked")
+    with monkeypatch.context() as m:
+        m.setattr(CaptionCache, "check_writable", locked)
+        drop = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "caption-drop",
+                                         "--caption-set", "b", "--yes"])
+    assert "Error: nothing was deleted: database is locked" in drop.output
+    assert _unconfirmed(_mm(monkeypatch, tmp_path, *ids)) == name
+
+
+@requires_ffmpeg
+def test_dropping_a_batch_does_not_buy_what_a_stopped_run_has_stored(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    store = batches.Batches._store
+    calls = []
+
+    def stopped(self, *args, **kwargs):
+        calls.append(args)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return store(self, *args, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr(batches.Batches, "_store", stopped)
+        _mm(m, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert len(_values(tmp_path)) == 1
+    api.batches = {"msgbatch_0": []}
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch",
+                 "--drop-batch", "msgbatch_1")
+    assert result.exit_code == 0 and len(_values(tmp_path)) == 2, result.output
+    assert len(api.sent) == 3
+
+
+@requires_ffmpeg
+def test_a_caption_in_an_accepted_and_an_unconfirmed_batch_is_on_the_way(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    ids = ("--batch", "--caption-set", "b")
+    api.ended = False
+    _left_on_the_way(monkeypatch, tmp_path, folder, "--caption-set", "b")
+    api.create_status = [None]
+    _unconfirmed(_mm(monkeypatch, tmp_path, "caption", folder, *ids, "--drop-batch", "msgbatch_1"))
+    drop = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "caption-drop",
+                                     "--caption-set", "b", "--yes"])
+    assert drop.exit_code == 1 and "2 captions of set 'b' are on the way" in drop.output
+
+
+@requires_ffmpeg
+def test_process_names_the_way_to_buy_the_rest_beside_a_batch_that_may_have_been_sent(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    monkeypatch.setattr(batches, "MAX_BATCH_BYTES", 1)
+    api.create_status = [None]
+    assert _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch").exit_code == 1
+    result = _mm(monkeypatch, tmp_path, "process", synthetic_video.parent, "--no-asr")
+    assert "1 caption(s) may be on the way: the same command with --batch says" in result.output
+    assert "1 segment(s) have no caption: the same command with --batch buys them" in result.output
+
+
+@requires_ffmpeg
+def test_a_new_batch_takes_the_place_of_the_dropped_one(tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    api.ended = False
+    _left_on_the_way(monkeypatch, tmp_path, folder)
+    _left_on_the_way(monkeypatch, tmp_path, folder, "--drop-batch", "msgbatch_1")
+    api.ended = True
+    result = _mm(monkeypatch, tmp_path, "caption", folder, "--batch")
+    assert result.exit_code == 0 and "2 captions sent by an earlier run" in result.output
+    assert len(api.sent) == 4 and api.deleted == ["msgbatch_2"]
 
 
 def _values(tmp_path):
@@ -742,13 +1111,14 @@ def test_replies_cut_off_at_the_limit_are_paid_for_and_leave_the_estimate_usable
 
 
 @requires_ffmpeg
-def test_a_batch_that_cannot_be_noted_is_named(tmp_path, synthetic_video, monkeypatch, api):
+def test_a_batch_that_cannot_be_noted_is_not_sent(tmp_path, synthetic_video, monkeypatch, api):
     _indexed(tmp_path, synthetic_video)
     monkeypatch.setattr(batches, "_SCHEMA", batches._SCHEMA.replace(
         "most_usd REAL NOT NULL", "most_usd REAL NOT NULL CHECK (most_usd < 0)"))
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
-    assert result.exit_code == 1
-    assert "Error: msgbatch_1 is sent, but captions.db cannot take it in" in result.output
+    assert result.exit_code == 1 and not api.sent
+    assert "Error: cannot write captions.db: CHECK" in result.output
+    assert "2 captions were not sent" in result.output
 
 
 @requires_ffmpeg
@@ -806,13 +1176,11 @@ def test_a_stopped_run_names_the_set_whose_captions_are_on_the_way(
 @requires_ffmpeg
 def test_a_full_disk_after_a_batch_is_sent_does_not_hide_its_number(
         tmp_path, synthetic_video, monkeypatch, api):
-    from moment_miner.store import SegmentStore
-
     _indexed(tmp_path, synthetic_video)
     assert _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch").exit_code == 0
     with contextlib.closing(sqlite3.connect(tmp_path / "data" / "captions.db")) as db, db:
         db.execute("DELETE FROM captions WHERE id LIKE '%:0.0'")
-        db.execute("CREATE TRIGGER full BEFORE INSERT ON batched BEGIN"
+        db.execute("CREATE TRIGGER full BEFORE UPDATE ON batched BEGIN"
                    " SELECT RAISE(FAIL, 'database or disk is full'); END")
 
     def full(*_):
