@@ -1174,6 +1174,30 @@ def test_a_stopped_run_names_the_set_whose_captions_are_on_the_way(
 
 
 @requires_ffmpeg
+def test_status_names_the_captions_on_the_way_in_each_set(tmp_path, synthetic_video, monkeypatch, api):
+    def status():
+        result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "status"])
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    _indexed(tmp_path, synthetic_video)
+    folder = synthetic_video.parent
+    assert "on the way" not in status()
+    api.ended = False
+    _left_on_the_way(monkeypatch, tmp_path, folder, "--caption-set", "b")
+    api.create_status = [None]
+    assert _mm(monkeypatch, tmp_path, "caption", folder, "--batch").exit_code == 1
+    assert ("captions: 2 on the way for set 'b': `mm caption FOLDER --batch --caption-set b "
+            "--paid-budget-usd USD` fetches them\n") in status()
+    assert ("captions: 2 may be on the way for set 'default': `mm caption FOLDER --batch "
+            "--paid-budget-usd USD` says "
+            "what to do\n") in status()
+    api.ended = True
+    assert _mm(monkeypatch, tmp_path, "caption", folder, "--batch", "--caption-set", "b").exit_code == 0
+    assert "set 'b': `mm" not in status()
+
+
+@requires_ffmpeg
 def test_a_full_disk_after_a_batch_is_sent_does_not_hide_its_number(
         tmp_path, synthetic_video, monkeypatch, api):
     _indexed(tmp_path, synthetic_video)

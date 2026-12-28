@@ -62,7 +62,7 @@ For every day:
 | `mm best VIDEO` | keep only the best part of one video ([shortening](docs/shorten.md#only-the-best-part-of-one-video)) |
 | `mm rotate-suggest FOLDER` | list the videos that seem to lie on their side, with a picture of each ([turning](docs/rotating.md)) |
 | `mm rotate LIST` | use the videos of that list upright from now on, or with `--by` one video; their files stay as they are |
-| `mm status` | show what is indexed; `--errors` lists the videos that failed or break off |
+| `mm status` | show what is indexed and which captions are on the way; `--errors` lists the videos that failed or break off |
 | `mm prune [FOLDER]` | remove videos from the index whose file is gone |
 | `mm models` | show the default model of each step, what it needs, and whether it runs on this machine |
 | `mm serve` | answer searches over HTTP without loading the models each time |
