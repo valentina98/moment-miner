@@ -142,7 +142,8 @@ def test_a_call_that_stops_writing_is_killed(tmp_path, monkeypatch):
 def test_a_stopped_mm_leaves_no_ffmpeg_working(tmp_path):
     pid, out = tmp_path / "pid", tmp_path / "out.bin"
     script = tmp_path / "ffmpeg"
-    script.write_text(f"#!/bin/sh\necho $$ > {pid}.part; mv {pid}.part {pid}\nexec sleep 60\n")
+    # The wait: a stop while Python is still starting the process never reaches `run_while_growing`.
+    script.write_text(f"#!/bin/sh\nsleep 1; echo $$ > {pid}.part; mv {pid}.part {pid}\nexec sleep 60\n")
     script.chmod(0o755)
     mm = subprocess.Popen([sys.executable, "-c", (
         "import signal\nfrom moment_miner import ffbin\n"
@@ -154,8 +155,12 @@ def test_a_stopped_mm_leaves_no_ffmpeg_working(tmp_path):
             time.sleep(0.05)
         mm.terminate()
         mm.wait(timeout=30)
+        # On a busy computer a killed process takes a moment to be gone.
+        end = time.monotonic() + 30
         with pytest.raises(ProcessLookupError):
-            os.kill(int(pid.read_text()), 0)
+            while time.monotonic() < end:
+                os.kill(int(pid.read_text()), 0)
+                time.sleep(0.05)
     finally:
         mm.kill()
 

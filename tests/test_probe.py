@@ -1,3 +1,4 @@
+import json
 import subprocess
 from types import SimpleNamespace
 
@@ -127,6 +128,14 @@ def test_a_matroska_stream_length_is_read_from_its_tag(tags, seconds):
     assert probe_mod._duration_tag({"tags": tags}) == seconds
 
 
+def test_the_tag_counts_where_ffprobe_gives_a_stream_the_length_of_its_file(monkeypatch):
+    info = {"format": {"duration": "52.023", "format_name": "matroska,webm"}, "streams": [
+        {"codec_type": "video", "duration": "52.023", "tags": {"DURATION": "00:00:50.040000000"}}]}
+    monkeypatch.setattr(probe_mod.ffbin, "run",
+                        lambda cmd, **_: SimpleNamespace(stdout=json.dumps(info)))
+    assert probe("slides.mkv")["video_duration"] == 50.04
+
+
 def test_a_tiny_start_time_is_not_written_as_an_exponent(monkeypatch):
     asked = []
     monkeypatch.setattr(probe_mod.ffbin, "run",
@@ -136,3 +145,10 @@ def test_a_tiny_start_time_is_not_written_as_an_exponent(monkeypatch):
     assert "0.000011%10.000011" in asked
     probe_mod.keyframe_before("a.mp4", 2.0, 0.000011)
     assert "0.000011%2.500011" in asked
+
+
+def test_a_file_that_broke_off_long_before_is_not_read_from_its_start(monkeypatch):
+    decoded = []
+    monkeypatch.setattr(probe_mod, "_last_frame_end", lambda path, start, *_: decoded.append(start))
+    monkeypatch.setattr(probe_mod, "_packet_pts", lambda *_: [])
+    assert probe_mod.last_frame_end("a.mp4", 639.5, 641.5) is None and decoded == [639.5]

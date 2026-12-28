@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 
 from moment_miner.motion import PIXEL_DELTA, is_static, moving_fraction
@@ -38,6 +40,6 @@ def test_a_pan_changes_most_of_the_frame():
     assert not is_static(f, threshold=0.35)
 
 
-def test_one_frame_cannot_move():
-    assert moving_fraction(frames(1)) == 0.0
-    assert moving_fraction(None) == 0.0
+def test_one_frame_says_nothing_about_movement():
+    assert math.isnan(moving_fraction(frames(1)))
+    assert math.isnan(moving_fraction(None))

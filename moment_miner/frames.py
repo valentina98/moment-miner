@@ -16,7 +16,7 @@ import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe, ffprobe_exe
-from .probe import keyframe_before, probe
+from .probe import BREAK_S, keyframe_before, last_frame_end, picture_end, probe
 
 # Keep the short side at or above the embedding processor's input: SigLIP2-256
 # resizes to a flat 256x256 with no crop, so a 180-row raster is upsampled 1.42x
@@ -426,11 +426,11 @@ def extract_windows(
     gives every video exactly one such span. Across the 15-video corpus that
     is 15 of 140 spans (10.7%), and they keep their own seek here.
 
-    `frames` is None for a span the file could not produce -- a truncated file
-    ends the sequential pass early, the way it used to fail the seek from the
-    first bad window on. Spans are yielded as the decode reaches them rather
-    than in the order given; rows are keyed by segment id, so nothing
-    downstream depends on the order.
+    A span in which the picture ends has fewer than `n` frames. `frames` is None
+    for a span the file could not produce -- a truncated file ends the sequential
+    pass early, the way it used to fail the seek from the first bad window on.
+    Spans are yielded as the decode reaches them rather than in the order given;
+    rows are keyed by segment id, so nothing downstream depends on the order.
     """
     for t0, t1, frames, _ in _windows(path, spans, n, win, w, h, rotation):
         yield t0, t1, frames
@@ -449,6 +449,17 @@ def windows_and_stills(path: str, spans, times_of, max_side: int, n: int = 8, wi
     sought one by one. None instead of the pictures says that they could not be
     had in time."""
     return _windows(path, spans, n, win, w, h, rotation, times_of, max_side)
+
+
+def _picture_ends(path: str, last: float) -> bool:
+    """Whether the picture itself is over after the frame at `last`, and not the file."""
+    source = probe(path)
+    end = picture_end(source)
+    try:
+        stop = last_frame_end(path, max(0.0, last - 1), end, source["start_time"])
+    except (ffbin.FFmpegTimeout, ValueError):
+        return False
+    return stop is not None and stop >= end - BREAK_S
 
 
 def _windows(path, spans, n, win, w, h, rotation, times_of=None, max_side=0):
@@ -497,6 +508,7 @@ def _windows(path, spans, n, win, w, h, rotation, times_of=None, max_side=0):
             return (stills.take(round(t0 / step), round(win / step)) if on_grid(t0)
                     else sought(t0, t1))
 
+        i = -1
         for i, frame in enumerate(
                 _stream_frames(path, rate, w, h,
                                [*_needed_only(path, 1 / rate), *ffbin.turn(rotation)], stills)):
@@ -509,9 +521,13 @@ def _windows(path, spans, n, win, w, h, rotation, times_of=None, max_side=0):
                 yield t0, t1, window, pictures(t0, t1) if there(t0) else None
         for t0, t1, window in late:
             yield t0, t1, window, pictures(t0, t1)
-        for waiting in pending.values():
+        # Where the file breaks off, no clip can be cut from a span that goes past it.
+        ends = bool(pending) and _picture_ends(path, i / rate)
+        for last, waiting in pending.items():
+            got = i - last + n
             for t0, t1 in waiting:
-                yield t0, t1, None, None
+                yield (t0, t1, np.stack(buf[-got:]), sought(t0, t1)) if ends and got > 0 else (
+                    t0, t1, None, None)
 
     for t0, t1 in direct:
         dur = max(t1 - t0, 0.1)

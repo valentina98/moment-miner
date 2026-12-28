@@ -92,8 +92,10 @@ def search(
     if static is not None:
         # The threshold is applied here rather than at index time so it can be
         # retuned without a re-index. A segment with no motion value matches
-        # neither side rather than being guessed at.
-        conditions.append(f"motion {'<' if static else '>='} {float(static_max)}")
+        # neither side rather than being guessed at: SQL holds `nan` for larger
+        # than every number, hence the 1.
+        conditions.append(f"motion < {float(static_max)}" if static else
+                          f"motion BETWEEN {float(static_max)} AND 1")
     where = " AND ".join(conditions) or None
     if examples:
         ranked = store.like(examples, where)
