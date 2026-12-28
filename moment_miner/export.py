@@ -25,8 +25,8 @@ from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
 from .probe import (BREAK_S, H265_FIELDS, HELD_S, ROUNDED_S, damaged, frames_around, has_picture,
                     interlaced, keyframe_before, last_frame_end, last_packet, longest_gap,
-                    malformed, may_lack_its_end, packet_times, picture_sizes, picture_span, probe,
-                    seek_delay, unreadable_sound)
+                    malformed, may_lack_its_end, packet_times, picture_end, picture_sizes,
+                    picture_span, probe, seek_delay, unreadable_sound)
 from .smartcut import PYAV
 
 
@@ -470,6 +470,11 @@ def cut_here(path: str, spans: list[tuple[float, float]], out: str) -> None:
         if source_codec == "h264" and container.av_container.format.name == "avi":
             raise RuntimeError("smart cut failed: an AVI does not say when its H.264 frames "
                                "are shown; try single clips with --re-encode")
+        # The cut can put their pictures out of order, and counting them does not show it.
+        if source_codec == "mpeg4" and container.video_stream.codec_context.has_b_frames:
+            raise RuntimeError("smart cut failed: it cannot cut MPEG-4 Part 2 video with B-frames, "
+                               "as DivX and Xvid write it; try single clips with --re-encode "
+                               "--codec h264, or prores for editing")
         color = container.video_stream.codec_context.pix_fmt or ""
         if source_codec == "h264" and color.startswith("gbrp"):
             raise RuntimeError("smart cut failed: it cannot encode RGB color; try single clips "
@@ -546,6 +551,13 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     length = source["duration"] or last_packet(path) - offset
     if start >= length:
         raise RuntimeError(f"no picture between {start:.3f} and {end:.3f} s")
+    # An AVI with B-frames shows its last frame exactly at the end of its picture, and
+    # ffmpeg rounds the times of an AVI to frames. With another frame rate, a frame more
+    # would be one after the end.
+    late = source["container"] == "avi" and source["b_frames"] and not encode.fps
+    last, beyond = min(length, picture_end(source)), 0
+    if late and end >= last - ROUNDED_S:
+        end, beyond = max(end, last), 1 / (source["fps"] or 25)
     end = min(end, length)
     keyframe = keyframe_before(path, start, offset, missing=None)
     seek = max(0.0, (keyframe or 0.0) - 1)
@@ -556,7 +568,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     # pictures of an interlaced frame are merged.
     cmd += [*ffbin.turn(None if rotation is None else 0),
             "-i", path, "-ss", f"{max(0.0, start + offset - ROUNDED_S):.6f}",
-            "-t", f"{end - start:.6f}", "-map", "0:v:0"]
+            "-t", f"{end - start + beyond:.6f}", "-map", "0:v:0"]
     ext, for_phones = Path(out).suffix.lower(), encode.codec == "h264"
     if encode.audio:
         unreadable = unreadable_sound(path)
@@ -581,7 +593,8 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     elif source.get("bit_rate"):
         cmd += ["-b:v", str(source["bit_rate"])]
     # -t counts from the first frame kept, which can be later than `start`.
-    filters, shown = [f"trim=end={end + offset - ROUNDED_S:.6f}"], "PTS"
+    stop = end + offset + (beyond or -ROUNDED_S)
+    filters, shown = [f"trim=end={stop:.6f}"], "PTS"
     # Of H.265, only frames that are halves are marked. A file can say that it is
     # interlaced and hold whole ones.
     hevc = source["codec"] == "hevc"
@@ -598,7 +611,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     held, following = frames_around(path, start, seek, offset)
     held_start = held is not None and (length if following is None else following) - start > HELD_S
     if held_start:
-        filters = [f"trim=start={held + offset - ROUNDED_S:.6f}:end={end + offset - ROUNDED_S:.6f}"]
+        filters = [f"trim=start={held + offset - ROUNDED_S:.6f}:end={stop:.6f}"]
         shown = f"max(PTS\\,{tick(start)})"
     held, _ = frames_around(path, end, max(0.0, keyframe_before(path, end, offset) - 1), offset)
     held_end = held is not None and end - max(start, held) > HELD_S
@@ -654,7 +667,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     # The last frame keeps the time it has in the source, which can go on for
     # seconds where a frame is held. Without `pts` and `dts`, setts makes them equal.
     cmd += ["-bsf:v", "setts=pts=PTS:dts=DTS:"
-            f"duration=min(DURATION\\,{end - start + ROUNDED_S:.6f}/TB-PTS)"]
+            f"duration=min(DURATION\\,{end - start + beyond + ROUNDED_S:.6f}/TB-PTS)"]
     first = start if held_start or following is None else following
     cmd += ["-map_metadata", "0", *_timecode(source, first)]
     result = ffbin.run_while_growing(cmd + [out], out, encoding=ffbin.ENCODING)
