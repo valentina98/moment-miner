@@ -20,11 +20,6 @@ from .hostpaths import in_container, on_host
 AXES_FILE = "axes.yaml"
 DEFAULT_PROMPT = "general"
 UNKNOWN = "unclear"
-# The share of a video's captions that has to agree on a `per-clip` value. In
-# takes from one place the light flickered between two guesses at 82% and
-# changed with the clouds at 64%.
-# revisit: the first captioned film with several places
-SETTLED = 0.8
 # What a prompt has the model answer when an axis does not apply to the segment
 # (no named move in it). Search stores that as an empty value: the word would be
 # shown in every such hit and matched by a query that holds it.
@@ -172,10 +167,10 @@ class Axes:
         an axis they disagree on is left out, because a film can have several
         places. `unclear` is an abstention, not another value."""
         out = {}
-        for axis in (a for a, d in self.defined.items() if d.get("per-clip")):
+        for axis, share in ((a, d["per-clip"]) for a, d in self.defined.items() if "per-clip" in d):
             counts = Counter(r[axis] for r in rows if r.get(axis) and r[axis] != UNKNOWN)
             for value, n in counts.most_common(1):
-                if n >= SETTLED * counts.total():
+                if 100 * n >= int(share[:-1]) * counts.total():
                     out[axis] = value
         return out
 
@@ -202,7 +197,8 @@ def _read(file) -> tuple[dict[str, dict], dict[str, list[str]]]:
         if not _is_axis(axis):
             raise ValueError(
                 f"axis {name!r} takes one of `text: words`, `list: words` and `values: [a, b]`, "
-                "each value a text without a comma, and `per-clip: true` beside `text` or `values`; "
+                "each value a text without a comma, and `per-clip: 80%`, from 51% to 100%, beside "
+                "`text` or `values`; "
                 + QUOTES)
     for name, asked in prompts.items():
         if not isinstance(name, str) or not isinstance(asked, list) or not all(
@@ -212,10 +208,12 @@ def _read(file) -> tuple[dict[str, dict], dict[str, list[str]]]:
 
 
 def _is_axis(axis) -> bool:
-    if not isinstance(axis, dict) or not isinstance(axis.get("per-clip", False), bool):
+    # Over half, so that two values can never both have the share.
+    if not isinstance(axis, dict) or not re.fullmatch(
+            "(5[1-9]|[6-9][0-9]|100)%", str(axis.get("per-clip", "100%"))):
         return False
     [kind, words], *more = [i for i in axis.items() if i[0] != "per-clip"] or [("", "")]
-    if more or (kind == "list" and axis.get("per-clip")):
+    if more or (kind == "list" and "per-clip" in axis):
         return False
     if kind == "values":
         return bool(words) and isinstance(words, list) and all(

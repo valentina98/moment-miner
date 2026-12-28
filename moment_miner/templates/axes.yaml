@@ -19,8 +19,12 @@
 #   list:    several things, separated by commas; goes last in a prompt
 #
 # The answer "none" says that the axis does not apply, and is not searched.
-# With `per-clip: true`, search gives every segment of a video the value that at
-# least 4 of 5 of them got, when there is one. The answers stay as they came.
+# With `per-clip: 80%`, search gives every segment of a video the value that at
+# least 80% of them got, when there is one; `unclear` does not count. The answers
+# stay as they came, so the share can change without buying a caption again: the
+# next `mm index` applies it. 80%, because in takes from one place the light
+# flickered between two guesses at 82% and changed with the clouds at 64%.
+# revisit: the first captioned film with several places
 
 axes:
   action:
@@ -34,10 +38,10 @@ axes:
   scene:
     text: >-
       where it is, 2-8 words, concrete enough to search: "beach with a stone pier", not "outdoors".
-    per-clip: true
+    per-clip: 80%
   light:
     values: [sunny, overcast, golden hour, dusk/dawn, night, floodlit, indoors]
-    per-clip: true
+    per-clip: 80%
   things:
     list: >-
       up to four things in view that someone might search for, most noticeable first, separated by commas: landmarks, buildings, vehicles, animals, water, a colour that stands out. "pink lake, stone tower, rowing boat".

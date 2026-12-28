@@ -1479,9 +1479,17 @@ def test_a_prompt_with_doubled_braces_loads(tmp_path):
     (["unclear", "unclear", "night"], "night"),
     (["unclear", "unclear"], None),
 ])
-def test_a_clip_axis_is_settled_when_four_of_five_segments_agree(lights, settled):
+def test_a_clip_axis_is_settled_when_80_percent_of_the_segments_agree(lights, settled):
     rows = [{"scene": f"place {i}", "light": light} for i, light in enumerate(lights)]
     assert SHIPPED.settled(rows) == ({"light": settled} if settled else {})
+
+
+@pytest.mark.parametrize("share, settled", [("60%", {"light": "indoors"}), ("61%", {})])
+def test_the_share_that_has_to_agree_is_set_in_the_data_folder(tmp_path, share, settled):
+    (tmp_path / "axes.yaml").write_text(
+        f"axes:\n  light:\n    values: [sunny, indoors]\n    per-clip: {share}\n")
+    rows = [{"light": light} for light in ["indoors"] * 3 + ["sunny"] * 2]
+    assert Axes(tmp_path).settled(rows) == settled
 
 
 def _five_segments(tmp_path, synthetic_video, *names):
