@@ -98,7 +98,9 @@ def _from(path: str, t: float, seconds: float | None = None) -> tuple[list[str],
     """ffmpeg's options to read `path` from `t` on, up to `seconds` of it, in front of
     its `-i`, and what its filters have to begin with."""
     if Path(path).suffix.lower() not in WITHOUT_INDEX:
-        return ["-ss", f"{t:.3f}", *(["-t", f"{seconds:.3f}"] if seconds else [])], ""
+        # Without a seek to 0, after which an FLV or MKV whose picture starts late gives none.
+        return [*(["-ss", f"{t:.3f}"] if t else []),
+                *(["-t", f"{seconds:.3f}"] if seconds else [])], ""
     # A second of room makes it the keyframe before `t` at the latest, and the filter
     # drops what comes too early. Without -copyts ffmpeg shifts the times of a file
     # whose sound is left out. They count from the file's start, but the seek from 0.
@@ -177,6 +179,17 @@ def _read_time(file) -> tuple[float, int] | None:
 STANDS_S = 0.25
 
 
+def _decoded(cmd: list[str]) -> bytes:
+    """What ffmpeg writes, which is nothing where it comes to no picture. It calls that an
+    error if it saw none on opening the file either, as in an MKV whose picture starts late."""
+    try:
+        return ffbin.run(cmd, capture_output=True, check=True).stdout
+    except subprocess.CalledProcessError as e:
+        if b"Cannot determine format of input" not in e.stderr:
+            raise
+        return b""
+
+
 # Neighbouring segments overlap, so that most of a segment's stills are also its
 # neighbour's: twice the default eight are kept.
 @functools.lru_cache(maxsize=16)
@@ -186,12 +199,10 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
     time of the file, keeps a still of another file apart. Without one it is an
     EOFError, which is not kept: a drive can give nothing for a moment."""
     seek, first = _from(path, float(t))
-    ppm = ffbin.run(
+    ppm = _decoded(
         # Not -t, which counts from the first frame that comes, however late that is.
         [ffmpeg_exe(), "-v", "error", *options, *seek, "-i", path,
-         "-vf", f"{first}trim=end={STANDS_S},{_fitted(max_side)}", "-frames:v", "1", *_AS_PPM, "-"],
-        capture_output=True, check=True,
-    ).stdout
+         "-vf", f"{first}trim=end={STANDS_S},{_fitted(max_side)}", "-frames:v", "1", *_AS_PPM, "-"])
     if ppm:
         return ppm, False
     until = f"trim=end={float(t) + _start(path) + 0.001:.6f},"
@@ -204,11 +215,10 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
                                     (float(t), "", ["-frames:v", "1"])):
             if back:
                 seek, _ = _from(path, max(0.0, float(t) - back))
-            ffbin.run(
+            _decoded(
                 [ffmpeg_exe(), "-v", "error", *options, "-noaccurate_seek", "-copyts", *seek,
                  "-i", path, "-an", "-vf", up_to_t + _fitted(max_side), "-fps_mode", "passthrough",
-                 *only, "-f", "image2", "-update", "1", "-c:v", "ppm", "-pix_fmt", "rgb24", str(out)],
-                capture_output=True, check=True)
+                 *only, "-f", "image2", "-update", "1", "-c:v", "ppm", "-pix_fmt", "rgb24", str(out)])
             if out.exists():
                 return out.read_bytes(), True
     raise EOFError(f"no frame at {t} s")

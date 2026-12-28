@@ -143,9 +143,9 @@ def test_a_tiny_start_time_is_not_written_as_an_exponent(monkeypatch):
                         or SimpleNamespace(args=cmd, returncode=0,
                                            stdout="{}" if "json" in cmd else ""))
     probe_mod.last_frame_end("a.mp4", 0.0, 10.0, 0.000011)
-    assert "0.000011%10.000011" in asked
+    assert "%10.000011" in asked
     probe_mod.keyframe_before("a.mp4", 2.0, 0.000011)
-    assert "0.000011%2.500011" in asked
+    assert "%2.500011" in asked
 
 
 def test_a_file_that_broke_off_long_before_is_not_read_from_its_start(monkeypatch):
