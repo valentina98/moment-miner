@@ -32,7 +32,7 @@ make cut OUT=clips PROJECT=clips/<video>-kong-vault.llc
 
 1. `VIDEOS` is the folder of your footage, a path without spaces, on a Mac for example `~/Movies`. Set it again in every new terminal.
 2. The first `make index` asks [where to keep the index and the clips](#what-it-writes-and-where), builds a 3.5 GB image and downloads about 2 GB of models.
-3. `make search` finds the best moments and writes one project file per video. To search the same words again, name another `OUT`, because an existing project is not replaced.
+3. `make search` finds the moments that fit your words best and writes one project file per video. To search the same words again, name another `OUT`, because an existing project is not replaced.
 4. `make cut` writes the moments of the project you name as clips.
 
 The search prints where the moments are and writes the projects:
