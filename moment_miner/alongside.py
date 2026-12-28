@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .batches import Batches
 from .captions import (MAX_STILL_SIDE, STOP_AFTER, CaptionBackend, CaptionCache, MayBePaidTwice,
-                       MissingCaptionCredentials, ModelRefused, still_times)
+                       MissingCaptionCredentials, ModelRefused, SecondRequestFailed, still_times)
 from .frames import extract_windows, windows_and_stills
 from .indexer import segment_id
 from .manifest import Manifest, is_another_file
@@ -136,15 +136,24 @@ class CaptionsAlongside:
         if self._request is None:
             return
         segment, stills, reply = self._request
+        lost = None
         try:
             try:
                 axes = reply.result()
+            except SecondRequestFailed as e:
+                axes, lost = e.axes, e
+                self.backend.unfilled += not e.again
             finally:
                 if self.answered:
                     self.answered(stills)
-            self.cache.put(segment["id"], segment["t0"], segment["t1"], axes, self.backend.name)
+            self.cache.put(segment["id"], segment["t0"], segment["t1"], axes, self.backend.name,
+                           ask_again=bool(lost and lost.again))
             self.bought += 1
             self._failed_in_a_row = 0
+            if lost:
+                self.log(f"    caption at {fmt_ts(segment['t0'])}: {lost}")
+                if isinstance(lost.cause, MissingCaptionCredentials):
+                    raise lost.cause
         except MissingCaptionCredentials as e:
             self.stop(e)
         except sqlite3.Error as e:

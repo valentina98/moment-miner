@@ -195,6 +195,18 @@ class CutOff(RuntimeError):
     """The reply reached the token limit, and is paid for all the same."""
 
 
+class SecondRequestFailed(RuntimeError):
+    """The first answer, `axes`, lacks a part, and the request for what it lacks
+    failed with `cause`. The first one is paid for all the same. `again` says
+    whether to ask once more: a refusal and a reply cut off were paid for too."""
+
+    def __init__(self, axes: dict[str, str], cause: Exception):
+        self.axes, self.cause = axes, cause
+        self.again = not isinstance(cause, (ModelRefused, CutOff))
+        super().__init__("stored with a part missing" + ", to be asked for once more" * self.again
+                         + f": the second request failed: {cause}")
+
+
 def refuses(reply: str, asked: tuple[str, ...], axes: Axes) -> bool:
     """Whether a model says in words that it will not answer: a caption is a
     label and never says "I"."""
@@ -256,7 +268,8 @@ class CaptionBackend(ABC):
 
     @abstractmethod
     def caption(self, frames: list[np.ndarray], span: float) -> dict[str, str]:
-        """(h, w, 3) uint8 stills of one segment -> one value per axis."""
+        """(h, w, 3) uint8 stills of one segment -> one value per axis.
+        Raises SecondRequestFailed when only a part of them came."""
 
     def caption_once(self, frames: list[np.ndarray], span: float) -> dict[str, str]:
         """The same with one request, whatever the reply lacks."""
@@ -473,16 +486,24 @@ class HostedCaptionBackend(CaptionBackend):
         # every later axis "unclear". Replies vary between identical requests,
         # so one more ask is worth its call; a second miss is counted, so a
         # model or prompt that changes the format shows in the run's totals.
+        first = None
         for left in reversed(range(tries)):
-            self.preflight()
-            text = self._ask(content)
-            refused = refuses(text, self.axes, self._defined)
-            if not refused and fills_axes(text, self.axes, self._defined):
-                break
-            if refused and not left:
-                raise ModelRefused(f"the model refused: {' '.join(text.split())[:200]}")
+            try:
+                self.preflight()
+                text = self._ask(content)
+                refused = refuses(text, self.axes, self._defined)
+                if refused and not left:
+                    raise ModelRefused(f"the model refused: {' '.join(text.split())[:200]}")
+            except Exception as e:
+                if first is None:
+                    raise
+                raise SecondRequestFailed(first, e) from e
+            if not refused:
+                first = caption_values(text, self.axes, self._defined)
+                if fills_axes(text, self.axes, self._defined):
+                    break
             self.unfilled += not left
-        return caption_values(text, self.axes, self._defined)
+        return first
 
     def caption_once(self, frames: list[np.ndarray], span: float) -> dict[str, str]:
         return self.caption(frames, span, tries=1)

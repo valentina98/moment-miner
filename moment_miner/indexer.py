@@ -16,6 +16,7 @@ from .captions import (
     GIVE_UP_AFTER,
     STOP_AFTER,
     ModelRefused,
+    SecondRequestFailed,
     MAX_STILL_SIDE,
     MissingCaptionCredentials,
     SAME_END_S,
@@ -787,10 +788,15 @@ def caption_indexed(
                         continue
                     caption_backend.preflight()
                     failed_requests += 1
-                    unfilled = caption_backend.unfilled
+                    unfilled, lost = caption_backend.unfilled, None
                     try:
                         ask = caption_backend.caption_once if r["id"] in again else caption_backend.caption
                         axes = ask(stills, t1 - t0)
+                    except SecondRequestFailed as e:
+                        if cache.get(r) is not None:  # An older caption, which may lack nothing.
+                            raise e.cause
+                        axes, lost = e.axes, e
+                        caption_backend.unfilled += 1
                     finally:
                         if answered:
                             answered(len(stills))
@@ -819,11 +825,16 @@ def caption_indexed(
                 # --force, and only now, when a request has been answered.
                 cache.forget(replaced)
                 replaced = []
-                if cache.put(r["id"], t0, t1, axes, caption_backend.name, second=r["id"] in again,
+                if cache.put(r["id"], t0, t1, axes, caption_backend.name, ask_again=bool(lost and lost.again),
+                             second=r["id"] in again,
                              lacks=caption_backend.unfilled > unfilled) and r["id"] in again:
                     caption_backend.unfilled = unfilled
                 done.add(r["id"])
                 counts["captioned"] += 1
+                if lost:
+                    log(f"    {fmt_ts(t0)}: {lost}")
+                    if isinstance(lost.cause, MissingCaptionCredentials):
+                        raise lost.cause
             counts["videos"] += not any(r["id"] in due and r["id"] not in done for r in rows)
         except RuntimeError as e:
             # Every later request would fail too, so the run stops here,
