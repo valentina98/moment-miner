@@ -591,7 +591,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     elif encode.crf is not None:
         cmd += ["-crf", str(encode.crf)]
     elif source.get("bit_rate"):
-        cmd += ["-b:v", str(source["bit_rate"])]
+        cmd += ["-b:v", str(max(source["bit_rate"], 1000))]  # x264 takes no less
     # -t counts from the first frame kept, which can be later than `start`.
     stop = end + offset + (beyond or -ROUNDED_S)
     filters, shown = [f"trim=end={stop:.6f}"], "PTS"

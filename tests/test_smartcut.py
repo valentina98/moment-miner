@@ -908,6 +908,21 @@ def test_a_cut_from_the_start_of_a_trimmed_video_leaves_the_hidden_frames_out(tm
 
 
 @requires_ffmpeg
+def test_a_video_of_a_few_hundred_bits_a_second_is_cut(tmp_path):
+    video = tmp_path / "slide.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=gray:size=320x240:rate=1:duration=60",
+                    "-vf", "geq=lum='60+2*N':cb=128:cr=128", "-c:v", "libx264", "-g", "30", "-pix_fmt", "yuv420p",
+                    str(video)], check=True)
+    assert probe(str(video))["bit_rate"] < 1000
+    out, _, _ = export_clip(str(video), 3, 40, str(tmp_path / "clip.mp4"))
+    shown = _closest(_frames(out), _frames(video))
+    # The last picture stands for a second and is stored twice for it.
+    assert shown == [*range(3, 40), 39]
+    encoded, _, _ = export_clip(str(video), 3, 40, str(tmp_path / "encoded.mp4"), encode=Encode())
+    assert probe(out)["duration"] == pytest.approx(37, abs=0.01) == probe(encoded)["duration"]
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("start", [28, 29, 30, 31])
 def test_a_video_trimmed_near_an_open_gop_is_cut_as_it_plays(tmp_path, start):
     """The second GOP starts with frame 29, which needs the one before."""
