@@ -1383,8 +1383,7 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         click.echo("no results")
     else:
         for h in hits:
-            click.echo(f"{on_host(h['path'])}\n  {fmt_ts(h['t0'])} - {fmt_ts(h['t1'])}"
-                       f"  (score {h['score']:.4f})")
+            click.echo(f"{on_host(h['path'])}\n  {fmt_ts(h['t0'])} - {fmt_ts(h['t1'])}")
             for c in h["captions"]:
                 click.echo(f"  {fmt_ts(c['t0'])} \"{c['text'][:120]}\"")
     if not hits:

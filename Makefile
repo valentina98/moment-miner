@@ -1,6 +1,6 @@
 IMAGE   ?= moment-miner
 VIDEOS  ?= examples
-Q        ?= kong vault
+Q        ?=
 K        ?= 10
 # Where `search` writes its projects and `cut` its clips, any host folder, a
 # footage folder included [default: DATA/cuts/<name>_<time>/].
@@ -88,6 +88,15 @@ RUN = $(RUN_NO_KEYS) \
 	-e ANTHROPIC_API_KEY \
 	-e OPENAI_API_KEY \
 	-e TYPESAFE_API_KEY
+
+# Asked for here, before a recipe builds the image, which takes minutes.
+NEED_VIDEOS = index caption process mark shorten best rotate-suggest rotate annotate calibrate prune
+ifeq ($(if $(strip $(VIDEOS)),$(origin VIDEOS),file),file)
+$(foreach t,$(filter $(NEED_VIDEOS),$(MAKECMDGOALS)),$(error name the folder with your videos: make $(t) VIDEOS=/path/to/your/videos))
+endif
+ifeq ($(if $(strip $(Q)),$(origin Q),file)$(findstring --example,$(ARGS)),file)
+$(if $(filter search,$(MAKECMDGOALS)),$(error say what to search for: make search Q="two people hugging"))
+endif
 
 .PHONY: image dev-image test calibrate index caption mark shorten best rotate-suggest rotate search cut annotate eval status models prune probe serve shell process
 

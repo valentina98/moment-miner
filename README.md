@@ -39,13 +39,15 @@ The search prints where the moments are and writes the projects:
 
 ```
 /home/me/Videos/video_001.mp4
-  00:12:15 - 00:12:28  (score 0.0312)
+  00:12:15 - 00:12:28
 project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 ```
 
 `make search` cuts nothing. Open the project in [LosslessCut](https://github.com/mifi/lossless-cut) to check or move the cuts, then cut there or, after [exporting the project over the same file](docs/cutting.md), with `make cut`. Leave the project where it was written, because it names its video by a relative path.
 
 ## Commands
+
+For every day:
 
 | Command | What it does |
 |---|---|
@@ -60,24 +62,29 @@ project: /home/me/moment-miner/clips/video_001-kong-vault.llc
 | `mm best VIDEO` | keep only the best part of one video ([shortening](docs/shorten.md#only-the-best-part-of-one-video)) |
 | `mm rotate-suggest FOLDER` | list the videos that seem to lie on their side, with a picture of each ([turning](docs/rotating.md)) |
 | `mm rotate LIST` | use the videos of that list upright from now on, or with `--by` one video; their files stay as they are |
+| `mm status` | show what is indexed; `--errors` lists the videos that failed or break off |
+| `mm prune [FOLDER]` | remove videos from the index whose file is gone |
+| `mm models` | show the default model of each step, what it needs, and whether it runs on this machine |
+| `mm serve` | answer searches over HTTP without loading the models each time |
+
+To measure the search or your machine, and to work with several sets of captions:
+
+| Command | What it does |
+|---|---|
+| `mm annotate FOLDER` | write down by hand which moment answers which query, for `mm eval` ([labels](docs/labels.md)) |
+| `mm eval` | score search against those labels |
+| `mm probe PROMPTS` | try your own prompts against the captions; paid with `--ranker jev` ([probe](docs/probe.md)) |
+| `mm calibrate VIDEO` | measure this machine's speed, for the time estimate of `mm index` |
 | `mm caption-compare SET SET…` | show several caption sets side by side for judging |
 | `mm caption-export [SET]` | write a caption set as a CSV file |
 | `mm caption-use SET` | let search read another caption set, for example a second model's ([captions](docs/captions.md#captions-of-two-models)) |
 | `mm caption-drop AXIS` | delete a caption part that is no longer in use ([captions](docs/captions.md#where-captions-live)), or a whole set with `--caption-set` |
-| `mm annotate FOLDER` | write down by hand which moment answers which query, for `mm eval` ([labels](docs/labels.md)) |
-| `mm eval` | score search against those labels |
-| `mm probe PROMPTS` | try your own prompts against the captions; paid with `--ranker jev` ([probe](docs/probe.md)) |
-| `mm serve` | answer searches over HTTP without loading the models each time |
-| `mm status` | show what is indexed; `--errors` lists the videos that failed or break off |
-| `mm prune [FOLDER]` | remove videos from the index whose file is gone |
-| `mm calibrate VIDEO` | measure this machine's speed, for the time estimate of `mm index` |
-| `mm models` | show the default model of each step, what it needs, and whether it runs on this machine |
 
 `mm` lives in the container. Most commands have a `make` target of the same name, which takes:
 
 | Variable | Meaning |
 |---|---|
-| `VIDEOS` | the footage folder, the same one for every target, `examples/` when it is not set; for a second one, name a data folder of its own with `DATA` ([why](docs/how-it-works.md#indexing)) |
+| `VIDEOS` | the footage folder, the same one for every target; for a second one, name a data folder of its own with `DATA` ([why](docs/how-it-works.md#indexing)) |
 | `SUB` | one folder in it; for `caption`, `mark`, `shorten` and `rotate-suggest` also one video |
 | `K` | the number of hits, for `search` |
 | `ARGS` | any other option, such as `ARGS="--no-asr"` to index without speech recognition |
