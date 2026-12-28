@@ -526,17 +526,6 @@ def test_a_run_stopped_after_it_stored_first_answers_goes_on_with_the_second_ask
 
 
 @requires_ffmpeg
-def test_a_batch_that_the_table_cannot_hold_is_not_sent(tmp_path, synthetic_video, monkeypatch, api):
-    _indexed(tmp_path, synthetic_video)
-    with sqlite3.connect(tmp_path / "data" / "captions.db") as conn:
-        conn.executescript("\n".join(line for line in batches._SCHEMA.splitlines()
-                                     if "first_kept" not in line))
-    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
-    assert result.exit_code == 1 and "no column `first_kept`" in result.output
-    assert not api.sent
-
-
-@requires_ffmpeg
 def test_a_run_without_batch_leaves_the_second_answers_on_the_way_alone(
         tmp_path, synthetic_video, monkeypatch, api):
     _indexed(tmp_path, synthetic_video)

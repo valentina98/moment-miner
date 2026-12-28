@@ -1187,8 +1187,9 @@ def caption_use(data_dir, caption_set):
         click.echo(f"search reads set {caption_set!r} already")
         return
     try:
-        cache.announce()
+        cache.check_writable()
         manifest = Manifest(data_dir / "manifest.db")
+        cache.announce()
         for backend in SegmentStore.backends(data_dir):
             captioned, n, waiting = use_captions(manifest, SegmentStore(data_dir, backend), cache)
             click.echo(f"index {backend!r}: {captioned} of {n} segments have a caption in set "

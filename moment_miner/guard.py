@@ -106,6 +106,36 @@ def write_csv(path, columns: list[str], rows: list[dict]) -> None:
     write_text(path, text.getvalue())
 
 
+def open_database(path, schema: str, number: int) -> sqlite3.Connection:
+    """The SQLite file at `path`, made with the tables of `schema` if it is not there.
+
+    `number` is the format of its tables, kept in the file, because creating a
+    table that exists leaves it as it is: without the number, a column that an
+    older file lacks shows only once a command asks for it."""
+    from .hostpaths import on_host
+
+    conn = sqlite3.connect(str(writable(path)))
+    try:
+        # The tables first: another command may be making the file just now, and
+        # it writes the number before them.
+        made = conn.execute("SELECT 1 FROM sqlite_master").fetchone()
+        found = conn.execute("PRAGMA user_version").fetchone()[0]
+        if found != number:
+            if found or made:
+                raise click.ClickException(
+                    f"{on_host(path)} was written by "
+                    + ("a newer version of mm: update this one" if found > number else
+                       "an older version of mm, and has to be converted once")
+                    + f" (its format is {found}, this version reads {number}). Nothing in it was changed.")
+            # So a run stopped in between leaves no tables without a number.
+            conn.execute(f"PRAGMA user_version = {number}")
+        conn.executescript(schema)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
 def check_database(conn: sqlite3.Connection) -> None:
     """Raises sqlite3.Error when a row could not be stored through `conn`.
 

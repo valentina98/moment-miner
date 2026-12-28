@@ -6,7 +6,7 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
-from .guard import writable
+from .guard import open_database, writable
 from .hostpaths import gitignore, in_container, on_host
 from .probe import probe
 
@@ -20,6 +20,9 @@ PARTIAL = ".partial-"
 # Where Windows keeps deleted files and its own on every drive, in lower case.
 WINDOWS_OWN = {"$recycle.bin", "system volume information"}
 
+# Raised with each change of a table that is there already. A new table needs no
+# new number: opening the file makes it.
+FORMAT = 1
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos (
     path TEXT PRIMARY KEY,
@@ -191,9 +194,8 @@ def _is_still(row: sqlite3.Row) -> bool:
 class Manifest:
     def __init__(self, db_path: str | Path):
         writable(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(db_path))
+        self.conn = open_database(db_path, _SCHEMA, FORMAT)
         self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(_SCHEMA)
 
     def add_export(self, path: str | Path) -> bool:
         """The path of a clip the tool wrote: `scan` leaves it out while a clip

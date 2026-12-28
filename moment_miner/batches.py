@@ -77,10 +77,6 @@ class Batches:
         """Before `add`; `buy` does it itself."""
         self.backend, self.log, self.answered = backend, log, answered
         self.conn.executescript(_SCHEMA)
-        if "first_kept" not in [c["name"] for c in self.conn.execute("PRAGMA table_info(batched)")]:
-            raise RuntimeError(
-                f"{on_host(self.cache.path)}: its table `batched` has no column `first_kept`, so this "
-                "version cannot note a batch in it. Nothing was sent.")
         self.lost.update(self.what_to_do())
 
     def on_the_way(self, without: tuple[str, ...] = ()) -> dict[str, float]:

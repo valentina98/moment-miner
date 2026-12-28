@@ -16,11 +16,9 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .captions import CAPTIONS_DB, CaptionBackend
+from .captions import CAPTIONS_DB, FORMAT, CaptionBackend
 from .export import merge_spans
-from .frames import extract_stills
-from .guard import check_database, writable
-from .hostpaths import on_host
+from .guard import check_database, open_database, writable
 from .manifest import spans_from, spans_text
 
 # One still a second, 81 tiles of 286x160 on a 2576-px page: the setting that
@@ -105,8 +103,7 @@ class MarkStore:
         path = Path(data_dir) / CAPTIONS_DB
         try:
             writable(path).parent.mkdir(parents=True, exist_ok=True)
-            self.conn = sqlite3.connect(str(path))
-            self.conn.executescript(_SCHEMA)
+            self.conn = open_database(path, _SCHEMA, FORMAT)
         except (OSError, sqlite3.Error) as e:
             raise RuntimeError(f"cannot open the marks in {path}: {e}") from e
         self.path = path
