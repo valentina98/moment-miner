@@ -151,7 +151,7 @@ def world(tmp_path, synthetic_video, monkeypatch):
     return SimpleNamespace(search=run, plain=plain, api=api, speak=speak)
 
 
-PAID = ["--rerank", "--allow-paid", "--paid-budget-usd", "0.01"]
+PAID = ["--rerank", "--paid-budget-usd", "0.01"]
 
 
 @requires_ffmpeg
@@ -176,10 +176,9 @@ def test_a_search_that_cannot_rerank_says_why_and_keeps_its_order(world, monkeyp
 
     refused("no captions or speech are stored", *PAID)
     world.speak()
-    refused("--allow-paid", "--rerank", "--paid-budget-usd", "0.01")
-    refused("--paid-budget-usd", "--rerank", "--allow-paid")
-    refused("--allow-paid", "--rerank", "--paid-budget-usd", "0.001")
-    opus = ["--rerank", "--allow-paid", "--rerank-model", "claude-opus-5-6", "--paid-budget-usd"]
+    refused("needs a limit: --paid-budget-usd", "--rerank")
+    refused("over --paid-budget-usd 0.001", "--rerank", "--paid-budget-usd", "0.001")
+    opus = ["--rerank", "--rerank-model", "claude-opus-5-6", "--paid-budget-usd"]
     refused("claude-opus-5-6 can cost $0.1639, over --paid-budget-usd 0.1638", *opus, "0.1638")
     assert not world.api.model.prompts
 

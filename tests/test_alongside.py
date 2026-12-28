@@ -183,7 +183,7 @@ def test_a_no_leaves_the_index_as_it_is_also_with_reindex(archive, tmp_path):
     assert CliRunner().invoke(main, args).exit_code == 0
     settings = {"win": 8.0, "stride": 4.0, "frames_per_window": 8, "frame_w": 456, "frame_h": 256,
                 "backend": "mock"}
-    again = ["--reindex", "--caption-set", "other", "--allow-paid", "--paid-budget-usd", "1"]
+    again = ["--reindex", "--caption-set", "other", "--paid-budget-usd", "1"]
     result = CliRunner().invoke(main, [*args[:-2], *again], input="n\n",
                                 env={"ANTHROPIC_API_KEY": "sk-test"})
     assert result.exit_code == 1 and "Go on, and spend up to $1? [y/N]" in result.output
@@ -254,8 +254,7 @@ def test_without_a_budget_the_captions_are_skipped_and_the_videos_indexed(
 
     calibrate._store(tmp_path / "data", "mock", calibrate._speed(100, 100.0))
     _own(tmp_path / "data", "free", "index:\n  asr: false\ncaption:\n  caption-prompt: parkour\n")
-    _own(tmp_path / "data", "paid", "index:\n  asr: false\ncaption:\n  allow-paid: true\n"
-                                    "  paid-budget-usd: 1\n")
+    _own(tmp_path / "data", "paid", "index:\n  asr: false\ncaption:\n  paid-budget-usd: 1\n")
     args = ["--data-dir", str(tmp_path / "data"), BOTH, str(archive), "--backend", "mock"]
     with _api(monkeypatch, _bought(CAPTION)) as seen:
         result = CliRunner().invoke(main, [*args, "--profile", "free"])
@@ -309,7 +308,7 @@ def test_without_a_key_the_videos_are_indexed_and_the_captions_bought_later(
     calibrate._store(tmp_path / "data", "mock", calibrate._speed(100, 100.0))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     args = ["--data-dir", str(tmp_path / "data"), BOTH, str(archive), "--backend", "mock",
-            "--no-asr", "--allow-paid", "--paid-budget-usd", "1"]
+            "--no-asr", "--paid-budget-usd", "1"]
     result = CliRunner().invoke(main, args, input="n\n")
     assert "Index the videos without captions? [y/N]" in result.output
     assert result.exit_code == 1 and not SegmentStore(tmp_path / "data", "mock").count()
@@ -682,7 +681,6 @@ def test_a_profile_for_the_two_commands_holds_for_both_at_once(archive, tmp_path
     with _api(monkeypatch, _bought(CAPTION)) as asked:
         result = CliRunner().invoke(main, [
             "--data-dir", str(tmp_path / "data"), BOTH, str(archive), "--backend", "mock",
-            "--profile", "mine", "--model", "claude-haiku-5-5", "--allow-paid",
-            "--paid-budget-usd", "1", "--caption-set", "other"],
+            "--profile", "mine", "--model", "claude-haiku-5-5", "--paid-budget-usd", "1", "--caption-set", "other"],
             env={"ANTHROPIC_API_KEY": "sk-test"})
     assert "Spend up to $1? [y/N]" in result.output and asked == []

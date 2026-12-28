@@ -306,8 +306,8 @@ def caption_values(text: str, asked: tuple[str, ...], axes: Axes) -> dict[str, s
     return {a: axes.held(a, v[:1].lower() + v[1:]) for a, v in parse_axes(text, asked, axes).items()}
 
 
-def spending_allowed(allow_paid: bool, paid_budget_usd: float | None) -> bool:
-    return allow_paid and paid_budget_usd is not None and 0 < paid_budget_usd < math.inf
+def spending_allowed(paid_budget_usd: float | None) -> bool:
+    return paid_budget_usd is not None and 0 < paid_budget_usd < math.inf
 
 
 def check_characters(name: str, key: str) -> None:
@@ -318,10 +318,9 @@ def check_characters(name: str, key: str) -> None:
             "key has. Copy the key again, without anything around it.")
 
 
-def resolve_api_key(env=None, *, allow_paid: bool = False,
-                    paid_budget_usd: float | None = None,
+def resolve_api_key(env=None, *, paid_budget_usd: float | None = None,
                     name: str = "ANTHROPIC_API_KEY") -> str:
-    """The key in the variable `name`, once the caller has allowed spending and capped it.
+    """The key in the variable `name`, once the caller has said how much it may spend.
 
     A key alone is not consent: it may be exported for another tool, and the
     Makefile passes it into the container.
@@ -336,11 +335,10 @@ def resolve_api_key(env=None, *, allow_paid: bool = False,
             "commands need it; indexing and a plain search do not. A Claude model needs "
             "ANTHROPIC_API_KEY, a GPT model OPENAI_API_KEY; --model (--rerank-model for a "
             "search) picks the model, such as gpt-6-luna.")
-    if not spending_allowed(allow_paid, paid_budget_usd):
+    if not spending_allowed(paid_budget_usd):
         raise MissingCaptionCredentials(
-            f"this model spends money on {name}, so it needs --allow-paid "
-            "AND a --paid-budget-usd above 0 (got "
-            f"allow_paid={allow_paid!r}, paid_budget_usd={paid_budget_usd!r}).")
+            f"this model spends money on {name}, so it needs a limit: "
+            "--paid-budget-usd with an amount above 0.")
     check_characters(name, key)
     return key
 
@@ -371,7 +369,7 @@ class HostedCaptionBackend(CaptionBackend):
         Raises ModelRefused when the API says that the model refused."""
 
     def __init__(self, model: str, max_tokens: int = 200 + THINKING_ROOM, client=None, env=None,
-                 allow_paid: bool = False, paid_budget_usd: float | None = None,
+                 paid_budget_usd: float | None = None,
                  prompt: str = DEFAULT_PROMPT, timeout: float = REQUEST_TIMEOUT_S,
                  retries: int = 2, data_dir: str | Path | None = None):
         self.name = model
@@ -382,7 +380,6 @@ class HostedCaptionBackend(CaptionBackend):
         self.max_tokens = max_tokens
         self._client = client
         self._env = env
-        self._allow_paid = allow_paid
         self._paid_budget_usd = paid_budget_usd
         self._timeout = timeout
         self._retries = retries
@@ -390,8 +387,7 @@ class HostedCaptionBackend(CaptionBackend):
     @property
     def client(self):
         if self._client is None:
-            key = resolve_api_key(self._env, allow_paid=self._allow_paid,
-                                  paid_budget_usd=self._paid_budget_usd, name=self.key_name)
+            key = resolve_api_key(self._env, paid_budget_usd=self._paid_budget_usd, name=self.key_name)
             self._client = getattr(import_module(self.package), self.client_class)(
                 api_key=key, timeout=self._timeout, max_retries=self._retries)
         return self._client

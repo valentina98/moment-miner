@@ -145,7 +145,7 @@ def test_captions_marks_and_reranking_run_with_only_an_openai_key(
     def search(*args):
         return CliRunner().invoke(main, [
             "--data-dir", str(tmp_path / "data"), "search", "vault", "--backend", "mock",
-            "-o", str(tmp_path / "out"), "--rerank", "--allow-paid", "--paid-budget-usd", "1",
+            "-o", str(tmp_path / "out"), "--rerank", "--paid-budget-usd", "1",
             *args])
 
     with _api(monkeypatch, _answer("1")) as seen:

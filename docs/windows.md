@@ -213,13 +213,13 @@ notepad .env
 **3.** Buy the captions for the folder in `$env:VIDEOS`, after step 8. `1` is the most this run may spend, in dollars. It says what it will buy and waits; type `y` and press Enter.
 
 ```powershell
-.\mm.cmd caption --allow-paid --paid-budget-usd 1
+.\mm.cmd caption --paid-budget-usd 1
 ```
 
-For new videos, one command does step 8 and this step together, in less time than one after the other. Without the two options it does step 8 only:
+For new videos, one command does step 8 and this step together, in less time than one after the other. Without the limit it does step 8 only:
 
 ```powershell
-.\mm.cmd process --allow-paid --paid-budget-usd 1
+.\mm.cmd process --paid-budget-usd 1
 ```
 
 Never send the file `.env` to anyone: whoever has the key can spend your credit.
@@ -241,7 +241,7 @@ The AI model can also find the long parts of a video in which nothing is going o
 **1.** Ask for these parts, and write one LosslessCut project for each video that has one, without them. Use a folder inside `Moments`:
 
 ```powershell
-.\mm.cmd mark --allow-paid --paid-budget-usd 1
+.\mm.cmd mark --paid-budget-usd 1
 .\mm.cmd shorten -o "C:/Users/Anna/Moments/short"
 ```
 

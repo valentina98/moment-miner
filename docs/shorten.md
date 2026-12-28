@@ -4,7 +4,7 @@
 
 ```bash
 mm index FOLDER
-mm mark FOLDER --allow-paid --paid-budget-usd 1
+mm mark FOLDER --paid-budget-usd 1
 mm shorten FOLDER -o short
 mm cut short/*-short*.llc -o short
 mm shorten FOLDER -o short
@@ -20,7 +20,7 @@ With `make`, use the same `VIDEOS` and `OUT` each time, and cut one project afte
 
 ```bash
 export VIDEOS=~/Videos
-make mark ARGS="--allow-paid --paid-budget-usd 1"
+make mark ARGS="--paid-budget-usd 1"
 make shorten OUT=short
 for p in short/*-short*.llc; do make cut OUT=short PROJECT=$p; done
 make shorten OUT=short
