@@ -8,7 +8,7 @@ It works for any kind of footage: sports, weddings, talks, travel, family archiv
 
 ## Quickstart
 
-**On Windows, follow [Moment Miner on Windows](docs/windows.md)**, which starts from an empty computer. The steps here use `make`, which Windows does not have.
+**On Windows, follow [Moment Miner on Windows](docs/windows.md)**, which starts from an empty computer. The steps here use `make`, which Windows does not have. On Ubuntu it also [runs without Docker](docs/install.md#ubuntu-without-docker).
 
 You need Docker and `make`. There is no Python or ffmpeg to install. On a Mac, install and start [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/), and type `xcode-select --install` in the Terminal for `make`.
 
@@ -31,7 +31,7 @@ make cut OUT=clips PROJECT=clips/<video>-kong-vault.llc
 ```
 
 1. `VIDEOS` is the folder of your footage, a path without spaces, on a Mac for example `~/Movies`. Set it again in every new terminal.
-2. The first `make index` builds a 3.5 GB image and downloads about 2 GB of models.
+2. The first `make index` asks [where to keep the index and the clips](#what-it-writes-and-where), builds a 3.5 GB image and downloads about 2 GB of models.
 3. `make search` finds the best moments and writes one project file per video. To search the same words again, name another `OUT`, because an existing project is not replaced.
 4. `make cut` writes the moments of the project you name as clips.
 
@@ -80,7 +80,7 @@ To measure the search or your machine, and to work with several sets of captions
 | `mm caption-use SET` | let search read another caption set, for example a second model's ([captions](docs/captions.md#captions-of-two-models)) |
 | `mm caption-drop AXIS` | delete a caption part that is no longer in use ([captions](docs/captions.md#where-captions-live)), or a whole set with `--caption-set` |
 
-`mm` lives in the container. Most commands have a `make` target of the same name, which takes:
+With Docker, `mm` lives in the container. Most commands have a `make` target of the same name, which takes:
 
 | Variable | Meaning |
 |---|---|
@@ -111,7 +111,9 @@ Each section is a command, each key one of its long option names. With `--profil
 
 ## What it writes, and where
 
-Everything goes to the data folder, `~/.mm_data` unless `mm --data-dir` (`DATA=` with `make`) names another, or to the folder you name with `-o` (`OUT=`).
+Everything goes to the data folder, or to the folder you name with `-o` (`OUT=`).
+
+The first command asks for the data folder, unless `~/.mm_data` is there already. Enter takes `~/.mm_data`. The answer is one line in `~/.config/moment-miner/data-folder`, on Windows `%APPDATA%\moment-miner\data-folder`; edit it to change the folder. A folder on the drive with your videos can be used on another computer too: name it there and run `index` once more, which recognizes the videos instead of indexing them again. `mm --data-dir` (`DATA=` with `make`) names another one for a single command.
 
 | What | Where |
 |---|---|
@@ -124,8 +126,11 @@ Everything goes to the data folder, `~/.mm_data` unless `mm --data-dir` (`DATA=`
 - An existing file is never replaced. A name that is taken is skipped and listed at the end.
 - `mm index` leaves out the clips the tool cut, also those of an `mm cut` that was stopped. Leave out others with `--skip PATTERN`, written as in `.gitignore`, on every run or in a profile. The patterns for LosslessCut's own exports are `*-??.??.??.*-??.??.??.*` and `*-merged-[0-9]*`.
 - A deleted index costs a new index run, and forgets what `mm rotate` set: keep its list, which can be given again. A deleted `captions.db` costs the captions again.
-- The models are kept in `~/.cache/moment-miner`, outside the data folder.
-- To remove everything: `docker image rm moment-miner`, also `docker image rm moment-miner:dev` if you ever ran `make shell` or `make test`, then delete the data folder, the models and the folder of this repository. **First move out what you want to keep:** your own videos if you put any into `examples/`; clips, labels, profiles, caption parts and paid captions from the data folder; clips from where `OUT` put them, such as `clips/` in this repository. Cut a project before that, because it finds its video only from where it was written.
+- The models are outside the data folder: with `make` in `~/.cache/moment-miner`, installed without Docker in `~/.cache/huggingface`, and with `mm.cmd` in the Docker volume `moment-miner-models`.
+- To remove everything, **first move out what you want to keep:** your own videos if you put any into `examples/`; clips, labels, profiles, caption parts and paid captions from the data folder; clips from where `OUT` put them, such as `clips/` in this repository. Cut a project before that, because it finds its video only from where it was written. Then:
+  1. Run `docker image rm moment-miner`, also `docker image rm moment-miner:dev` if you ever ran `make shell` or `make test`.
+  2. Delete the data folder. **If it also holds your videos or anything else, delete in it only the files and folders of the table above, `profiles/`, `calibration.json` and what ends in `.lock`.**
+  3. Delete the models, the folder `moment-miner` with the file that names the data folder, and the folder of this repository.
 
 How indexing and search work, and what happens with changed, long or damaged videos: [docs/how-it-works.md](docs/how-it-works.md).
 

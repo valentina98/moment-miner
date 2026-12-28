@@ -17,7 +17,7 @@ from pathlib import Path
 
 import click
 
-from . import ffbin, guard
+from . import ffbin, guard, home
 from .locate import LOCATORS
 from .hostpaths import UserPath, gitignore, on_host, shared_places
 from .manifest import Manifest, fingerprint, is_another_file
@@ -28,7 +28,8 @@ from .timefmt import fmt_ts, parse_ts
 
 @click.group()
 @click.version_option(package_name="moment-miner", prog_name="mm")
-@click.option("--data-dir", default="~/.mm_data", show_default=True, type=UserPath(file_okay=False),
+@click.option("--data-dir", type=UserPath(file_okay=False),
+              show_default="the folder picked at the first start, or ~/.mm_data",
               help="Where everything the tool keeps lives: the index, the "
                    "caption cache, labels and exported clips (cuts/). Any "
                    "folder works, a footage folder included.")
@@ -44,7 +45,8 @@ def main(ctx, data_dir):
     for name in ("SIGTERM", "SIGHUP"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), signal.default_int_handler)
-    ctx.obj = Path(data_dir).expanduser()
+    helps = ctx.invoked_subcommand == "help" or "--help" in sys.argv
+    ctx.obj = Path(data_dir).expanduser() if data_dir else home.data_folder(asks=not helps)
     guard.arm(ctx.obj)
     ctx.call_on_close(guard.disarm)
 

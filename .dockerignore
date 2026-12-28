@@ -3,4 +3,5 @@
 !constraints.txt
 !moment_miner/
 !tests/
+!data-folder.sh
 **/__pycache__

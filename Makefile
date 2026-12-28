@@ -15,7 +15,15 @@ LIST     ?=
 # model weights can live on the drive that holds the footage. Both are host
 # folders by default: labels, clips and .llc projects are opened from DATA, and
 # a container running as you can write to neither volume docker created as root.
-DATA     ?= $(HOME)/.mm_data
+# DATA is the folder picked at the first start, or ~/.mm_data. Run once here, not each
+# time DATA is read, and it asks only for a command that uses the folder: a shell that
+# completes the names of the targets runs make too.
+USE_DATA = calibrate index caption process mark shorten best rotate-suggest rotate search cut \
+	annotate eval status models prune probe serve shell
+ifeq ($(origin DATA),undefined)
+DATA     := $(shell sh data-folder.sh $(if $(filter $(USE_DATA),$(MAKECMDGOALS)),ask))
+$(if $(DATA),,$(error no folder for the index and the clips))
+endif
 CACHE    ?= $(HOME)/.cache/moment-miner
 SUB      ?= .
 # SUB is the folder under VIDEOS a command works on (a video, for `calibrate`;

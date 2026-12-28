@@ -2,6 +2,39 @@
 
 On a Windows computer, follow [Moment Miner on Windows](windows.md) instead.
 
+## Ubuntu, without Docker
+
+It needs Ubuntu 24.04 or newer, because older ones have an `ffmpeg` before 6.1. The program takes 1.8 GB, and its first run downloads about 2 GB of models.
+
+```bash
+sudo apt install ffmpeg curl
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Open a new terminal, which knows `uv`, and install Moment Miner:
+
+```bash
+uv tool install --torch-backend auto --python 3.12 --constraints https://raw.githubusercontent.com/valentina98/moment-miner/main/constraints.txt "moment-miner[asr,caption,siglip,smartcut] @ https://github.com/valentina98/moment-miner/archive/refs/heads/main.zip"
+```
+
+`--torch-backend auto` takes the PyTorch that fits the computer, a much larger one with an NVIDIA graphics card. Then type `mm` where the README says `make`. The folder and the words follow without `VIDEOS=` and `Q=`, and `OUT=clips` becomes `-o clips`:
+
+```bash
+mm index ~/Videos
+mm search "kong vault"
+mm cut "<the path from a project: line>"
+```
+
+The first command asks [where to keep the index and the clips](../README.md#what-it-writes-and-where). The models are in `~/.cache/huggingface`.
+
+**To update it**, run the installation line with `--reinstall-package moment-miner`. Your index and clips stay as they are:
+
+```bash
+uv tool install --reinstall-package moment-miner --torch-backend auto --python 3.12 --constraints https://raw.githubusercontent.com/valentina98/moment-miner/main/constraints.txt "moment-miner[asr,caption,siglip,smartcut] @ https://github.com/valentina98/moment-miner/archive/refs/heads/main.zip"
+```
+
+`uv tool upgrade moment-miner` is not enough: it keeps the old program as long as the version number is the same.
+
 ## Docker
 
 ```bash
@@ -12,7 +45,7 @@ docker run --rm -v /path/to/archive:/videos:ro -v mm_data:/data -v mm_cache:/roo
 
 With an NVIDIA graphics card, add `--build-arg BASE=cuda` to `docker build` and `--gpus all` to `docker run`. The image then takes 13.6 GB instead of 3.5 GB. `mm_cache` keeps the models between runs. The projects of a search stay inside the volume `mm_data`; to open them in LosslessCut, use `make`.
 
-`make` does the same and keeps the index in `~/.mm_data` and the model weights in `~/.cache/moment-miner`, as files that you own. `DATA` and `CACHE` name other absolute paths, for example on the drive that holds the footage.
+`make` does the same and keeps the index in the folder you pick at its first start and the model weights in `~/.cache/moment-miner`, as files that you own. `DATA` and `CACHE` name other absolute paths for one command.
 
 ## A rented GPU (Vast.ai)
 
