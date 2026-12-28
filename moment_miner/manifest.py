@@ -646,6 +646,16 @@ class Manifest:
         return self.conn.execute("SELECT error FROM unfinished WHERE path = ? AND backend = ?",
                                  (path, backend)).fetchone()
 
+    def check_still(self, path: str, video_id: str) -> None:
+        """Raise when the file at `path` is not the video `video_id`. A run over an
+        archive takes hours, and a file renamed meanwhile can leave its name to
+        another, which `mm index` can have noted since. Asked after reading the
+        file, and before the result is used."""
+        video = self.video(path)
+        if video is None or video["id"] != video_id or is_another_file(video):
+            raise RuntimeError("another file has this name since the run began: `mm index` its "
+                               "folder and run this again")
+
     def rotation(self, path: str) -> int | None:
         """How far the picture stored in a video is turned clockwise to be
         upright, in degrees, as `mm rotate` was told; None to go by the file: when
