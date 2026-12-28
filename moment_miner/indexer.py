@@ -32,7 +32,7 @@ from .marks import (COLS, DULL_S, MAX_GRIDS, NOTHING_PROMPT, PROMPT, TILE_W, Mar
                     ask, kept_numbers, read_parts, spans_of)
 from .marks import still_times as mark_times
 from .motion import moving_fraction
-from .probe import BREAK_S, last_frame_end, picture_end, probe, unreadable_sound
+from .probe import BREAK_S, last_frame_end, picture_end, probe, time_jumps, unreadable_sound
 from .store import SegmentStore
 from .timefmt import fmt_ts
 
@@ -214,6 +214,12 @@ def index_pending(
             if duration <= 0:
                 raise RuntimeError("the file does not say how long it is, as after a recording "
                                    "that broke off; a copy made with ffmpeg does")
+            if info["container"] in ("mpegts", "mpeg") and (
+                    second := time_jumps(path, info)[0]) is not None:
+                raise RuntimeError(
+                    f"another recording begins at {second:.1f} s, and its times do not go on from "
+                    "there; index the recordings one by one, or join them with LosslessCut, which "
+                    "corrects the times")
             # Without a sound track there is nothing to add later either.
             unheard = None
             if use_asr or not info["has_audio"]:

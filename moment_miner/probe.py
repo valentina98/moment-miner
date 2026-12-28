@@ -25,6 +25,14 @@ H265_FIELDS = ("this interlaced H.265 video would come out at half its height; c
 # The last frame of a whole file can end a little before the length its
 # container gives; a gap longer than this is a break.
 BREAK_S = 0.5
+# ffmpeg closes a jump ahead in the times of an MPEG file from this length on, unless it
+# is told not to with KEEP_JUMPS. Only for a picture that is held: after a single wrong time
+# ffmpeg would then move all that follows.
+CLOSED_S = 10.0
+KEEP_JUMPS = ["-dts_delta_threshold", "1000000"]
+# No picture is held longer than this. ffprobe also shows a jump back of over a minute as
+# one ahead by a day.
+HELD_AT_MOST_S = 3600.0
 # How far apart the places are at which the size of the picture is looked at. A
 # broadcast or a shared screen keeps one for longer than this.
 SIZE_STEP_S = 5.0
@@ -86,6 +94,49 @@ def probe(path: str) -> dict:
         "audio_rate": (a or {}).get("sample_rate"),
         "audio_channels": (a or {}).get("channels"),
     }
+
+
+def time_jumps(path: str, source: dict) -> tuple[float | None, bool]:
+    """Where the times of an MPEG file jump, so that ffmpeg gives others when it reads the
+    whole file than after a seek: the second at which another recording begins, None when
+    none does, and whether a picture is held for so long that it needs KEEP_JUMPS. `source`
+    is what `probe` says of the file. Reads the file once without decoding it."""
+    listed = ffbin.run(
+        [ffprobe_exe(), "-v", "error", "-show_entries", "packet=codec_type,stream_index,dts_time",
+         "-of", "csv=p=0:nk=1", path],
+        decodes_s=source["duration"], capture_output=True, text=True)
+    ffbin.check_not_killed(listed.args[0], listed.returncode)
+    times: dict[str, dict[int, list[float]]] = {"video": {}, "audio": {}}
+    for line in listed.stdout.splitlines():
+        kind, stream, time = line.split(",")[:3]
+        if kind in times and time != "N/A":
+            times[kind].setdefault(int(stream), []).append(float(time))
+    # The first stream of each kind, as everywhere else.
+    picture, sound = (min(streams.items(), default=(0, []))[1] for streams in times.values())
+
+    def goes_on(before: float, now: float) -> bool:
+        return before - BREAK_S <= now <= before + CLOSED_S
+
+    def held(before: float, now: float) -> bool:
+        """Whether one picture stands from `before` to `now`, as a slide does. The sound
+        then goes on in the middle; a file without sound does not say."""
+        middle = (before + now) / 2
+        return before < now < before + HELD_AT_MOST_S and (
+            not sound or any(abs(t - middle) < 1 for t in sound))
+
+    # A single wrong time is damage.
+    while len(picture) > 1 and not goes_on(*picture[:2]):
+        picture.pop(0)
+    before, holds = picture[0] if picture else 0.0, False
+    for now, after in zip(picture, picture[1:]):
+        if not goes_on(before, now):
+            if not goes_on(now, after):
+                continue
+            if not held(before, now):
+                return before - picture[0], holds
+            holds = True
+        before = now
+    return None, holds
 
 
 def picture_end(source: dict) -> float:

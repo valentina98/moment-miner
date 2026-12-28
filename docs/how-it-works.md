@@ -37,6 +37,14 @@ Hidden files and folders, whose names start with a dot, are left out without a w
 
 **Some videos can wait.** `--max-duration SECONDS` leaves longer videos out of one run, so that a few long takes do not hold up a folder of short clips. A later run without it indexes them. `--skip PATTERN` leaves videos out and removes them from the index if they are in it. It counts for that run only, so give it every time or put it into a profile.
 
+**Recordings joined byte by byte are not indexed.** `cat a.ts b.ts` or `copy /b` makes a `.ts`, `.mts` or `.mpg` file in which the times start again or jump at the second recording, so the same second would mean one moment to the search and another to a clip. `mm status --errors` lists such a file. Index the recordings one by one, or join them with LosslessCut, which corrects the times. If only the joined file is left, this makes a new one with times that go on; it encodes picture and sound again:
+
+```bash
+ffmpeg -i joined.ts -vf setpts=N/FR/TB -af asetpts=N/SR/TB repaired.mp4
+```
+
+Two cases are not noticed: recordings without sound of which the later one starts less than an hour after the first ends, because that looks like one picture held for long, and a later recording in another video format, of which nothing is indexed.
+
 **A damaged video is indexed up to the break.** `mm status --errors` lists it with the time from which it cannot be read. This works for MP4, MOV and MKV, which record how long the picture is. A cut-off AVI, FLV, MPG, TS or WMV file is not noticed, nor is a loss of less than a second at the very end.
 
 **Name the language that is spoken.** `--speech-language bg` tells Whisper that people speak Bulgarian; `en` is English. Without it, Whisper guesses one language for each video, and with short or noisy sound it often guesses wrong and writes nonsense. Put it into a [profile](../README.md#profiles) to have it on every run. Videos that already have speech keep it until they are indexed again, with `mm index --reindex` or another `--window`. Give the language then too.
