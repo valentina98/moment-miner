@@ -127,7 +127,7 @@ def calibrate(data_dir, backend, video, log=print, seconds: float = SAMPLE_S) ->
         sample = folder / f"sample{Path(video).suffix}"
         ffbin.run(
             [ffmpeg_exe(), "-v", "error", "-y", "-t", f"{seconds}", "-i", str(video),
-             "-map", "0:v:0", "-c", "copy", str(sample)],
+             "-map", "0:V:0", "-c", "copy", str(sample)],
             check=True, capture_output=True,
         )
         sampled = probe(str(sample))["duration"]

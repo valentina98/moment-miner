@@ -45,7 +45,7 @@ def ffprobe_exe() -> str:
 def turn(rotation: int | None) -> list[str]:
     """ffmpeg's option, in front of its `-i`, to show a video turned clockwise by
     `rotation` degrees whatever the file says; none, to go by the file."""
-    return [] if rotation is None else ["-display_rotation:v:0", str(-rotation)]
+    return [] if rotation is None else ["-display_rotation:V:0", str(-rotation)]
 
 
 class FFmpegTimeout(RuntimeError):

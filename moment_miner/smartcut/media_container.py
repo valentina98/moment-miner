@@ -9,7 +9,7 @@ from av import open as av_open
 from av import time_base as AV_TIME_BASE
 from av.bitstream import BitStreamFilterContext
 from av.container.input import InputContainer
-from av.stream import Stream
+from av.stream import Disposition, Stream
 
 from .. import ffbin
 from ..probe import HELD_S, ROUNDED_S
@@ -83,7 +83,9 @@ class MediaContainer:
         manual_duration_calc = av_container.duration is None
         self.duration = Fraction(av_container.duration , AV_TIME_BASE) if av_container.duration is not None else Fraction(0)
 
-        self.video_stream = av_container.streams.video[0]
+        # A cover can come first.
+        self.video_stream = next(s for s in av_container.streams.video
+                                 if not s.disposition & Disposition.attached_pic)
         self.video_stream.thread_type = "FRAME"
         is_h264 = self.video_stream.codec_context.name == 'h264'
         is_h265 = self.video_stream.codec_context.name == 'hevc'
@@ -255,7 +257,7 @@ class MediaContainer:
         first = int(np.searchsorted(shown, start, side="right")) - 1
         seen = set()
         with av_open(self.path, metadata_errors="ignore") as source:
-            video = source.streams.video[0]
+            video = source.streams[self.video_stream.index]
             annexb = BitStreamFilterContext("h264_mp4toannexb", video)
             if first > 0:
                 source.seek(self.gop_start_times_dts[first], stream=video)
@@ -287,7 +289,7 @@ class MediaContainer:
         codec = self.video_stream.codec_context
         if codec.name != "h264" or "4:4:4" not in (codec.profile or ""):
             return False
-        said = ffbin.run([ffbin.ffmpeg_exe(), "-v", "info", "-nostats", "-i", self.path, "-map", "0:v:0",
+        said = ffbin.run([ffbin.ffmpeg_exe(), "-v", "info", "-nostats", "-i", self.path, "-map", "0:V:0",
                           "-c", "copy", "-frames:v", "1", "-bsf:v", "trace_headers", "-f", "null", "-"],
                          check=True, capture_output=True, text=True, errors="replace").stderr
         return re.search(r"qpprime_y_zero_transform_bypass_flag\s+1 = 1", said) is not None

@@ -60,7 +60,7 @@ def fault_of(file: str, expected: float, n_parts: int, held: float = 0.0) -> str
         progress = Path(d) / "progress"
         try:
             result = ffbin.run_while_growing(
-                [ffmpeg_exe(), "-v", "error", "-xerror", "-i", file, "-map", "0:v:0",
+                [ffmpeg_exe(), "-v", "error", "-xerror", "-i", file, "-map", "0:V:0",
                  "-map", "0:a?", "-enc_time_base", "demux", "-progress", str(progress),
                  "-f", "null", "-"],
                 progress, encoding=ffbin.ENCODING)

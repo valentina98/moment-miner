@@ -343,7 +343,7 @@ def _unseen(path: str, container) -> int:
     first = None
     # A damaged start is no reason to refuse a clip behind it.
     with suppress(av.error.FFmpegError), av.open(path, metadata_errors="ignore") as video:
-        first = next(video.decode(video=0), None)
+        first = next(video.decode(video.streams[container.video_stream.index]), None)
     if first is None or first.pts is None:
         return before
     return int(np.searchsorted(container.video_frame_times,
@@ -568,7 +568,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     # pictures of an interlaced frame are merged.
     cmd += [*ffbin.turn(None if rotation is None else 0),
             "-i", path, "-ss", f"{max(0.0, start + offset - ROUNDED_S):.6f}",
-            "-t", f"{end - start + beyond:.6f}", "-map", "0:v:0"]
+            "-t", f"{end - start + beyond:.6f}", "-map", "0:V:0"]
     ext, for_phones = Path(out).suffix.lower(), encode.codec == "h264"
     if encode.audio:
         unreadable = unreadable_sound(path)

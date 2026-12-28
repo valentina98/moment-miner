@@ -49,7 +49,10 @@ def probe(path: str) -> dict:
         why = (e.stderr.strip().splitlines() or ["no reason given"])[-1].removeprefix(f"{path}: ")
         raise RuntimeError(f"not a video that can be read: {why}") from e
     info = json.loads(out)
-    v = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
+    # Without a cover, which some files name first: `V` is the same for ffmpeg.
+    pictures = [s for s in info["streams"] if s["codec_type"] == "video"
+                and not s.get("disposition", {}).get("attached_pic")]
+    v = pictures[0] if pictures else None
     if v is None:
         raise ValueError(f"no video stream: {path}")
     a = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
@@ -187,7 +190,7 @@ def has_picture(path: str) -> bool:
     """Whether a file just written holds a video packet. ffmpeg calls one of
     sound alone, or of nothing, a success."""
     done = ffbin.run(
-        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=size",
+        [ffprobe_exe(), "-v", "error", "-select_streams", "V:0", "-show_entries", "packet=size",
          "-of", "csv=p=0", "-read_intervals", "%+#1", path],
         capture_output=True, text=True,
     )
@@ -257,7 +260,7 @@ def _interval(start: float, end: float, offset: float = 0.0) -> str:
 def _last_frame_end(path: str, start: float, end: float, offset: float) -> float | None:
     # Not check=True: a damaged file is what this is for.
     done = ffbin.run(
-        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
+        [ffprobe_exe(), "-v", "error", "-select_streams", "V:0",
          # pkt_duration_time is the older ffprobe's name for duration_time.
          "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
          "-of", "json", "-read_intervals", _interval(start, end, offset), path],
@@ -286,7 +289,7 @@ def _decode(path: str, start: float, end: float, *options: str) -> list[float | 
     done = ffbin.run(
         [ffbin.ffmpeg_exe(), "-v", "repeat+level+info", "-nostats", "-copyts", *options,
          *(["-ss", f"{start:.6f}"] if start else []), "-i", path, "-to", f"{end:.6f}",
-         "-map", "0:v:0", "-vf", "showinfo=checksum=0", "-fps_mode", "passthrough",
+         "-map", "0:V:0", "-vf", "showinfo=checksum=0", "-fps_mode", "passthrough",
          "-enc_time_base", "1:1000000", "-f", "null", "-"],
         decodes_s=end - start, capture_output=True, text=True, errors="replace")
     ffbin.check_not_killed(done.args[0], done.returncode)
@@ -332,17 +335,19 @@ def damaged(path: str, start: float, end: float) -> tuple[float, float] | None:
         return next((place for place in places
                      if any(place[0] + .001 < t < place[1] - .001 for t in listed)), None)
     # Of any other file, a complaint counts when it comes during the gap or right
-    # before, and not one about a place ahead of the part. The decoder reads some
+    # before, and not one about a place ahead of the part. ffmpeg reads some
     # frames ahead of the one it gives out, and with one thread not many.
     # shortcut: damage in the few frames behind a held picture counts as well,
     # until ffmpeg says in its complaints which frame they are about.
     said, places = decode("-threads", "1")
     for place in places:
+        shown = [t - offset for t in said if not isinstance(t, str) and t - offset <= place[0]]
+        since = max(place[0] - 1, min([place[0] - 0.3, *shown[-8:]]))
         after = -math.inf
         for what in said:
             if not isinstance(what, str):
                 after = max(after, what - offset)
-            elif place[0] - 0.3 < after < place[1]:
+            elif since < after < place[1]:
                 return place
     return None
 
@@ -363,7 +368,7 @@ def malformed(path: str, length: float, packets: int) -> bool:
     parser = _PARSERS.get(probe(path)["codec"])
     if parser is None:
         return True
-    done = ffbin.run([ffbin.ffmpeg_exe(), "-v", "error", "-i", path, "-map", "0:v:0", "-c", "copy",
+    done = ffbin.run([ffbin.ffmpeg_exe(), "-v", "error", "-i", path, "-map", "0:V:0", "-c", "copy",
                       "-bsf:v", parser, "-f", "framecrc", "-"], decodes_s=length,
                      capture_output=True, text=True, errors="replace")
     ffbin.check_not_killed(done.args[0], done.returncode)
@@ -376,7 +381,7 @@ def packet_times(path: str, length: float) -> list[float]:
     """When each frame of a file of `length` seconds is shown, by its packets; not
     all say it."""
     out = ffbin.run(
-        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
+        [ffprobe_exe(), "-v", "error", "-select_streams", "V:0", "-show_entries",
          "packet=pts_time", "-of", "json", path],
         decodes_s=length, capture_output=True, text=True, check=True).stdout
     return [float(p["pts_time"]) for p in json.loads(out).get("packets", []) if "pts_time" in p]
@@ -403,7 +408,7 @@ def _packet_pts(path: str, interval: str, keyframes: bool = False) -> list[float
     some ffprobe builds.
     """
     out = ffbin.run(
-        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
+        [ffprobe_exe(), "-v", "error", "-select_streams", "V:0",
          "-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0",
          "-read_intervals", interval, path],
         capture_output=True, text=True, check=True,
@@ -477,7 +482,7 @@ def interlaced(path: str, start: float, end: float, frames_only: bool = False) -
     in an MP4 that stores each field as a picture."""
     for skip in ("nokey", "default"):
         says = set(ffbin.run(
-            [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-skip_frame", skip,
+            [ffprobe_exe(), "-v", "error", "-select_streams", "V:0", "-skip_frame", skip,
              "-show_entries", "stream=field_order:frame=interlaced_frame", "-of", "csv=p=0",
              "-read_intervals", f"{start:.6f}%{end:.6f}", path],
             decodes_s=end - start, capture_output=True, text=True,
@@ -502,7 +507,7 @@ def picture_span(path: str, length: float) -> tuple[float, float, float] | None:
     when; None without a frame. NaN if some have no time, as most in an MPEG-PS.
     `length` is how long the clip should be: only its first and last second are read."""
     out = json.loads(ffbin.run(
-        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
+        [ffprobe_exe(), "-v", "error", "-select_streams", "V:0",
          "-show_entries", "packet=pts_time,duration_time:format=start_time", "-of", "json",
          # The second one has an end too, far past the clip's, because without it
          # ffprobe on Windows can stop after a few packets.
@@ -521,7 +526,7 @@ def picture_span(path: str, length: float) -> tuple[float, float, float] | None:
 
 def _keyframe_sizes(path: str, intervals: str, seconds: float) -> list[tuple[float, int, int]]:
     done = ffbin.run(
-        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
+        [ffprobe_exe(), "-v", "error", "-select_streams", "V:0", "-skip_frame", "nokey",
          "-show_entries", "frame=best_effort_timestamp_time,width,height", "-of", "json",
          "-read_intervals", intervals, path],
         decodes_s=seconds, capture_output=True, text=True, errors="replace",
@@ -569,7 +574,7 @@ def seek_delay(path: str, t: float) -> float:
     In an MPEG-TS it seeks 3/23 s early instead, and H.265 can decode a keyframe
     still earlier: negative by as much as that is short."""
     out = ffbin.run(
-        [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
+        [ffprobe_exe(), "-v", "error", "-select_streams", "V:0",
          "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0",
          "-read_intervals", f"%+#1,{t - 2:.6f}%{t + 0.5:.6f}", path],
         capture_output=True, text=True, check=True,
