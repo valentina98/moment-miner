@@ -6,6 +6,7 @@ import functools
 import math
 import os
 import re
+import subprocess
 import tempfile
 from collections.abc import Iterable, Iterator
 from contextlib import suppress
@@ -21,8 +22,8 @@ from .frames import extract_stills
 from .guard import output_folder, writable, write_text
 from .hostpaths import gitignore, in_container, on_host
 from .manifest import VIDEO_EXTS, Manifest, checksum, is_another_file
-from .marks import MarkStore, best_part, worth_keeping
-from .probe import last_frame_end, probe
+from .marks import TAIL_MIN_S, MarkStore, best_part, worth_keeping
+from .probe import frames_around, last_frame_end, picture_end, probe
 from .timefmt import fmt_ts
 
 # How far one cut may move a joined video's length: one frame, taken as 0.05 s
@@ -187,10 +188,20 @@ def _why_not_judged(video, marks: MarkStore) -> str | None:
         return "changed since it was indexed, `mm index` its folder first"
     if marks.of(video["id"]) is None:
         return "not marked, `mm mark` it first"
-    whole = {"video_id": video["id"], "t0": 0.0, "t1": video["duration"]}
-    if video["unreadable_from"] is not None or marks.get(whole) is None:
-        return "cannot be read to its end, so the rest was never looked at"
-    return None
+    def judged_to(end):
+        return marks.get({"video_id": video["id"], "t0": 0.0, "t1": end}) is not None
+
+    if video["unreadable_from"] is None:
+        if judged_to(video["duration"]):
+            return None
+        # Only pictures are judged, and the sound can go on without one. The end that the
+        # file names can lie before its last picture, so the pictures are looked up too.
+        with suppress(RuntimeError, ValueError, subprocess.CalledProcessError):
+            source, judged = probe(path), marks.of(video["id"]).judged
+            before, after = frames_around(path, judged + TAIL_MIN_S, judged, source["start_time"])
+            if judged_to(picture_end(source)) and before is not None and after is None:
+                return None
+    return "cannot be read to its end, so the rest was never looked at"
 
 
 def _outdated(row: dict, video, known_as: list[str], parts: Spans, labels: Spans, out_dir: Path,
