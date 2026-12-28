@@ -1,4 +1,5 @@
 import csv
+import errno
 import glob
 from collections import Counter
 import json as jsonlib
@@ -194,6 +195,26 @@ def _log(msg):
         click.echo(msg)
 
 
+@contextmanager
+def _says_when_unwritable():
+    try:
+        yield
+    except (sqlite3.DatabaseError, OSError, RuntimeError) as e:
+        # LanceDB, which holds the segments, gives only the number, Windows' or Linux'.
+        full = getattr(e, "errno", None) == errno.ENOSPC or re.search(r"\(os error (28|112)\)", str(e))
+        if full or isinstance(e, sqlite3.OperationalError):
+            without = " without --reindex" * bool(click.get_current_context().params.get("reindex"))
+            raise click.ClickException(
+                "stopped, because the index cannot be written: "
+                f"{'the disk is full' if full else e}. What it holds is kept, and the same "
+                f"command{without} goes on from there") from e
+        if isinstance(e, sqlite3.DatabaseError):
+            raise click.ClickException("stopped, because manifest.db or captions.db in the data "
+                                       f"folder cannot be read: {e}") from e
+        raise
+
+
+@_says_when_unwritable()
 def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_language, reindex,
            estimate, skip, max_duration, yes, alongside=None, confirm=None) -> list[str]:
     """`mm index`; returns what could not be done, a sentence for each.
@@ -560,7 +581,10 @@ def calibrate(data_dir, video, backend):
     from .embeddings import get_backend
 
     _alone(data_dir, "index")
-    run(data_dir, get_backend(backend), video, log=click.echo)
+    try:
+        run(data_dir, get_backend(backend), video, log=click.echo)
+    except (sqlite3.Error, OSError, RuntimeError, subprocess.SubprocessError) as e:
+        raise click.ClickException(f"the speed could not be measured: {e}") from e
 
 
 def _follow_moved(manifest, counts, data_dir, folder):

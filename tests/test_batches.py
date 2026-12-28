@@ -850,6 +850,18 @@ def test_captions_of_another_folder_are_fetched_and_said_to_wait(
 
 
 @requires_ffmpeg
+def test_captions_of_a_video_that_was_replaced_meanwhile_send_nobody_elsewhere_only(
+        tmp_path, synthetic_video, monkeypatch, api):
+    _indexed(tmp_path, synthetic_video)
+    api.ended = False
+    _left_on_the_way(monkeypatch, tmp_path, synthetic_video)
+    api.ended = True
+    synthetic_video.write_bytes(synthetic_video.read_bytes() + b"more")
+    result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
+    assert "or to a video that another file has replaced" in result.output, result.output
+
+
+@requires_ffmpeg
 def test_failed_captions_of_another_folder_are_not_said_to_have_an_older_one(
         tmp_path, synthetic_video, monkeypatch, api):
     _add_first_video(synthetic_video)
