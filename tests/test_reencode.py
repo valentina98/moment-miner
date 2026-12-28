@@ -1,5 +1,6 @@
 import json
 import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -90,6 +91,24 @@ def test_a_re_encoded_clip_between_two_frames_is_refused(tmp_path, fast_video):
 
 
 @requires_ffmpeg
+def test_mm_cut_says_that_a_re_encoded_clip_has_no_subtitles(tmp_path, stamped_video):
+    (tmp_path / "a.srt").write_text("1\n00:00:01,000 --> 00:00:03,000\nHello\n")
+    video = tmp_path / "video.mkv"
+    subprocess.run([ffmpeg_exe(), "-v", "error", "-i", str(stamped_video), "-i", str(tmp_path / "a.srt"),
+                    "-map", "0:v", "-map", "0:a", "-map", "1", "-c:v", "copy", "-c:a", "copy", str(video)],
+                   check=True, capture_output=True)
+    project = tmp_path / "video-proj.llc"
+    project.write_text(json.dumps({"version": 2, "mediaFileName": video.name, "cutSegments": [
+        {"start": 1, "end": 2}, {"start": 3, "end": 4}]}))
+    for ways, times in ((["--re-encode"], 1), ([], 0)):
+        result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "cut", str(project),
+                                           "-o", str(tmp_path / f"out{times}"), *ways])
+        assert result.exit_code == 0, result.output
+        assert result.output.count(f"left out of the clips: the subtitles of {video}") == times
+        assert [probe(str(c))["subtitles"] for c in (tmp_path / f"out{times}").iterdir()] == [not times] * 2
+
+
+@requires_ffmpeg
 def test_every_setting_not_given_is_the_sources(tmp_path, stamped_video):
     out, _, _ = export_clip(str(stamped_video), 2.0, 3.0, str(tmp_path), encode=Encode())
     got, src = probe(out), probe(str(stamped_video))
@@ -138,6 +157,84 @@ def test_an_h265_clip_of_an_avi_is_an_mp4(tmp_path, sound):
         check=True)
     out = export_clip(str(source), 1.0, 2.0, str(tmp_path), encode=Encode(codec="h265"))[0]
     assert out.endswith(".mp4") and len(_frames(out)) == 25 and probe(out)["has_audio"]
+
+
+def _tag(path) -> str:
+    return subprocess.run([ffprobe_exe(), "-v", "error", "-select_streams", "v", "-show_entries",
+                           "stream=codec_tag_string", "-of", "csv=p=0", path],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _decode_errors(path) -> str:
+    return subprocess.run([ffmpeg_exe(), "-v", "error", "-i", path, "-f", "null", "-"],
+                          capture_output=True, text=True).stderr
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("codec, ext, sound, tag", [
+    ("prores", ".mov", "pcm_s24le", "apch"), ("h264", ".mp4", "aac", "avc1"),
+    ("h265", ".mp4", "aac", "hvc1")])
+def test_a_clip_of_a_wmv_plays_with_its_sound(tmp_path, codec, ext, sound, tag):
+    """ffmpeg writes its sound to a MOV without an error, and nothing can read it
+    there. Apple's players need the tag hvc1, which ffmpeg does not choose."""
+    source = tmp_path / "old.wmv"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=25:duration=3",
+         "-f", "lavfi", "-i", "sine=duration=3", "-c:v", "wmv2", "-c:a", "wmav2", str(source)],
+        check=True)
+    out = export_clip(str(source), 1.0, 2.0, str(tmp_path), encode=Encode(codec=codec))[0]
+    assert out.endswith(ext) and _tag(out) == tag and probe(out)["audio_codecs"] == [sound]
+    assert not _decode_errors(out)
+
+
+@requires_ffmpeg
+def test_only_the_sound_track_that_a_mov_cannot_hold_is_converted(tmp_path):
+    source = tmp_path / "two.mkv"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=25:duration=3",
+         "-f", "lavfi", "-i", "sine=duration=3", "-map", "0", "-map", "1", "-map", "1",
+         "-c:v", "libx264", "-c:a:0", "aac", "-c:a:1", "wmav2", str(source)], check=True)
+    out = export_clip(str(source), 1.0, 2.0, str(tmp_path), encode=Encode(codec="prores"))[0]
+    assert probe(out)["audio_codecs"] == ["aac", "pcm_s24le"] and not _decode_errors(out)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("size, pix_fmt, asked, want", [
+    ("160x120", "yuv422p10le", Encode(codec="h264"), (".mp4", "yuv420p", 160, 120)),
+    ("161x121", "yuv444p", Encode(codec="h264"), (".mp4", "yuv420p", 160, 120)),
+    ("160x120", "yuv420p", Encode(codec="h264", size=(107, 81)), (".mp4", "yuv420p", 106, 80)),
+    ("161x121", "yuv444p", Encode(), (".mkv", "yuv444p", 161, 121))])
+def test_asking_for_h264_gives_a_clip_for_phones(tmp_path, size, pix_fmt, asked, want):
+    source = tmp_path / "camera.mkv"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", f"testsrc=size={size}:rate=25:duration=3",
+         "-c:v", "libx264", "-pix_fmt", pix_fmt, str(source)], check=True)
+    out = export_clip(str(source), 1.0, 2.0, str(tmp_path), encode=asked)[0]
+    got = probe(out)
+    assert (Path(out).suffix, got["pix_fmt"], got["width"], got["height"]) == want
+
+
+@requires_ffmpeg
+def test_asking_for_h264_works_for_an_interlaced_video_of_486_lines(tmp_path):
+    """Each half of its frame has 243 lines, which 8-bit H.264 cannot halve again."""
+    source = tmp_path / "ntsc.mov"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x486:rate=50:duration=2",
+         "-vf", "interlace=lowpass=0", "-c:v", "prores_ks", "-pix_fmt", "yuv422p10le",
+         "-flags", "+ildct+ilme", str(source)], check=True)
+    out = export_clip(str(source), 0.4, 1.4, str(tmp_path), encode=Encode(codec="h264"))[0]
+    assert (probe(out)["pix_fmt"], probe(out)["height"]) == ("yuv420p", 484)
+
+
+@requires_ffmpeg
+def test_a_clip_in_the_same_kind_of_file_keeps_its_sound(tmp_path):
+    source = tmp_path / "film.mp4"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=25:duration=3",
+         "-f", "lavfi", "-i", "sine=duration=3", "-c:v", "libx264", "-c:a", "eac3", str(source)],
+        check=True)
+    out = export_clip(str(source), 1.0, 2.0, str(tmp_path), encode=Encode())[0]
+    assert probe(out)["audio_codecs"] == ["eac3"]
 
 
 def _marks(path) -> set[str]:

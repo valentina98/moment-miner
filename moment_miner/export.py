@@ -57,10 +57,18 @@ ENCODERS = {"h264": "libx264", "h265": "libx265", "prores": "prores_ks"}
 _SOURCE_CODEC = {"h264": "h264", "hevc": "h265", "prores": "prores"}
 # prores_ks profile numbers by the name ffprobe gives a ProRes source's profile.
 _PRORES_PROFILES = {"Proxy": 0, "LT": 1, "Standard": 2, "HQ": 3, "4444": 4, "4444 XQ": 5}
-# Sound that the file of a clip in another codec cannot hold: MOV for ProRes,
-# MP4 for H.265 from an AVI.
-_NO_SOUND_IN = {".mov": ("opus", "vorbis", "flac"),
-                ".mp4": ("pcm_u8", "pcm_mulaw", "pcm_alaw", "adpcm_ms", "adpcm_ima_wav")}
+# Sound that a clip in another kind of file keeps: ffmpeg 6.1 wrote each to one
+# and read it back. It writes others too, such as WMA to a MOV, which nothing can
+# read there.
+_PCM = ("pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_s32be", "pcm_f32le",
+        "pcm_f32be", "pcm_f64le", "pcm_f64be")
+_SOUND_IN = {".mov": (*_PCM, "aac", "alac", "mp3", "mp2", "ac3", "eac3", "dts", "pcm_u8", "pcm_s8",
+                      "pcm_mulaw", "pcm_alaw", "adpcm_ima_qt"),
+             ".mp4": (*_PCM, "aac", "alac", "mp3", "mp2", "ac3", "eac3", "dts", "opus", "vorbis",
+                      "flac")}
+_SOUND_FOR_PHONES = ("aac", "mp3", "opus")
+# Files that ffmpeg writes H.265 to, so that it can be read there.
+_HOLDS_H265 = (".mp4", ".mov", ".m4v", ".mkv", ".ts", ".mts", ".m2ts")
 # A time this close to a frame means that frame: LosslessCut and others write
 # the time of a frame with 3 or 6 digits, and rounding to 3 moves it this far.
 ROUNDED_S = 0.0005
@@ -117,10 +125,9 @@ def export_clip(
     early. Use it when the extra footage does not matter and speed does, or
     where the smartcut extra is unavailable.
 
-    `encode` re-encodes the whole clip instead, exactly at both ends; a
-    ProRes clip is written as `.mov`, since MP4 cannot hold ProRes, and one
-    from a WebM, which holds none of the codecs, as `.mp4`, and so is an H.265
-    clip from an AVI.
+    `encode` re-encodes the whole clip instead, exactly at both ends. A ProRes
+    clip is a `.mov`, since MP4 cannot hold ProRes, one that is asked for in H.264
+    an `.mp4`, and so is one in H.265 from a file that cannot hold that.
 
     `note` is entered for the clip, see `_new_clip`, and `rotation` is as in
     `Manifest.rotation`: a re-encoded clip is turned, any other says it in the file.
@@ -137,10 +144,11 @@ def export_clip(
         start = keyframe_before(path, start, probe(path)["start_time"])
     if Path(out).is_dir():
         out = str(Path(out) / clip_name(path, start, end, prefix))
+        ext = Path(out).suffix.lower()
         if codec == "prores":
             out = str(Path(out).with_suffix(".mov"))
-        elif (codec, Path(out).suffix.lower()) in (("h264", ".webm"), ("h265", ".webm"),
-                                                   ("h265", ".avi")):
+        elif encode and (encode.codec == "h264" and ext != ".mp4"
+                         or codec == "h265" and ext not in _HOLDS_H265):
             out = str(Path(out).with_suffix(".mp4"))
     with _new_clip(out, note) as part:
         said = ""
@@ -236,7 +244,10 @@ def _new_clip(out: str, note: Callable | None = None):
     if Path(out).exists():
         raise NameTaken(out)
     writable(out)
-    part = str(Path(out).with_name(PARTIAL + Path(out).name))
+    # ffmpeg takes the format from the ending, and for .m4v one that smartcut writes
+    # without a picture.
+    m4v = Path(out).suffix.lower() == ".m4v"
+    part = str(Path(out).with_name(PARTIAL + Path(out).name + (".mp4" if m4v else "")))
     try:
         yield part
         with note(part, out) if note else nullcontext():
@@ -248,10 +259,10 @@ def _new_clip(out: str, note: Callable | None = None):
             os.remove(part)
 
 
-def _without_unreadable(path: str) -> list[str]:
+def _without(unreadable: list[int]) -> list[str]:
     """ffmpeg's options to leave out the sound tracks that it cannot read. It cannot
     write one to MP4 or MKV, and a copy in a MOV lacks the settings of its format."""
-    return [arg for i in unreadable_sound(path) for arg in ("-map", f"-0:a:{i}")]
+    return [arg for i in unreadable for arg in ("-map", f"-0:a:{i}")]
 
 
 def _say_rotation(clip: str, rotation: int) -> None:
@@ -283,7 +294,7 @@ def _stream_copy(path: str, start: float, end: float, out: str,
     # A seek to just before the keyframe goes to the one before it, and ffmpeg
     # seeks 3/23 s early in a file with B-frames. MP4 and MOV are excepted from
     # that, and MPEG-TS, which has no index, needs it to land ahead of the keyframe.
-    source, unreadable = probe(path), _without_unreadable(path)
+    source, unreadable = probe(path), _without(unreadable_sound(path))
     early = 0.0
     if source["b_frames"] and source["container"] in ("matroska,webm", "flv"):
         early = 3 / 23
@@ -824,11 +835,23 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     cmd += [*ffbin.turn(None if rotation is None else 0),
             "-i", path, "-ss", f"{max(0.0, start + offset - ROUNDED_S):.6f}",
             "-t", f"{end - start:.6f}", "-map", "0:v:0"]
-    cmd += (["-map", "0:a?", *_without_unreadable(path), "-c:a", "copy"] if encode.audio
-            else ["-an"])
+    ext, for_phones = Path(out).suffix.lower(), encode.codec == "h264"
+    if encode.audio:
+        unreadable = unreadable_sound(path)
+        cmd += ["-map", "0:a?", *_without(unreadable), "-c:a", "copy"]
+        same_kind = ext == Path(path).suffix.lower()
+        keeps = _SOUND_FOR_PHONES if for_phones else None if same_kind else _SOUND_IN.get(ext)
+        readable = (s for i, s in enumerate(source["audio_codecs"]) if i not in unreadable)
+        for i, sound in enumerate(readable):
+            if keeps and sound not in keeps:
+                cmd += [f"-c:a:{i}", "pcm_s24le" if codec == "prores" else "aac"]
+    else:
+        cmd += ["-an"]
     cmd += ["-c:v", ENCODERS[codec]]
-    if encode.audio and source["audio_codec"] in _NO_SOUND_IN.get(Path(out).suffix.lower(), ()):
-        cmd += ["-c:a", "pcm_s24le"]
+    if codec == "h265" and ext in (".mp4", ".mov"):
+        cmd += ["-tag:v", "hvc1"]  # Apple's players do not open ffmpeg's own, hev1
+    if for_phones:  # they play no other color depth and sampling in H.264
+        cmd += ["-pix_fmt", "yuv420p"]
     if codec == "prores":
         cmd += ["-profile:v", str(_PRORES_PROFILES.get(source.get("profile"), 3))]
     elif encode.crf is not None:
@@ -879,13 +902,17 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
                            270: "transpose=cclock"}[rotation])
     if deinterlace:  # first, because it looks at the frames beside each one
         filters.insert(0, "bwdif=mode=send_frame:deint=interlaced")
-    elif fields:
+    if encode.size:
+        filters.append("scale={}:{}".format(*encode.size))
+    halves = fields and not deinterlace
+    if for_phones:  # which needs an even size, and so does each half of an interlaced frame
+        rows = 4 if halves else 2
+        filters.append(f"crop=trunc(iw/2)*2:trunc(ih/{rows})*{rows}:0:0")
+    if halves:
         cmd += ["-flags", "+ildct+ilme"]
         # The encoder can need another pixel format, and ffmpeg's own conversion
         # mixes the colours of the two fields.
         filters.append("scale=interl=1")
-    if encode.size:
-        filters.append("scale={}:{}".format(*encode.size))
     size = _size(path, start, end, source)
     # A second more, because in an MKV with B-frames ffmpeg seeks a little further back.
     ahead = picture_sizes(path, max(0.0, seek - 1), start, offset, _indexed(source))

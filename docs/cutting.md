@@ -30,6 +30,8 @@ A screen recording can show one frame for minutes, until something changes. A cl
 
 After every default or `--re-encode` cut, `mm cut` checks that the picture begins and ends when it should. A clip that fails is not kept, and an error is shown. A clip across a damaged place of more than half a second is refused with every way of cutting, and the error names the place, so that you can cut the parts before and after it. To check a cut, compare its frames with the source. A clip can be several frames out and still have the right length.
 
+**Clips of H.265 videos for an iPhone or a Mac:** cut them with `--re-encode`, or with `--no-smart` when the video itself plays there. In a default clip and with `--join`, the frames at the two cuts have other decoder settings than the copied ones, so the clip carries the tag `hev1`, and Apple's players ask for `hvc1`.
+
 An iPhone can store spatial sound as a second track beside the stereo one, in a format that ffmpeg cannot read. Every cut leaves that track out, and `mm cut` says so.
 
 `--no-smart` is the fastest and changes no byte of the picture. Use it when an extra second at the start does not matter.
@@ -44,12 +46,12 @@ Picture, sound, rotation, also one [set with `mm rotate`](rotating.md), and reco
 
 ## Changing the clip: `--re-encode`
 
-Use it for a clip that has to be smaller or in another format. Every setting you leave out stays as in the source.
+Use it for a clip that has to be smaller or in another format. Every setting you leave out stays as in the source. Sound that the clip's file cannot hold is converted, and a clip in another codec becomes an `.mp4` where the source's kind of file cannot hold it. Subtitles are left out, and `mm cut` says so.
 
 | Option | What it sets |
 |---|---|
 | `--size 1920x1080` | the frame size |
-| `--codec h264`, `h265` or `prores` | `h264` for phones and the web, `h265` for smaller files, `prores` for editing (written as `.mov`); a clip from a WebM file needs one of them, and `h264` and `h265` make it an `.mp4`, as `h265` does with a clip from an AVI |
+| `--codec h264`, `h265` or `prores` | `h264` for phones and the web: an `.mp4` with 8 bits a color, an even width and height, and AAC, MP3 or Opus sound; `h265` for smaller files; `prores` for editing, a `.mov`. A clip from a WebM file needs one of them |
 | `--crf 18` | constant quality in place of the source's bitrate; lower is better and bigger, 18 looks lossless |
 | `--fps 25` | the frame rate |
 | `--no-audio` | no sound |
