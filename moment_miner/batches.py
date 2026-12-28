@@ -90,7 +90,7 @@ class Batches:
         return self.conn.execute(query + " ORDER BY rowid", args).fetchall()
 
     def buy(self, backend: ClaudeCaptionBackend, segments: list[dict], stills_per_second: float,
-            replaced: list[dict] = (), log=print, answered=None,
+            again: set[str] = frozenset(), replaced: list[dict] = (), log=print, answered=None,
             rotation=lambda path: None) -> None:
         """Fetch what is on its way, buy captions for `segments`, and wait for
         them all, those that `add` sent too.
@@ -99,14 +99,17 @@ class Batches:
         more, and what misses an axis then is stored. Its first reply is stored
         until then, because it is paid for and the run can stop at any time; for
         an older caption, which may miss nothing, it is not. One that an earlier
-        run sent is left to the next run, which says first what it will buy. The
+        run sent is asked for again by the next run, which says first what it
+        will buy, and so is one whose second request this run cannot send: for
+        those in `again`, this is the second and last time. The
         captions of `replaced` go once the first batch is accepted. No more is
         sent at a time than the rest of the budget pays for if every reply were
         as long as it may be, so a run cannot pass its budget."""
         self.rate, self.replaced, self.rotation = stills_per_second, replaced, rotation
-        # What `add` sent and has to be asked for again is in `segments`, for the
-        # second and last time.
-        self.second_ask = {r["id"] for r in self.again}
+        backend.unfilled += len(again - self.incomplete)
+        self.incomplete |= again
+        # What `add` sent and has to be asked for again is in `segments`.
+        self.second_ask = {r["id"] for r in self.again} | again
         for i in self.second_ask:
             self.once_more.pop(i, None)
         self.again, self.lost, self.last_round = [], {}, False
@@ -128,7 +131,11 @@ class Batches:
             if batches:
                 log(f"{len(batches)} captions are on the way in {len(set(batches))} batch(es) and "
                     "will be paid for: --batch without --force fetches them")
-            if final := self.incomplete - set(self.on_the_way()):
+            here = self.incomplete - set(self.on_the_way())
+            if later := here & self.cache.to_ask_again(backend.name):
+                log(f"{len(later)} captions are stored with a part missing: the next run asks for "
+                    "them once more")
+            if final := here - later:
                 log(f"{len(final)} captions are stored with a part missing: only `mm caption "
                     "--force` buys them again")
         if self.lost:
@@ -295,18 +302,25 @@ class Batches:
             if not filled and why != CANCELED and r["id"] in self.once_more:
                 self.again.append(self.once_more[r["id"]])
                 if text and self.cache.get(r) is None:
-                    # Committed with the caption: a run stopped before it forgets
-                    # the batch reads it again, and knows its own caption then.
-                    self.conn.execute("UPDATE batched SET first_kept = 1 WHERE batch = ?"
-                                      " AND request = ?", (batch, request))
-                    self._store(r, text, axes, filled)
+                    self._store(r, text, axes, filled, ask_again=True)
                     stored += 1
             elif r["id"] in self.incomplete and not text:
-                pass  # The first reply stays.
+                if message:  # Paid for, unlike one that failed.
+                    self.cache.asked_again(r["id"])
             elif text is not None and (filled or self.last_round or r["id"] in self.second_ask
                                        or r["id"] in self.incomplete):
-                self._store(r, text, axes, filled)
+                self._store(r, text, axes, filled, second=r["id"] in self.incomplete)
                 stored += 1
+            # A first answer to an earlier run. A caption that is there and lacks a part is
+            # this one, stored before that run stopped, or an older one that `--force` was
+            # to replace: it stays, and is still asked for again.
+            elif text and (self.cache.get(r) is None or r["id"] in self.cache.to_ask_again(model)
+                           and set(self.cache.get(r)) == set(axes)):
+                if self.cache.get(r) is None:
+                    self._store(r, text, axes, filled, ask_again=True)
+                    stored += 1
+                else:
+                    self._count(r, filled)
             else:
                 older = ", and the older one stays" if self.cache.get(r) else ""
                 failed[(why or "a part of it is missing") + older] += 1
@@ -320,9 +334,13 @@ class Batches:
         except Exception as e:
             self.log(f"{batch} could not be deleted at Anthropic, which keeps it for 29 days: {e}")
 
-    def _store(self, r, text: str, axes: tuple[str, ...], filled: bool) -> None:
-        self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes, self.cache.axes),
-                       r["model"])
+    def _store(self, r, text: str, axes: tuple[str, ...], filled: bool,
+               ask_again: bool = False, second: bool = False) -> None:
+        whole = self.cache.put(r["id"], r["t0"], r["t1"], caption_values(text, axes, self.cache.axes),
+                               r["model"], ask_again, second, lacks=not filled)
+        self._count(r, filled or second and whole)
+
+    def _count(self, r, filled: bool) -> None:
         self.bought.add(r["id"])
         self.backend.unfilled += (not filled) - (r["id"] in self.incomplete)
         (self.incomplete.discard if filled else self.incomplete.add)(r["id"])

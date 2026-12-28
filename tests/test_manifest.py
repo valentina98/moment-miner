@@ -296,6 +296,7 @@ def _two_copies(tmp_path):
     m, a = _indexed(tmp_path)
     b = Path(a).with_name("b.mp4")
     shutil.copy(a, b)
+    os.utime(b, (2, 2))  # Files written within the same few ms can have one time.
     m.scan(b.parent)
     m.mark_done(str(b), 10.0, SETTINGS)
     assert not m.pending(SETTINGS)

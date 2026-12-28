@@ -405,7 +405,7 @@ def test_a_stopped_change_to_another_window_goes_on_without_force(tmp_path, synt
     with pytest.raises(RuntimeError, match="holds captions of another --window for 2 of these"):
         run(MockCaptionBackend())
 
-    def no(stills):
+    def no(stills, needed):
         raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
@@ -1685,12 +1685,12 @@ def test_a_caption_that_cannot_be_stored_ends_the_run(tmp_path, synthetic_video,
     manifest, store, folder = _five_segments(tmp_path, synthetic_video, "a.mp4", "b.mp4")
     put = CaptionCache.put
 
-    def full(self, *args):
+    def full(self, *args, **kwargs):
         if self.rows():
             if locked:
                 monkeypatch.setattr(CaptionCache, "get", full)
             raise sqlite3.OperationalError("database or disk is full")
-        put(self, *args)
+        put(self, *args, **kwargs)
 
     monkeypatch.setattr(CaptionCache, "put", full)
     backend = FailsAt()

@@ -381,9 +381,9 @@ class _PaidRun:
         self.counted = 0
         self.started = time.time()
 
-    def confirm(self, what: str, stills: list[int], doing: str = "Spend"):
+    def confirm(self, what: str, stills: list[int], doing: str = "Spend", needed: bool = True) -> bool:
         """`stills` holds the number of them in each request to be sent, `doing`
-        begins the question."""
+        begins the question. A no ends the run, unless it can do without: then False."""
         from .calibrate import load_rate
 
         rate = load_rate(self.data_dir, self.name(stills))
@@ -410,8 +410,14 @@ class _PaidRun:
             click.echo(f"estimate: {what}: cost not known, no earlier run like it here; "
                        "this one measures it")
         if not self.yes:
-            click.confirm(f"{doing} up to ${self.budget:g}?", abort=True)
+            try:
+                click.confirm(f"{doing} up to ${self.budget:g}?", abort=True)
+            except click.Abort as e:
+                if needed or isinstance(e.__context__, KeyboardInterrupt):
+                    raise
+                return False
         self.started = time.time()
+        return True
 
     def answered(self, stills: int):
         # A request without a reply used no tokens: counted, it would make the
@@ -791,8 +797,9 @@ def caption(data_dir, folder, model, paid_budget_usd, backend,
             stills_per_second=stills_per_second,
             force=force, only_marked=only_marked, batch=batch, drop_batch=drop_batch,
             index_lock=index_lock, log=click.echo,
-            confirm=paid and (lambda stills: paid.confirm(
-                _what_is_bought(data_dir, caption_backend, caption_set, stills), stills)),
+            confirm=paid and (lambda stills, needed: paid.confirm(
+                _what_is_bought(data_dir, caption_backend, caption_set, stills), stills,
+                needed=needed)),
             answered=paid and paid.answered,
         )
     except click.Abort:
@@ -888,7 +895,7 @@ def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
     """
     from .alongside import CaptionsAlongside
     from .captions import CaptionCache, still_times
-    from .indexer import (CaptionsOnTheWay, caption_indexed, captions_to_buy,
+    from .indexer import (LEFT_LACKING, CaptionsOnTheWay, caption_indexed, captions_to_buy,
                           segments_to_come)
     from .batches import Batches
 
@@ -910,16 +917,20 @@ def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
         Manifest(data_dir / "manifest.db"), cache, caption_backend, stills_per_second, batch,
         log=_log, answered=paid and paid.answered)
 
+    declined = False
+
     def confirm(manifest, store, pending, other):
+        nonlocal declined
         wanted = segments_to_come(manifest, store, folder, pending, indexing["window"],
                                   indexing["stride"], indexing["max_duration"])
         ends = {}
         for s in wanted:
             ends[s["path"]] = max(ends.get(s["path"], 0), s["t1"])
         try:
-            to_buy, sent, _ = captions_to_buy(cache, Batches(cache), wanted, ends, batch)
+            to_buy, again, sent, _ = captions_to_buy(
+                cache, Batches(cache), caption_backend, wanted, ends, batch, log=click.echo)
         except CaptionsOnTheWay as e:
-            to_buy = []
+            to_buy, again = [], set()
             alongside.stop(e)
         except RuntimeError as e:
             raise click.ClickException(str(e)) from e
@@ -940,9 +951,12 @@ def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
                 paid.takes = ("mostly within an hour of the last video" if batch
                               else "bought while the videos are read") + (
                     f", {later} of them afterwards for videos indexed earlier" if later else "")
-            paid.confirm(_what_is_bought(data_dir, caption_backend, caption_set, stills := [
-                len(still_times(s["t0"], s["t1"], stills_per_second)) for s in to_buy]), stills,
-                "Go on, and spend" if pending or other else "Spend")
+            if not paid.confirm(_what_is_bought(data_dir, caption_backend, caption_set, stills := [
+                    len(still_times(s["t0"], s["t1"], stills_per_second)) for s in to_buy]), stills,
+                    "Go on, and spend" if pending or other else "Spend",
+                    needed=bool(pending or other or len(to_buy) > len(again))):
+                click.echo(LEFT_LACKING)
+                to_buy, declined = [], True
         elif other:
             question = "Go on?"
         if question and not yes and not _confirm(question, "--yes goes on without asking"):
@@ -972,7 +986,8 @@ def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
         elif not alongside.started:  # Nobody has said yes to buying any.
             if alongside.stopped:
                 left_out.append(f"no captions were bought: {alongside.stopped}")
-        elif lacking() or (batch and (alongside.batches.rows() or alongside.batches.again)):
+        elif (lacking() or cache.to_ask_again(caption_backend.name) & {s["id"] for s in segments()}
+              or batch and alongside.batches.rows()):
             if paid:
                 paid.started = time.time()  # the indexing is no part of what captions take
             try:
@@ -981,6 +996,7 @@ def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
                     caption_backend, folder, data_dir=data_dir, caption_set=caption_set,
                     stills_per_second=stills_per_second, batch=batch, batches=alongside.batches,
                     index_lock=index_lock, log=click.echo, answered=paid and paid.answered,
+                    confirm=(lambda *_: False) if declined else None,
                     max_duration=indexing["max_duration"])
                 click.echo(f"captions: {result}")
                 # Without those that have no picture, which nobody can buy.
