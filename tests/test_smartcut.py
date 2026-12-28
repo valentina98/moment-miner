@@ -862,11 +862,24 @@ def test_a_cut_with_missing_or_extra_frames_is_refused(tmp_path, name, start, op
 
 
 @requires_ffmpeg
-def test_a_cut_to_the_end_keeps_a_frame_shown_at_the_very_end(tmp_path):
+@pytest.mark.parametrize("options, end", [
+    ([], 12),
+    (["-f", "lavfi", "-i", "sine=duration=12.1"], 12),  # the sound ends later
+    (["-r", "24000/1001", "-frames:v", "287"], 11.97)])  # 11.970292, rounded
+def test_a_cut_to_the_end_keeps_a_frame_shown_at_the_very_end(tmp_path, options, end):
     """In AVI with B-frames the times of all frames are one frame late."""
-    video = _made(tmp_path, "old.avi", "-c:v", "mpeg4", "-bf", "2")
-    out, _, _ = export_clip(str(video), 0, 12, str(tmp_path / "clip.avi"))
-    assert len(_frames(out)) == 300
+    video = _made(tmp_path, "old.avi", *options, "-c:v", "mpeg4", "-bf", "2")
+    source = _frames(video)
+    for start in (0, 10.52):
+        out, _, _ = export_clip(str(video), start, end, str(tmp_path / f"{start}.avi"),
+                                encode=Encode(codec="h264"))
+        shown = _closest(_frames(out), source)
+        assert shown == list(range(shown[0], len(source)))
+    out, _, _ = export_clip(str(video), 0, end, str(tmp_path / "clip.mp4"), encode=Encode(codec="h264"))
+    assert probe(out)["video_duration"] == pytest.approx(len(source) / probe(str(video))["fps"], abs=0.002)
+    out, _, _ = export_clip(str(video), end - 2, end, str(tmp_path / "faster.avi"),
+                            encode=Encode(codec="h264", fps=50))
+    assert len(_frames(out)) == 100
 
 
 @requires_ffmpeg
@@ -1093,6 +1106,20 @@ def test_h264_in_avi_is_refused_with_the_way_that_works(tmp_path):
     sound = _made(tmp_path, "sound.avi", "-f", "lavfi", "-i", "sine=duration=13", "-c:v", "libx264")
     out, _, _ = export_clip(str(sound), 10, 13, str(tmp_path / "end.avi"), encode=Encode())
     assert len(_frames(out)) >= 50
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("name, options, start", [
+    ("xvid.avi", ["-c:v", "libxvid", "-bf", "2"], 1.0),  # came out in another order
+    ("divx.mp4", ["-c:v", "mpeg4", "-bf", "2"], 0.5)])
+def test_mpeg4_with_b_frames_is_refused_with_the_way_that_works(tmp_path, name, options, start):
+    video = _made(tmp_path, name, *options, "-g", "25")
+    clip = str(tmp_path / f"clip{video.suffix}")
+    with pytest.raises(RuntimeError, match="DivX and Xvid .* --re-encode --codec h264"):
+        export_clip(str(video), start, start + 1.5, clip)
+    out, _, _ = export_clip(str(video), start, start + 1.5, clip, encode=Encode(codec="h264"))
+    shown = _closest(_frames(out), _frames(video))
+    assert shown == list(range(shown[0], shown[0] + len(shown)))
 
 
 @requires_ffmpeg
