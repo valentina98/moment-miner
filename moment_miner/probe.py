@@ -195,13 +195,21 @@ def last_frame_end(path: str, start: float, end: float, offset: float = 0.0) -> 
     return last
 
 
+def _interval(start: float, end: float, offset: float = 0.0) -> str:
+    """What ffprobe is told to read [start, end] of a file that starts at `offset`. Its
+    start without a seek: an MPEG-TS is sought by when a frame is decoded, and with B-frames
+    the first one is before it is shown, so that a seek to there lands behind it."""
+    at = f"{start + offset:.6f}" if start else ""
+    return f"{at}%{end + offset:.6f}"
+
+
 def _last_frame_end(path: str, start: float, end: float, offset: float) -> float | None:
     # Not check=True: a damaged file is what this is for.
     done = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          # pkt_duration_time is the older ffprobe's name for duration_time.
          "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
-         "-of", "json", "-read_intervals", f"{start + offset:.6f}%{end + offset:.6f}", path],
+         "-of", "json", "-read_intervals", _interval(start, end, offset), path],
         capture_output=True, text=True,
     )
     ffbin.check_not_killed(done.args[0], done.returncode)
@@ -269,7 +277,7 @@ def damaged(path: str, start: float, end: float) -> tuple[float, float] | None:
     if not places or not any(isinstance(line, str) for line in said):
         return None
     if lists_all:  # the frames of a damaged place too, so it holds a picture where it lists none
-        listed = [t - offset for t in _packet_pts(path, start + offset, end + offset)]
+        listed = [t - offset for t in _packet_pts(path, _interval(start, end, offset))]
         return next((place for place in places
                      if any(place[0] + .001 < t < place[1] - .001 for t in listed)), None)
     # Of any other file, a complaint counts when it comes during the gap or right
@@ -335,8 +343,8 @@ def _ratio(value: str | None) -> float:
         return 0.0
 
 
-def _packet_pts(path: str, start: float, end: float, keyframes: bool = False) -> list[float]:
-    """The timestamps of the frames, or of the keyframes alone, in [start, end],
+def _packet_pts(path: str, interval: str, keyframes: bool = False) -> list[float]:
+    """The timestamps of the frames, or of the keyframes alone, in `interval`,
     in the file's order. An AVI with B-frames gives none: then NaN, and for a
     keyframe the time at which it is decoded.
 
@@ -346,7 +354,7 @@ def _packet_pts(path: str, start: float, end: float, keyframes: bool = False) ->
     out = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
          "-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0",
-         "-read_intervals", f"{start:.6f}%{end:.6f}", path],
+         "-read_intervals", interval, path],
         capture_output=True, text=True, check=True,
     ).stdout
     pts = []
@@ -373,7 +381,7 @@ def keyframe_before(path: str, t: float, offset: float = 0.0, lookback: float = 
         start = max(0.0, t - lb)
         last = start == 0.0 or lb > lookback
         try:
-            keyframes = _packet_pts(path, start + offset, t + 0.5 + offset, True)
+            keyframes = _packet_pts(path, _interval(start, t + 0.5, offset), True)
         except subprocess.CalledProcessError:  # a seek into a damaged place
             if last:
                 raise
@@ -397,7 +405,7 @@ def frames_around(path: str, t: float, seek: float, offset: float = 0.0
     back, ahead = 0, 1
     while True:
         start = max(0.0, seek - back)
-        pts = [p - offset for p in _packet_pts(path, start + offset, t + ahead + offset)]
+        pts = [p - offset for p in _packet_pts(path, _interval(start, t + ahead, offset))]
         if any(map(math.isnan, pts)):
             return None, None
         before = max((p for p in pts if p < t - 1e-3), default=None)
@@ -490,8 +498,7 @@ def picture_sizes(path: str, start: float, end: float, offset: float = 0.0,
         if len({(width, height) for _, width, height in seen}) < 2:
             return [(start, width, height) for _, width, height in seen[:1]]
     first = keyframe_before(path, start, offset)
-    seen = _keyframe_sizes(path, f"{max(0.0, first - 1) + offset:.6f}%{end + offset:.6f}",
-                           end - first)
+    seen = _keyframe_sizes(path, _interval(max(0.0, first - 1), end, offset), end - first)
     sizes = []
     for t, width, height in seen:
         t -= offset
@@ -530,7 +537,7 @@ def seek_delay(path: str, t: float) -> float:
 def keyframe_after(path: str, t: float, lookahead: float = 30.0) -> float | None:
     """Earliest keyframe strictly after t; None when the file has none left."""
     for la in (lookahead, lookahead * 10):
-        candidates = [p for p in _packet_pts(path, max(0.0, t - 0.1), t + la, True)
+        candidates = [p for p in _packet_pts(path, _interval(max(0.0, t - 0.1), t + la), True)
                       if p > t + 1e-3]
         if candidates:
             return min(candidates)

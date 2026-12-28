@@ -119,6 +119,25 @@ def test_a_picture_that_starts_after_the_sound_has_the_times_of_the_file(tmp_pat
     assert shown(1.0) == [1] and shown(12.0) == [1] and shown(14.0) == [2]
 
 
+@requires_ffmpeg
+def test_a_picture_that_starts_long_after_the_sound_is_found(tmp_path):
+    path = _slides(tmp_path / "a.mkv", late=7)
+    shown = lambda *times: _numbers(frames.extract_stills(path, times, 640, for_each=True))
+    assert shown(0.5, 6.5, 7.5, 16.0, 18.0) == [1, 1, 1, 1, 2]
+
+
+@requires_ffmpeg
+def test_a_file_that_broke_off_before_its_late_picture_has_no_still(tmp_path):
+    path = _slides(tmp_path / "a.mkv", late=7)
+    first = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1",
+         "-show_entries", "packet=pos", "-of", "csv=p=0", path],
+        capture_output=True, text=True, check=True).stdout
+    sound = tmp_path / "sound.mkv"
+    sound.write_bytes(Path(path).read_bytes()[:int(first.strip().strip(","))])
+    assert frames.extract_stills(str(sound), [0.5], 640) == []
+
+
 def _changes_after_14_s(tmp_path, second):
     """As a screen recording can, or files joined without encoding them again."""
     for name, options in (("a.ts", ["-pix_fmt", "yuv420p"]), ("b.ts", second)):

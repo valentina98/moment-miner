@@ -427,6 +427,16 @@ def test_a_ts_file_with_one_keyframe_is_whole(tmp_path):
 
 
 @requires_ffmpeg
+def test_a_ts_file_whose_only_keyframe_is_decoded_before_its_start_is_whole(tmp_path):
+    """The start is when the first frame is shown. With B-frames it is decoded earlier, and
+    a seek in a TS file goes by that time."""
+    video = _video(tmp_path / "archive" / "a.ts", 9, "-g", "600", "-bf", "2", sound=24)
+    _, store, result = _index(tmp_path, video.parent)
+    assert result["partly_unreadable"] == 0
+    assert sorted(s["t0"] for s in store.segments()) == [0, 4, 8]
+
+
+@requires_ffmpeg
 def test_a_break_shortly_before_the_end_of_the_picture_is_no_end(tmp_path):
     video = _video(tmp_path / "archive" / "a.mp4", 10, sound=40)
     packets = subprocess.run(
