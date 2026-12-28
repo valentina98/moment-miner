@@ -19,7 +19,7 @@ import click
 
 from . import ffbin, guard, home
 from .locate import LOCATORS
-from .hostpaths import UserPath, gitignore, on_host, shared_places
+from .hostpaths import UserPath, on_host
 from .manifest import Manifest, fingerprint, is_another_file
 from .motion import STATIC_MAX
 from .store import SegmentStore
@@ -215,7 +215,6 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
     except RuntimeError as e:
         raise click.ClickException(str(e)) from e
     manifest = Manifest(data_dir / "manifest.db")
-    _check_footage_folder(manifest, data_dir, folder, skip)
     counts = manifest.scan(folder, skip)
     unreadable = counts.pop("unreadable")
     if why := unreadable.get(str(Path(folder).resolve())):
@@ -564,61 +563,6 @@ def calibrate(data_dir, video, backend):
     run(data_dir, get_backend(backend), video, log=click.echo)
 
 
-def _not_there(manifest, data_dir, place) -> list[str]:
-    """The videos under `place` that hold segments and whose file is gone, or
-    another one of the same name."""
-    held = {s["path"] for b in SegmentStore.backends(data_dir)
-            for s in SegmentStore(data_dir, b).segments()}
-    return [p for p in manifest.paths(place)
-            if p in held and (_is_gone(p) or is_another_file(manifest.video(p)))]
-
-
-def _check_footage_folder(manifest, data_dir, folder, skip):
-    """Refuse FOLDER when its container path stood for another host folder that
-    the indexed videos are in: `mm index` would take them for deleted or changed.
-    A folder that holds them all, some renamed perhaps, is the same one, moved."""
-    resolved, skipped = Path(folder).resolve(), gitignore(skip)
-    for place, source in shared_places():
-        if not resolved.is_relative_to(place):
-            continue
-        made_from = manifest.footage_folder(place)
-        if made_from == source:
-            return
-        others = _not_there(manifest, data_dir, place) if made_from else []
-        renamed = manifest.renamed(place, [p for p in others if _is_gone(p)])
-        # This run moves the segments of those alone that it reads.
-        here = {p for p, file in renamed.items() if (path := Path(file)).is_relative_to(resolved)
-                and not skipped.match_file(path.relative_to(resolved).as_posix())}
-        if others := set(others) - here:
-            raise click.ClickException(
-                f"this index was made from {made_from}, and {len(others)} of its video(s) are not "
-                f"in {source}. Nothing was changed.\n"
-                f"  For another folder, name a data folder of its own with DATA; for one inside "
-                f"{made_from}, keep VIDEOS and name it with SUB. If {made_from} was moved, "
-                "`make prune` removes the videos that are gone, after asking, and then this works."
-                + (f"\n  An index run without SUB and --skip finds {len(others & renamed.keys())} of "
-                   "them under another name." if others & renamed.keys() else ""))
-        manifest.set_footage_folder(place, source)
-        return
-
-
-def _refuse_other_footage(manifest, data_dir):
-    """For what names indexed videos: with another folder at the place of theirs,
-    the files it names are not there or hold something else."""
-    for place, source in shared_places():
-        made_from = manifest.footage_folder(place)
-        if made_from in (None, source):
-            continue
-        if others := _not_there(manifest, data_dir, place):
-            raise click.ClickException(
-                f"this index was made from {made_from}, and {len(others)} of its video(s) are not "
-                f"in {source}. Name the first with VIDEOS: `export VIDEOS={made_from}`. If it was "
-                "moved, `make index` with its new place says what to do.")
-        # Moved with all its videos: the next search need not read them again.
-        with suppress(sqlite3.Error):
-            manifest.set_footage_folder(place, source)
-
-
 def _follow_moved(manifest, counts, data_dir, folder):
     """A video in FOLDER whose content the index holds under a path that is gone,
     new there or back again, keeps its segments, those of every model. The old path is
@@ -669,6 +613,17 @@ def _forget_missing(manifest, counts, data_dir, folder) -> set[str]:
     _forget(manifest, sorted(there), data_dir, "cut by mm or behind a link to a folder")
     counts["removed"] = len(missing)
     return set()
+
+
+def _is_mounted(path) -> bool:
+    """False in a container for a path outside the folders that this run got: nothing
+    can be said about it. Those above a mounted one are there too, empty and on the
+    container's own disk."""
+    if not os.environ.get("MM_HOST_PATHS"):
+        return True
+    while not os.path.exists(path):
+        path = os.path.dirname(path)
+    return os.stat(path).st_dev != os.stat("/").st_dev
 
 
 def _is_gone(path) -> bool:
@@ -1336,7 +1291,6 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         except ValueError as e:
             raise click.BadParameter(str(e), param_hint="--rerank-model") from e
     manifest = Manifest(data_dir / "manifest.db")
-    _refuse_other_footage(manifest, data_dir)
     # Examples are vectors of the index already, so no model has to load.
     be = None if examples else get_backend(backend)
     store = SegmentStore(data_dir, be.name if be else backend)
@@ -1412,7 +1366,7 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
     gone, replaced = [], []
     for path, video_id in {h["path"]: h["video_id"] for h in hits}.items():
         row = manifest.video(path)
-        if _is_gone(path):
+        if _is_gone(path) and _is_mounted(path):
             gone.append(on_host(path))
         elif row and (row["id"] != video_id or is_another_file(row)):
             replaced.append(on_host(path))
@@ -1833,7 +1787,6 @@ def serve(data_dir, host, port, backend):
     from .embeddings import get_backend
     from .serve import make_server
 
-    _refuse_other_footage(Manifest(data_dir / "manifest.db"), data_dir)
     be = get_backend(backend)
     store = SegmentStore(data_dir, be.name)
     be.embed_text(["warmup"])
@@ -2044,24 +1997,12 @@ def prune(data_dir, folder, yes):
     _alone(data_dir, "index")
     manifest = Manifest(data_dir / "manifest.db")
     known = manifest.paths(folder)
-    # In another folder than the index was made from, a file of the same name is
-    # another video.
-    replaced, renamed = set(), {}
-    for place, source in shared_places():
-        if manifest.footage_folder(place) not in (None, source):
-            others = _not_there(manifest, data_dir, place)
-            replaced |= {p for p in others if not _is_gone(p)}
-            renamed |= manifest.renamed(place, [p for p in others if _is_gone(p)])
-    missing = [p for p in known if p not in renamed and (p in replaced or _is_gone(p))]
-    for path in sorted(renamed.keys() & set(known)):
-        click.echo(f"kept: {on_host(path)}, now {on_host(renamed[path])}; `mm index` moves it")
+    missing = [p for p in known if _is_gone(p)]
     if not missing:
-        click.echo(f"nothing to prune: all {len(known)} indexed video(s) are on disk"
-                   + (", some under another name" if renamed.keys() & set(known) else ""))
+        click.echo(f"nothing to prune: all {len(known)} indexed video(s) are on disk")
         return
     for path in missing:
-        click.echo(f"missing: {on_host(path)}"
-                   + (" (another file has this name)" if path in replaced else ""))
+        click.echo(f"missing: {on_host(path)}")
     if len(missing) == len(known):
         click.echo("every indexed video" + (f" under {on_host(folder)}" if folder else "")
                    + " is missing: an unplugged drive or a different mount looks the same")

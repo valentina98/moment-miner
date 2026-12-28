@@ -84,13 +84,13 @@ With Docker, `mm` lives in the container. Most commands have a `make` target of 
 
 | Variable | Meaning |
 |---|---|
-| `VIDEOS` | the footage folder, the same one for every target; for a second one, name a data folder of its own with `DATA` ([why](docs/how-it-works.md#indexing)) |
-| `SUB` | one folder in it; for `caption`, `mark`, `shorten` and `rotate-suggest` also one video |
+| `VIDEOS` | the footage folder; one index can hold several, each indexed on its own ([how](docs/how-it-works.md#indexing)) |
+| `SUB` | one folder in it; for `caption`, `mark`, `shorten`, `prune` and `rotate-suggest` also one video |
 | `K` | the number of hits, for `search` |
 | `ARGS` | any other option, such as `ARGS="--no-asr"` to index without speech recognition |
 | `GPUS=--gpus=all` | use an NVIDIA graphics card; export it, because a target without it builds the smaller image again. The image takes 13.6 GB instead of 3.5 GB |
 
-For the others, and to see every option, open a shell in the container with `make shell`. There the footage is in `/videos` and the command is `mm --data-dir /data`, for example `mm --data-dir /data search --help`.
+For the others, and to see every option, open a shell in the container with `make shell`. There the command is `mm --data-dir /data`, and a path in `VIDEOS` or the data folder is typed as on your computer, for example `mm --data-dir /data search --help`.
 
 A paid command needs an API key and a limit, `--paid-budget-usd`. The key is `ANTHROPIC_API_KEY` for the default model, `OPENAI_API_KEY` with `--model gpt-6-luna` (`--rerank-model gpt-6-luna` for a search), or `TYPESAFE_API_KEY` for `--ranker jev`. It says what it will buy and waits for a yes; `--yes` skips the question. `mm search --rerank` spends about $0.0005 with the default model and does not ask. For `make`, keys go into the file `.env`: `cp .env.example .env`, then write yours into it.
 

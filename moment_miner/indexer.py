@@ -421,8 +421,8 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log,
     named = Path(folder)
     one_video = not named.is_dir()
     target = str(named.parent.resolve() / named.name if one_video else named.resolve()).rstrip(os.sep)
-    # The files are compared too: no `mm index` may have run since one changed, or
-    # since `make` was given another folder, and cameras repeat names.
+    # The files are compared too: no `mm index` may have run since one changed, and
+    # cameras repeat names.
     fits, changed = {}, set()
     for path in manifest.paths(folder):
         video = manifest.video(path)
