@@ -14,6 +14,7 @@ from moment_miner.export import export_clip
 from moment_miner.manifest import Manifest
 from moment_miner.marks import Mark, MarkStore
 from moment_miner.hostpaths import gitignore
+from moment_miner.probe import picture_end, probe
 from moment_miner.shorten import Protected, fault_of, lacks
 
 from .conftest import requires_ffmpeg, requires_permissions, requires_unix
@@ -503,6 +504,40 @@ def test_a_video_not_judged_whole_is_named_and_not_listed(world, state, reason):
     output = world.shorten()
     assert f"not judged: {world.video}: " in output and reason in output
     assert "0 listed, 0 kept whole, 1 not judged" in output and world.listed() == ""
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("judged, reached", [(16.0, True), (6.0, False)])
+def test_a_video_is_judged_by_its_picture_when_the_sound_goes_on(world, judged, reached):
+    longer = world.video.with_name("longer.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(world.video), "-f", "lavfi", "-i", "sine=d=24",
+                    "-map", "0:v", "-map", "1:a", "-c:v", "copy", str(longer)], check=True)
+    longer.replace(world.video)
+    world.manifest.scan(world.video.parent)
+    world.manifest.mark_done(str(world.video), 24.0, SETTINGS)
+    # `mm mark` looks at the segments, of which the last one here begins at 8 s.
+    world.mark((2, 3), judged=judged)
+    output = world.shorten()
+    assert ("1 shortened" in output) is reached, output
+    assert ("cannot be read to its end" in output) is not reached
+    if reached:
+        [part] = json.loads((world.out / "test_video-short.llc").read_text())["cutSegments"]
+        assert (part["start"], part["end"]) == (1.0, 4.0)
+
+
+@requires_ffmpeg
+def test_a_picture_after_the_end_that_the_file_names_was_not_judged(world):
+    """With B-frames, an MP4 names an end that is too early by as long as the last picture waits."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc2=size=320x240:rate=1:duration=6,settb=1/1000,"
+                    "setpts='if(eq(N,5),70,N*10)/TB'", "-f", "lavfi", "-i", "sine=d=72",
+                    "-c:v", "libx264", "-bf", "2", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough",
+                    "-enc_time_base:v", "1:1000", str(world.video)], check=True)
+    assert picture_end(probe(str(world.video))) < 68
+    world.manifest.scan(world.video.parent)
+    world.manifest.mark_done(str(world.video), 72.0, SETTINGS)
+    world.mark((2, 3), judged=68.0)
+    assert "cannot be read to its end" in world.shorten()
 
 
 @requires_ffmpeg
