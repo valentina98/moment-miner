@@ -34,10 +34,10 @@ def probe(path: str) -> dict:
         raise ValueError(f"no video stream: {path}")
     a = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
     # Cameras keep the start timecode on a data track (Canon's tmcd), others
-    # on the video stream or the file.
-    timecode = next((t["timecode"] for t in [*(s.get("tags") or {} for s in info["streams"]),
-                                              info["format"].get("tags") or {}]
-                     if t.get("timecode")), None)
+    # on the video stream or the file, an MKV in capitals.
+    timecode = next((said for part in (*info["streams"], info["format"])
+                     for name, said in (part.get("tags") or {}).items()
+                     if name.lower() == "timecode"), None)
     duration = float(info["format"].get("duration") or v.get("duration") or 0)
     said = next((d for d in v.get("side_data_list") or () if "rotation" in d), {})
     return {
@@ -64,6 +64,7 @@ def probe(path: str) -> dict:
         "profile": v.get("profile"),
         "bit_rate": int(v["bit_rate"]) if v.get("bit_rate") else None,
         "timecode": timecode,
+        "timecode_tracks": [s["index"] for s in info["streams"] if s.get("codec_tag_string") == "tmcd"],
         "has_audio": a is not None,
         "subtitles": any(s["codec_type"] == "subtitle" for s in info["streams"]),
         "pix_fmt": v.get("pix_fmt"),
@@ -324,26 +325,27 @@ def _ratio(value: str | None) -> float:
 
 def _packet_pts(path: str, start: float, end: float, keyframes: bool = False) -> list[float]:
     """The timestamps of the frames, or of the keyframes alone, in [start, end],
-    in the file's order; NaN for one that AVI, for example, does not give.
+    in the file's order. An AVI with B-frames gives none: then NaN, and for a
+    keyframe the time at which it is decoded.
 
     Reads packet flags (no decoding); frame-level pts_time is empty on
     some ffprobe builds.
     """
     out = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0",
+         "-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0",
          "-read_intervals", f"{start:.6f}%{end:.6f}", path],
         capture_output=True, text=True, check=True,
     ).stdout
     pts = []
     for line in out.splitlines():
-        value, _, flags = line.partition(",")
+        shown, decoded, flags = line.split(",")[:3]
+        if keyframes and "K" not in flags:
+            continue
         try:
-            parsed = float(value)
+            pts.append(float(decoded if keyframes and shown == "N/A" else shown))
         except ValueError:
-            parsed = math.nan
-        if "K" in flags or not keyframes:
-            pts.append(parsed)
+            pts.append(math.nan)
     return pts
 
 

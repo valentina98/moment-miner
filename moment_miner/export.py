@@ -141,7 +141,11 @@ def export_clip(
             raise RuntimeError(f"cannot re-encode to the source's codec {source['codec']!r}; "
                                f"name one: --codec {' / '.join(ENCODERS)}")
     elif not smart:
-        start = keyframe_before(path, start, probe(path)["start_time"])
+        source = probe(path)
+        # An AVI says when a frame is decoded. With B-frames it is shown up to three
+        # frames later, and so is a keyframe that then lacks the start.
+        late = 4 / (source["fps"] or 25) if source["b_frames"] and source["container"] == "avi" else 0
+        start = max(0.0, keyframe_before(path, start - late, source["start_time"]))
     if Path(out).is_dir():
         out = str(Path(out) / clip_name(path, start, end, prefix))
         ext = Path(out).suffix.lower()
@@ -294,9 +298,9 @@ def _stream_copy(path: str, start: float, end: float, out: str,
     # A seek to just before the keyframe goes to the one before it, and ffmpeg
     # seeks 3/23 s early in a file with B-frames. MP4 and MOV are excepted from
     # that, and MPEG-TS, which has no index, needs it to land ahead of the keyframe.
-    source, unreadable = probe(path), _without(unreadable_sound(path))
+    source, left_out = probe(path), _without(unreadable_sound(path))
     early = 0.0
-    if source["b_frames"] and source["container"] in ("matroska,webm", "flv"):
+    if source["b_frames"] and source["container"] in ("matroska,webm", "flv", "avi"):
         early = 3 / 23
     elif source["b_frames"] and ("mp4" in source["container"] or source["container"] == "mpegts"):
         early = seek_delay(path, start + source["start_time"])
@@ -304,6 +308,20 @@ def _stream_copy(path: str, start: float, end: float, out: str,
     # shortcut: a clip shorter than `early` ends a few frames late;
     # end it another way once so short a copy matters.
     length = max(ROUNDED_S, end - ROUNDED_S - seek)
+    before, after = ["-ss", f"{seek:.6f}"], ["-t", f"{length:.6f}"]
+    if source["container"] == "asf":
+        # The index of a WMV leads to a keyframe further back, so what comes before
+        # `start` is left out by its time. The first one can have a time below 0.
+        before, after = ["-copyts"], ["-to", f"{end + source['start_time'] - ROUNDED_S:.6f}"]
+        if start > ROUNDED_S:
+            before += ["-ss", f"{max(0.0, start - 1):.6f}"]
+            after += ["-ss", f"{start + source['start_time'] - ROUNDED_S:.6f}"]
+    # Named, or ffmpeg leaves out the recording date.
+    after += ["-map_metadata", "0"]
+    # The track that holds the timecode has one packet, at the video's start, from
+    # which a MOV would count the clip's times. ffmpeg writes a new one.
+    after += _timecode(source, start)
+    left_out += [arg for i in source["timecode_tracks"] for arg in ("-map", f"-0:{i}")]
     # Camera files may carry data streams (e.g. Canon timed metadata,
     # codec "none") that cannot be muxed back into MP4; fall back to
     # video+audio only if copying everything fails. `-y` only lets the
@@ -311,9 +329,8 @@ def _stream_copy(path: str, start: float, end: float, out: str,
     errors = []
     for mapping in (["-map", "0", "-ignore_unknown"], ["-map", "0:v", "-map", "0:a?"]):
         result = ffbin.run_while_growing(
-            [ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{seek:.6f}",
-             *ffbin.turn(rotation), "-i", path, "-t", f"{length:.6f}", *mapping, *unreadable, "-c", "copy",
-             "-avoid_negative_ts", "make_zero", out],
+            [ffmpeg_exe(), "-y", "-v", "error", *before, *ffbin.turn(rotation), "-i", path, *after,
+             *mapping, *left_out, "-c", "copy", "-avoid_negative_ts", "make_zero", out],
             out, encoding=ffbin.ENCODING,
         )
         if result.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 1024:
@@ -933,9 +950,8 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     # seconds where a frame is held. Without `pts` and `dts`, setts makes them equal.
     cmd += ["-bsf:v", "setts=pts=PTS:dts=DTS:"
             f"duration=min(DURATION\\,{end - start + ROUNDED_S:.6f}/TB-PTS)"]
-    cmd += ["-map_metadata", "0"]
-    if source.get("timecode") and source.get("fps"):
-        cmd += ["-timecode", shift_timecode(source["timecode"], source["fps"], start)]
+    first = start if held_start or following is None else following
+    cmd += ["-map_metadata", "0", *_timecode(source, first)]
     result = ffbin.run_while_growing(cmd + [out], out, encoding=ffbin.ENCODING)
     if result.returncode != 0 or not os.path.isfile(out):
         raise RuntimeError(f"ffmpeg re-encode failed: {result.stderr.strip()}")
@@ -950,6 +966,18 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     _check_picture(out, begins, end - start, encode.fps or source["fps"],
                    encode.audio and source["has_audio"])
     return result.stderr
+
+
+def _timecode(source: dict, first: float) -> list[str]:
+    """ffmpeg's options for the timecode of a clip that begins with the picture at
+    `first`: none where the source has none, or one that is no timecode."""
+    said, fps = source.get("timecode") or "", source.get("fps") or 0
+    if not re.fullmatch(r"\d+:\d+:\d+[:;.]\d+", said) or not round(fps):
+        return []
+    # It belongs to the video's first picture, which can come after the first sound.
+    since = max(0.0, first + source["start_time"] - source["video_start"])
+    # An MKV can name one for each track too, which would be copied as it is.
+    return ["-metadata:s", "timecode=", "-timecode", shift_timecode(said, fps, since)]
 
 
 def shift_timecode(timecode: str, fps: float, seconds: float) -> str:
