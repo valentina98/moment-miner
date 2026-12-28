@@ -255,6 +255,7 @@ def test_timecode_moves_on_by_the_cut_start(tc, fps, seconds, want):
 
 @pytest.mark.parametrize("args, message", [
     (["--crf", "18"], "need --re-encode"),
+    (["--no-audio"], "need --re-encode"),
     (["--re-encode", "--no-smart"], "pick one"),
     (["--re-encode", "--codec", "prores", "--crf", "18"], "prores has no --crf"),
 ])
@@ -264,3 +265,31 @@ def test_settings_that_cannot_apply_stop_before_any_cut(tmp_path, args, message)
     result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "cut",
                                        str(project), *args])
     assert result.exit_code == 2 and message in result.output, result.output
+
+
+@pytest.mark.parametrize("args", [["--no-re-encode"], ["--codec", "prores"]])
+def test_a_quality_from_the_config_does_not_stop_a_cut_that_has_none(tmp_path, args, monkeypatch):
+    from moment_miner import export
+
+    seen = {}
+    monkeypatch.setattr(export, "cut_project",
+                        lambda *a, **kw: (seen.update(kw), ([], [], []))[1])
+    (tmp_path / "config.yaml").write_text("cut:\n  re-encode: true\n  crf: 18\n  no-audio: true\n")
+    project = tmp_path / "p.llc"
+    project.write_text('{"version": 2, "mediaFileName": "v.mp4", "cutSegments": []}')
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path), "cut", str(project), *args])
+    assert "need --re-encode" not in result.output and "no --crf" not in result.output
+    assert seen["encode"] == (None if args == ["--no-re-encode"]
+                              else export.Encode(codec="prores", audio=False))
+
+
+@pytest.mark.parametrize("args, said", [([], True), (["--no-re-encode"], False)])
+def test_a_setting_of_the_config_that_does_not_apply_is_named(tmp_path, args, said, monkeypatch):
+    from moment_miner import export
+
+    monkeypatch.setattr(export, "cut_project", lambda *a, **kw: ([], [], []))
+    (tmp_path / "config.yaml").write_text("cut:\n  size: 640x360\n  no-audio: true\n")
+    project = tmp_path / "p.llc"
+    project.write_text('{"version": 2, "mediaFileName": "v.mp4", "cutSegments": []}')
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path), "cut", str(project), *args])
+    assert ("do not get the size, no-audio of the profile" in result.output) is said, result.output

@@ -96,6 +96,16 @@ A paid command needs an API key and a limit, `--paid-budget-usd`. The key is `AN
 
 `make serve` answers on port 7700: `curl "localhost:7700/search?q=kong+vault&k=5"`. `k` goes up to 100. Only your computer can reach it, with Docker Engine 28 or newer. It asks for no password, so open it to others only in a network you trust: `make serve LISTEN=0.0.0.0`. They then ask by your computer's IP address, not by its name.
 
+## Your own defaults
+
+What you would type every time goes into `config.yaml` in the data folder: which picture model to use, whether to listen for speech, which language is spoken. An example with a description of each choice is [config.yaml](moment_miner/templates/config.yaml):
+
+```bash
+cp moment_miner/templates/config.yaml ~/.mm_data/
+```
+
+On Windows, save it as `config.yaml` in the data folder, which is `%USERPROFILE%\.mm_data` if you did not pick another one. Every command reads it. A model is downloaded only when a command uses it. An option typed on the command line wins, and so does a profile. A switch that is on in the file is turned off with its opposite, which `--help` names, such as `--no-batch`. With `make`, the port of `serve` and who can reach it come from `PORT` and `LISTEN`, not from the file.
+
 ## Profiles
 
 A profile holds the option defaults for one kind of footage. `--profile NAME` (`PROFILE=NAME` with `make`) reads `<data>/profiles/NAME.yaml`, or a profile that ships with the tool, today `parkour`. A path to a `.yaml` file works too. An option typed on the command line wins.
@@ -107,7 +117,7 @@ caption:
   caption-prompt: parkour
 ```
 
-Each section is a command, each key one of its long option names. With `--profile`, `mm search` also searches the caption parts that only this profile asks for, such as the move names of `parkour`. `--profile parkour,mine` or `--profile all` searches the parts of several profiles and sets no option.
+Each section is a command, each key one of its long option names. The section `all` sets the `backend` of all commands at once. With `--profile`, `mm search` also searches the caption parts that only this profile asks for, such as the move names of `parkour`. `--profile parkour,mine` or `--profile all` searches the parts of several profiles and sets no option.
 
 ## What it writes, and where
 
@@ -121,6 +131,7 @@ The first command asks for the data folder, unless `~/.mm_data` is there already
 | captions and marks | `captions.db` |
 | your own caption parts, if you add any | `axes.yaml` ([how](docs/captions.md#what-the-label-carries-and-how-to-change-it)) |
 | labels | `labels.csv` |
+| your own defaults, if you copy them there | `config.yaml` ([how](#your-own-defaults)) |
 | projects, clips, pages and the lists of `mm shorten` and `mm rotate-suggest` | `cuts/<name>_<timestamp>/`, or the folder of `-o` |
 
 - An existing file is never replaced. A name that is taken is skipped and listed at the end.

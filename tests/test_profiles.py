@@ -1,10 +1,11 @@
 import json
+import re
 
 import click
 import pytest
 from click.testing import CliRunner
 
-from moment_miner.cli import _option_names, _profile_section, main
+from moment_miner.cli import _defaults, _option_names, _profile_section, main
 from moment_miner.embeddings.mock import MockBackend
 from moment_miner.profiles import load_profile, profile_names
 from moment_miner.store import SegmentStore
@@ -198,3 +199,172 @@ def test_a_prompt_file_out_of_reach_stops_a_search_and_no_other_command(tmp_path
     assert _mm(data, "status", "--profile", "lost").exit_code == 0
     search = _mm(data, "search", "kong", "--profile", "lost")
     assert search.exit_code == 2 and "/nowhere/lost.txt" in search.output
+
+
+def test_the_example_config_changes_nothing_and_names_real_options():
+    from importlib.resources import files
+
+    import yaml
+
+    text = (files("moment_miner") / "templates" / "config.yaml").read_text()
+    commands = {name: cmd for name, cmd in main.commands.items() if name != "help"}
+    for section, keys in yaml.safe_load(text).items():
+        for name in commands if section == "all" else [section]:
+            ctx = click.Context(commands[name], info_name=name)
+            for key, param in _option_names(commands[name].params).items():
+                if key in keys:
+                    default = next(p for p in commands[name].params if p.name == param).default
+                    assert default == keys[key], (name, key)
+    # The lines that wait for a value of one's own are options too.
+    filled = yaml.safe_load(re.sub(r"^  # ([a-z-]+: \S+)$", r"  \1", text, flags=re.M))
+    assert "speech-language" in filled["index"] and "paid-budget-usd" in filled["caption"]
+    _defaults(ctx, filled)
+
+
+def _config(data_dir, text):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "config.yaml").write_text(text)
+
+
+def test_the_config_applies_to_every_command_a_profile_wins_and_then_what_is_typed(
+        tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_caption_indexed(*a, **kw):
+        seen.update(rate=kw["stills_per_second"], backend=a[1].backend, set=kw["caption_set"])
+        return {"errors": 0, "without_caption": 0, "older_kept": 0}
+
+    monkeypatch.setattr("moment_miner.indexer.caption_indexed", fake_caption_indexed)
+    monkeypatch.setattr("moment_miner.store.SegmentStore.__init__",
+                        lambda self, data_dir, backend: setattr(self, "backend", backend))
+    data = tmp_path / "data"
+    _config(data, "all:\n  backend: mock\ncaption:\n  model: mock\n  stills-per-second: 0.5\n"
+                  "  caption-set: from-config\nindex:\n")
+    _own(data, "sparse", "caption:\n  stills-per-second: 0.25\n")
+    assert _mm(data, "caption", str(tmp_path)).exit_code == 0
+    assert seen == {"rate": 0.5, "backend": "mock", "set": "from-config"}
+    assert _mm(data, "caption", str(tmp_path), "--profile", "sparse").exit_code == 0
+    assert seen == {"rate": 0.25, "backend": "mock", "set": "from-config"}
+    assert _mm(data, "caption", str(tmp_path), "--profile", "sparse", "--backend", "siglip",
+               "--stills-per-second", "2").exit_code == 0
+    assert seen == {"rate": 2.0, "backend": "siglip", "set": "from-config"}
+
+
+@pytest.mark.parametrize("text, message", [
+    ("all:\n  bakend: gemma\n", "section 'all' takes only backend"),
+    # `mm locate` reads frames at this rate, `mm cut` writes them at it.
+    ("all:\n  fps: 10\n", "section 'all' takes only backend"),
+    ("index:\n  strid: 4\n", "has no option strid"),
+    ("backend: gemma\n", "one section per command"),
+    ("all: [\n", "not valid YAML"),
+    ("caption:\n  model: mock\nindex:\ncaption:\n  caption-set: b\n", "caption is there twice"),
+    ("index:\n  asr:\n", "asr has no value"),
+    ("all:\n  backend:\n", "backend has no value"),
+    ("index:\n  skip: [raw, ~]\n", "skip has no value"),
+    ("caption:\n  caption-set: 2024_05\n", "put the value in quotes"),
+    ("search:\n  k: ten\n", "section 'search': k: 'ten' is not a valid integer"),
+    ("search:\n  k: 2.7\n", "k: '2.7' is not a valid integer"),
+    ("caption:\n  paid-budget-usd: yes\n", "paid-budget-usd: 'True' is not a valid float"),
+    # `false` would mean --moving, and nothing that is typed takes either back.
+    ("search:\n  static: false\n", "has no option static"),
+    ("index:\n  help: true\n", "has no option help"),
+])
+def test_a_wrong_config_stops_a_command_and_names_the_file(tmp_path, text, message):
+    _config(tmp_path / "data", text)
+    result = _mm(tmp_path / "data", "status")
+    assert result.exit_code == 1 and message in result.output, result.output
+    assert f"{tmp_path / 'data' / 'config.yaml'}: " in result.output
+    assert _mm(tmp_path / "data", "status", "--help").exit_code == 0
+
+
+@pytest.mark.parametrize("wrong", ["link", "folder"])
+def test_a_config_that_cannot_be_read_stops_a_command(tmp_path, wrong):
+    data = tmp_path / "data"
+    data.mkdir()
+    if wrong == "folder":
+        (data / "config.yaml").mkdir()
+    else:
+        try:
+            (data / "config.yaml").symlink_to(tmp_path / "elsewhere.yaml")
+        except OSError:
+            pytest.skip("Windows makes links only for an administrator")
+    result = _mm(data, "status")
+    assert result.exit_code == 1 and f"{data / 'config.yaml'}: " in result.output, result.output
+
+
+def test_a_path_in_the_config_out_of_reach_leaves_a_typed_one_alone(tmp_path):
+    ctx = click.Context(main.commands["search"], info_name="search")
+    assert _defaults(ctx, {"search": {"output": "/nowhere/x"}}) == {"output": "/nowhere/x"}
+
+
+def test_the_command_own_sections_win_over_the_one_for_all(tmp_path):
+    ctx = click.Context(main.commands["process"], info_name="process")
+    # The captions go into the index that `index` names.
+    written = {"all": {"backend": "gemma"}, "index": {"backend": "siglip"},
+               "caption": {"yes": True, "model": "mock", "backend": "gemma"}}
+    assert _defaults(ctx, written) == {"backend": "siglip", "model": "mock"}
+    assert _defaults(ctx, {"all": {"backend": "gemma"}}) == {"backend": "gemma"}
+    assert _defaults(ctx, {"all": {"backend": "gemma"}, "caption": {"backend": "siglip"}}) == {
+        "backend": "gemma"}
+    ctx = click.Context(main.commands["shorten"], info_name="shorten")
+    assert _defaults(ctx, {"all": {"backend": "gemma"}}) == {}
+
+
+def test_a_prompt_of_the_config_out_of_reach_stops_no_search(tmp_path):
+    data = tmp_path / "data"
+    _config(data, "all:\n  backend: mock\ncaption:\n  caption-prompt: /nowhere/lost.txt\n")
+    SegmentStore(data, "mock").add([{
+        "id": "a:0.0", "video_id": "a", "path": "/videos/a.mp4", "t0": 0.0, "t1": 8.0, "text": "",
+        "vector": MockBackend().embed_text(["kong"])[0], "motion": 0.5}])
+    result = _mm(data, "search", "kong")
+    assert result.exit_code == 0, result.output
+    assert "without the parts that config.yaml adds" in result.output
+    assert "/nowhere/lost.txt" in result.output
+
+
+def _defaults_of(data_dir, command, profile):
+    from moment_miner.cli import _profile
+
+    ctx = click.Context(main.commands[command], info_name=command, obj=data_dir)
+    _profile(ctx, None, profile)
+    return ctx.default_map
+
+
+def test_a_profile_adds_to_the_videos_that_the_config_protects(tmp_path):
+    _config(tmp_path, "shorten:\n  protect: [wedding*]\n")
+    _own(tmp_path, "trip", "shorten:\n  protect: '*-final*'\n")
+    _own(tmp_path, "plain", "shorten: {}\n")
+    assert _defaults_of(tmp_path, "shorten", "trip") == {"protect": ["wedding*", "*-final*"]}
+    assert _defaults_of(tmp_path, "shorten", "plain") == {"protect": ["wedding*"]}
+
+
+def test_a_profile_takes_back_a_list_of_the_config_with_an_empty_one(tmp_path):
+    _config(tmp_path, "index:\n  skip: [raw]\n")
+    _own(tmp_path, "whole", "index:\n  skip: []\n")
+    _own(tmp_path, "commented", "index:\n  skip:\n  #  - raw\n")
+    assert _defaults_of(tmp_path, "index", "whole") == {"skip": []}
+    assert _defaults_of(tmp_path, "index", "commented") == {"skip": ["raw"]}
+
+
+def test_a_profile_takes_back_what_stops_process(tmp_path):
+    _config(tmp_path, "caption:\n  only-marked: true\n")
+    _own(tmp_path, "full", "caption:\n  only-marked: false\n")
+    with pytest.raises(click.UsageError, match="captions every segment"):
+        _defaults_of(tmp_path, "process", None)
+    assert _defaults_of(tmp_path, "process", "full") == {"only_marked": False}
+
+
+def test_every_switch_can_be_turned_off_on_the_command_line():
+    """`config.yaml` applies to every run, so what is on there needs an off."""
+    lacks = [(name, p.name) for name, cmd in main.commands.items() for p in cmd.params
+             if isinstance(p, click.Option) and p.is_bool_flag and not p.secondary_opts
+             and p.name != "help"]
+    assert lacks == []
+
+
+def test_a_search_reads_the_axes_of_the_config_and_of_the_profile(tmp_path):
+    from moment_miner.cli import SEARCHED_AXES, _profile
+
+    _config(tmp_path, "caption:\n  caption-prompt: parkour\n")
+    ctx = click.Context(main.commands["search"], info_name="search", obj=tmp_path)
+    assert _profile(ctx, None, None) is None and ctx.meta[SEARCHED_AXES] == ("move",)
