@@ -116,11 +116,19 @@ class Batches:
                 f"--model {model} --paid-budget-usd USD`, with the other options of that run, "
                 "such as --caption-prompt or --only-marked")
 
+    def _bought_any(self) -> bool:
+        # The table is made by the first purchase: a pass that buys nothing may
+        # have a captions.db it cannot write.
+        return self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'batched'").fetchone() is not None
+
+    def sets(self) -> list[str]:
+        """Every caption set with captions on the way."""
+        return [r[0] for r in self.conn.execute(
+            "SELECT DISTINCT caption_set FROM batched ORDER BY caption_set")] if self._bought_any() else []
+
     def rows(self, batch: str | None = None) -> list:
-        # Made by the first purchase: a pass that buys nothing may have a
-        # captions.db it cannot write.
-        if not self.conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE name = 'batched'").fetchone():
+        if not self._bought_any():
             return []
         query, args = "SELECT * FROM batched WHERE caption_set = ?", [self.cache.caption_set]
         if batch:

@@ -1883,7 +1883,8 @@ def serve(data_dir, host, port, backend):
                    "cannot be read.")
 @click.pass_obj
 def status(data_dir, show_errors):
-    """Index statistics and the caption sets in the cache."""
+    """Index statistics, the caption sets in the cache and the captions on the way."""
+    from .batches import Batches
     from .captions import CAPTIONS_DB, CaptionCache
 
     manifest = Manifest(data_dir / "manifest.db")
@@ -1904,6 +1905,15 @@ def status(data_dir, show_errors):
                        + (", read by search" if name == cache.search_set else ""))
         if sets and cache.search_set not in sets:
             click.echo(f"captions: none in set {cache.search_set!r}, read by search")
+        for name in Batches(cache).sets():
+            batches = Batches(CaptionCache(data_dir, name))
+            command = f"`mm caption FOLDER --batch{batches.cache.option} --paid-budget-usd USD`"
+            unsure = len(batches.unconfirmed())
+            if n := len(batches.on_the_way()) - unsure:
+                click.echo(f"captions: {n} on the way for set {name!r}: {command} fetches them")
+            if unsure:
+                click.echo(f"captions: {unsure} may be on the way for set {name!r}: {command} "
+                           "says what to do")
         if cache.coming_set:
             click.echo(f"`mm caption-use {cache.coming_set}` has not finished: search finds "
                        "captions of two sets. Run it again if it was stopped.")
