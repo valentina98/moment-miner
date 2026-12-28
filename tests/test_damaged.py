@@ -45,7 +45,7 @@ def videos(tmp_path_factory):
 @pytest.mark.parametrize("way", WAYS)
 def test_a_clip_across_a_damaged_place_is_refused(videos, tmp_path, way, suffix):
     if way == "default":
-        pytest.importorskip("smartcut")
+        pytest.importorskip("av")
     video = str(videos / f"plain_damaged{suffix}")
     with pytest.raises(RuntimeError):
         export_clip(video, 3.0, 7.0, str(tmp_path / f"across{suffix}"), **WAYS[way])
@@ -66,7 +66,7 @@ def test_a_clip_across_a_damaged_place_is_refused(videos, tmp_path, way, suffix)
 @pytest.mark.parametrize("way", WAYS)
 def test_a_picture_that_is_held_is_no_damage(videos, tmp_path, way, suffix):
     if way == "default":
-        pytest.importorskip("smartcut")
+        pytest.importorskip("av")
     export_clip(str(videos / f"held{suffix}"), 3.0, 7.0, str(tmp_path / f"clip{suffix}"),
                 **WAYS[way])
 
@@ -104,7 +104,7 @@ def test_a_trimmed_video_that_begins_with_a_held_picture_is_whole(tmp_path, suff
 @pytest.mark.parametrize("way", WAYS)
 def test_a_seek_behind_the_keyframe_is_no_damage(videos, tmp_path, way):
     if way == "default":
-        pytest.importorskip("smartcut")
+        pytest.importorskip("av")
     export_clip(str(videos / "plain.ts"), 2.5, 4.0, str(tmp_path / "clip.ts"), **WAYS[way])
 
 
@@ -136,7 +136,7 @@ def test_the_message_names_the_place_and_the_way_out(videos, tmp_path):
 
 
 def test_a_joined_video_is_refused_as_well(videos, tmp_path):
-    pytest.importorskip("smartcut")
+    pytest.importorskip("av")
     project = videos / "joined.llc"
     write_project(project, str(videos / "plain_damaged.mkv"),
                   [{"start": 0.5, "end": 1.5, "name": ""}, {"start": 3.0, "end": 7.0, "name": ""}])

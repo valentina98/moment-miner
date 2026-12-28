@@ -31,8 +31,8 @@ rank = ["laya>=0.1"]
 siglip = ["torch>=2.2", "transformers>=4.49", "pillow>=10.0"]
 # `mm index --backend gemma`; torchvision prepares its pictures.
 gemma = ["torch>=2.2", "torchvision", "transformers>=5.27", "pillow>=10.0"]
-# Pinned: smartcut was deprecated 2026-02 and PyAV is an exact pin of its own.
-smartcut = ["smartcut==1.7"]
+# For `moment_miner/smartcut/`. Pinned: its cuts are tested with this version only.
+smartcut = ["av==16.0.1"]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
@@ -42,7 +42,7 @@ mm = "moment_miner.cli:main"
 include = ["moment_miner*"]
 
 [tool.setuptools.package-data]
-moment_miner = ["templates/*.csv", "templates/*.html", "templates/*.txt", "templates/*.yaml"]
+moment_miner = ["templates/*.csv", "templates/*.html", "templates/*.txt", "templates/*.yaml", "smartcut/LICENSE"]
 
 # Pyright resolves imports from this venv (types only — dev still runs in Docker).
 # Needed because the dir is `venv/`, not the `.venv/` Pyright auto-detects.
