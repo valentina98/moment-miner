@@ -1,7 +1,7 @@
 IMAGE   ?= moment-miner
 VIDEOS  ?= examples
 Q        ?=
-K        ?= 10
+K        ?=
 # Where `search` writes its projects and `cut` its clips, any host folder, a
 # footage folder included [default: DATA/cuts/<name>_<time>/].
 OUT      ?=
@@ -169,7 +169,7 @@ rotate: image
 # Examples in ARGS take the place of the words, so then only a Q typed on the
 # command line is passed on, for mm to refuse both together.
 search: image
-	$(if $(findstring --rerank,$(ARGS))$(PROFILE),$(RUN),$(RUN_NO_KEYS)) $(IMAGE) search $(if $(findstring --example,$(ARGS)),$(if $(filter command,$(origin Q)),"$(Q)"),"$(Q)") -k $(K) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
+	$(if $(findstring --rerank,$(ARGS))$(PROFILE)$(if $(filter /%,$(DATA)),$(wildcard $(DATA)/config.yaml),volume),$(RUN),$(RUN_NO_KEYS)) $(IMAGE) search $(if $(findstring --example,$(ARGS)),$(if $(filter command,$(origin Q)),"$(Q)"),"$(Q)") $(if $(K),-k $(K)) $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
 
 cut: image
 	@test -n "$(PROJECT)" || { echo "name the project: make cut PROJECT=<path to a .llc file>"; exit 1; }
@@ -198,7 +198,7 @@ prune: image
 # Keys only for the hosted ranker.
 probe: image
 	@test -f "$(PROMPTS)" || { echo "no prompts file at $(PROMPTS) -- write one, or pass PROMPTS=<path>"; exit 1; }
-	$(call no_space,PROMPTS)$(if $(filter jev,$(RANKER)),$(RUN) $(ASK),$(RUN_NO_KEYS)) -v "$(abspath $(PROMPTS))":/prompts.txt:ro $(IMAGE) probe /prompts.txt --axis $(AXIS) --ranker $(RANKER) -k $(K) $(PROFILE_OPT) $(ARGS)
+	$(call no_space,PROMPTS)$(if $(filter jev,$(RANKER)),$(RUN) $(ASK),$(RUN_NO_KEYS)) -v "$(abspath $(PROMPTS))":/prompts.txt:ro $(IMAGE) probe /prompts.txt --axis $(AXIS) --ranker $(RANKER) -k $(or $(K),10) $(PROFILE_OPT) $(ARGS)
 
 serve: image
 	$(RUN_NO_KEYS) -p $(or $(strip $(LISTEN)),127.0.0.1):$(PORT):$(PORT) $(IMAGE) serve --host 0.0.0.0 --port $(PORT) $(PROFILE_OPT) $(ARGS)

@@ -1,0 +1,51 @@
+# What Moment Miner does when you type no option. Copy this file into your data folder,
+# next to `manifest.db`, and change it there:
+#
+#     cp moment_miner/templates/config.yaml ~/.mm_data/
+#
+# As it stands it changes nothing: every value is the one built in. An option you type
+# wins over this file, and so does a profile. `mm COMMAND --help` lists the options, and
+# each can stand here, without its dashes, under its command. API keys never go in here.
+#
+# A model is downloaded when a command first uses it, so one you do not name takes no space.
+
+# For every command that uses it.
+all:
+  # The picture model, which finds moments by what can be seen.
+  #   siglip: runs on any computer. 1.5 GB to download, about 3 GB of memory.
+  #   gemma:  finds a little more, but needs a graphics card: without one it takes minutes
+  #           for a few seconds of video. 1.5 GB to download. With `make`, add
+  #           GPUS=--gpus=all to every command.
+  # Each keeps an index of its own, so you can try both: change this line and run
+  # `mm index` again. The index of the other one stays.
+  backend: siglip
+
+# These two look at single pictures and need no index. Only siglip has been tested for it.
+locate:
+  backend: siglip
+rotate-suggest:
+  backend: siglip
+
+index:
+  # Speech recognition, which finds moments by what is said. `false` saves time, a
+  # download of 0.5 GB and 1 GB of memory, for videos in which nobody speaks.
+  asr: true
+  # The Whisper model for it: tiny, base, small, medium or large-v3. A larger one
+  # understands more and is slower. Only small has been tested here.
+  asr-model: small
+  # The language that is spoken. Without it, it is guessed for each video.
+  # speech-language: en
+
+caption:
+  # Descriptions of each part of a video, for more exact searches. They are bought from
+  # a company that gets still pictures of your videos, and only with a budget.
+  #   claude-haiku-5-5: Anthropic, needs ANTHROPIC_API_KEY.
+  #   gpt-6-luna:       OpenAI, needs OPENAI_API_KEY.
+  model: claude-haiku-5-5
+  # The most one run may spend, in dollars. Every run still asks before it buys,
+  # unless `yes: true` stands here too.
+  # paid-budget-usd: 2
+
+mark:
+  # The model that looks for the parts in which nothing is going on: the same choice.
+  model: claude-haiku-5-5

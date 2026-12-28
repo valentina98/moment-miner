@@ -35,7 +35,10 @@ from .timefmt import fmt_ts, parse_ts
                    "folder works, a footage folder included.")
 @click.pass_context
 def main(ctx, data_dir):
-    """Moment Miner: search large video archives, cut lossless clips."""
+    """Moment Miner: search large video archives, cut lossless clips.
+
+    Options that you would type every time go into config.yaml in the data folder.
+    """
     # Into a file or a pipe Windows writes its old character set, which has no
     # place for most of the letters that names of videos can have.
     for stream in (sys.stdout, sys.stderr):
@@ -143,7 +146,7 @@ def help_cmd(ctx, command):
               help="Language spoken in the videos, such as `en` or `bg`. Without it, "
                    "it is guessed for each video, which goes wrong with short or "
                    "noisy sound.")
-@click.option("--reindex", is_flag=True,
+@click.option("--reindex/--no-reindex", is_flag=True,
               help="Re-process videos even if already indexed.")
 @click.option("--estimate/--no-estimate", default=True, show_default=True,
               help="Print an ETA first. The first run on a machine measures its "
@@ -157,7 +160,7 @@ def help_cmd(ctx, command):
               help="Leave out videos longer than SECONDS in this run. They stay "
                    "pending, so a run without the limit indexes them; a video "
                    "already indexed stays in the index.")
-@click.option("--yes", is_flag=True,
+@click.option("--yes/--no-yes", is_flag=True,
               help="Do not ask before indexing videos again for another model, "
                    "segment length or stride, or before adding speech to videos "
                    "indexed without it.")
@@ -712,7 +715,7 @@ def _report_stale_elsewhere(manifest, settings, folder):
                    f"({reason}); `mm index` on their folder updates them")
 
 
-_yes_option = click.option("--yes", is_flag=True,
+_yes_option = click.option("--yes/--no-yes", is_flag=True,
                            help="Do not ask before a paid run; --paid-budget-usd still holds.")
 
 
@@ -752,12 +755,12 @@ def _frame_size(ctx, param, value):
                    "about width x height / 750 input tokens (~300 for a 16:9 "
                    "still, at most 640 px on its long side), the dominant cost "
                    "of a caption pass.")
-@click.option("--force", is_flag=True,
+@click.option("--force/--no-force", is_flag=True,
               help="Caption again even where the cache already has one.")
-@click.option("--only-marked", is_flag=True,
+@click.option("--only-marked/--no-only-marked", is_flag=True,
               help="Leave out the segments `mm mark` marked not important; a "
                    "segment without a mark is still captioned.")
-@click.option("--batch", is_flag=True,
+@click.option("--batch/--no-batch", is_flag=True,
               help="Buy the captions in Anthropic's message batches: half the "
                    "price, mostly within an hour, 24 at the latest. A run that "
                    "is stopped finds its batches when it is started again.")
@@ -873,7 +876,7 @@ _BOTH = [*(p for p in index.params if p.name not in ("estimate", "yes")),
 
 
 @main.command(params=_BOTH, epilog="Caption prompts: " + ", ".join(_prompt_names()))
-@click.option("--yes", is_flag=True,
+@click.option("--yes/--no-yes", is_flag=True,
               help="Do not ask at the start; --paid-budget-usd still holds.")
 @click.pass_obj
 def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
@@ -1030,7 +1033,7 @@ def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
                    "USD; the last one can pass it. Without it nothing is bought.")
 @click.option("--backend", default="siglip", show_default=True,
               help="Which index to mark. The embedding model is not loaded.")
-@click.option("--force", is_flag=True,
+@click.option("--force/--no-force", is_flag=True,
               help="Ask again for a video that was marked before.")
 @click.option("--footage", default="", metavar="TEXT",
               help="What kind of video it is, for the question the model gets, "
@@ -1202,7 +1205,7 @@ def _caption_set(data_dir, caption_set, may_be_empty=False):
               callback=lambda c, p, v: None if v is None else _set_name(c, p, v),
               help="Delete this whole set of captions instead, for example those "
                    "of a model that turned out worse.")
-@click.option("--yes", is_flag=True, help="Delete without asking.")
+@click.option("--yes/--no-yes", is_flag=True, help="Delete without asking.")
 @click.pass_obj
 def caption_drop(data_dir, axis, caption_set, yes):
     """Delete AXIS, a caption part no longer in use, from every caption set,
@@ -1279,7 +1282,7 @@ class _WithParts(click.Command):
                    "Repeatable.")
 @click.option("-k", default=10, show_default=True, type=click.IntRange(min=1), help="Max results.")
 @click.option("--backend", default="siglip", show_default=True)
-@click.option("--json", "as_json", is_flag=True,
+@click.option("--json/--no-json", "as_json", is_flag=True,
               help="Print the hits as JSON; the project paths go to stderr.")
 @click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
               help="Folder for the LosslessCut projects "
@@ -1424,11 +1427,11 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
               help="Frame-accurate cuts, recoding only the frames between each "
                    "cut and its nearest keyframe. --no-smart copies without "
                    "recoding and starts at the keyframe before (up to ~1 s early).")
-@click.option("--join", is_flag=True,
+@click.option("--join/--no-join", is_flag=True,
               help="Write one video per project, <project>.<ext>, that holds all its "
                    "segments one after the other, instead of a clip for each. "
                    "<project>-joined.<ext> when the source itself has that name.")
-@click.option("--re-encode", "re_encode", is_flag=True,
+@click.option("--re-encode/--no-re-encode", "re_encode", is_flag=True,
               help="Encode each whole clip again, exact at both ends. Every "
                    "setting below defaults to the source's own; timecode and "
                    "creation time are kept.")
@@ -1443,7 +1446,7 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
                    "source's bitrate. Not for prores.")
 @click.option("--fps", default=None, type=click.FloatRange(min=0, min_open=True), callback=_finite,
               help="With --re-encode: frame rate.")
-@click.option("--no-audio", "no_audio", is_flag=True, help="With --re-encode: drop the sound.")
+@click.option("--no-audio/--audio", "no_audio", is_flag=True, help="With --re-encode: drop the sound.")
 @click.pass_obj
 def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fps, no_audio):
     """Cut every segment of each LosslessCut PROJECT (.llc) into a clip,
@@ -1454,17 +1457,29 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
     from .export import Encode, NameTaken, cut_project, join_project
 
     if join and (re_encode or not smart):
-        raise click.UsageError("--join cuts at the exact frames without encoding the whole video; "
-                               "leave out --re-encode and --no-smart")
+        raise click.UsageError(
+            "--join cuts at the exact frames without encoding the whole video; leave out --re-encode "
+            "and --no-smart. What a profile or config.yaml sets is turned off with --no-join, "
+            "--no-re-encode or --smart")
     encode = None
     if re_encode:
         if not smart:
-            raise click.UsageError("--re-encode and --no-smart are two different cuts; pick one")
+            raise click.UsageError(
+                "--re-encode and --no-smart are two different cuts; pick one. What a profile or "
+                "config.yaml sets is turned off with --no-re-encode or --smart")
         if codec == "prores" and crf is not None:
-            raise click.UsageError("prores has no --crf; leave it out")
+            if _typed("crf"):
+                raise click.UsageError("prores has no --crf; leave it out")
+            crf = None
         encode = Encode(size=size, codec=codec, crf=crf, fps=fps, audio=not no_audio)
-    elif any(v not in (None, False) for v in (size, codec, crf, fps, no_audio)):
-        raise click.UsageError("--size, --codec, --crf, --fps and --no-audio need --re-encode")
+    elif unused := [n for n, v in (("size", size), ("codec", codec), ("crf", crf), ("fps", fps),
+                                   ("no_audio", no_audio or None)) if v is not None]:
+        if any(map(_typed, unused)):
+            raise click.UsageError("--size, --codec, --crf, --fps and --no-audio need --re-encode")
+        if not _typed("re_encode"):
+            click.echo("these clips are not encoded again, so they do not get the "
+                       f"{', '.join(unused).replace('_', '-')} of the profile or config.yaml: "
+                       "only --re-encode applies it", err=True)
     if output:
         guard.output(output)
     try:
@@ -1806,7 +1821,7 @@ def serve(data_dir, host, port, backend):
 
 
 @main.command()
-@click.option("--errors", "show_errors", is_flag=True,
+@click.option("--errors/--no-errors", "show_errors", is_flag=True,
               help="List files that failed to index or whose speech did, with the "
                    "error, and those that break off part-way, with the time from which they "
                    "cannot be read.")
@@ -1849,15 +1864,19 @@ def status(data_dir, show_errors):
 
 
 @main.command()
-def models():
+@click.pass_obj
+def models(data_dir):
     """Show the default model of each step, what it needs, and whether it runs here.
 
     Loads no model, downloads nothing and spends nothing.
     """
     from .calibrate import machine_key
     from .models import MODELS, downloaded, memory_gb, missing
+    from .profiles import CONFIG
 
     click.echo(f"this machine: {machine_key()}, {memory_gb():.1f} GB of memory")
+    if os.path.lexists(data_dir / CONFIG):
+        click.echo(f"below are the built-in defaults; {on_host(data_dir / CONFIG)} can name others")
     for m in MODELS:
         runs = "yes"
         if m.key:
@@ -1932,6 +1951,13 @@ def rotate_suggest(data_dir, folder, output, backend):
         raise click.ClickException("\n  ".join([f"{len(failed)} video(s) could not be read:", *failed]))
 
 
+def _typed(name: str) -> bool:
+    """Whether an option was typed, and does not come from a profile or
+    config.yaml, which say how to do a thing whenever it is done."""
+    return (click.get_current_context().get_parameter_source(name)
+            is click.core.ParameterSource.COMMANDLINE)
+
+
 @main.command()
 @click.argument("target", metavar="LIST|VIDEO", type=UserPath(exists=True, dir_okay=False))
 @click.option("--by", type=click.Choice(["0", "90", "180", "270"]),
@@ -1980,7 +2006,7 @@ def rotate(data_dir, target, by):
 
 @main.command()
 @click.argument("folder", required=False, type=UserPath(file_okay=False))
-@click.option("--yes", is_flag=True, help="Remove them without asking.")
+@click.option("--yes/--no-yes", is_flag=True, help="Remove them without asking.")
 @click.pass_obj
 def prune(data_dir, folder, yes):
     """Remove indexed videos whose file is gone, after asking.
@@ -2224,62 +2250,103 @@ SEARCHED_AXES = "moment_miner.searched_axes"
 
 
 def _profile(ctx, param, value):
-    """Make the profile's section for this command the defaults of its options.
+    """Make the sections for this command, in the data folder's config.yaml and
+    then in the profile, the defaults of its options.
 
-    Eager, so it runs before the other options are read: the profile's value
-    then fills any option the command line leaves out.
+    Eager, so it runs before the other options are read: the value written
+    there then fills any option the command line leaves out.
     """
-    if value is None:
-        return None
     from .axes import DEFAULT_PROMPT, Axes
-    from .profiles import all_profile_names, load_profile
+    from .profiles import CONFIG, all_profile_names, load_config, load_profile
 
+    try:
+        config = load_config(ctx.obj)
+        defaults = _defaults(ctx, config)
+    except (ValueError, OSError) as e:
+        raise click.ClickException(f"{on_host(ctx.obj / CONFIG)}: {e}") from e
+    if value is None and not config:
+        return None
     # Only a search needs the axes, and they are read from the profile's
     # caption prompt: a prompt file out of reach must not stop `mm status`.
     profile_axes = (Axes(ctx.obj).profile_axes if ctx.info_name in SEARCHES
                     else lambda prompt: ())
+    def prompt_of(sections):
+        return sections.get("caption", {}).get("caption-prompt", DEFAULT_PROMPT)
+
+    try:
+        config_axes = profile_axes(prompt_of(config))
+    except (ValueError, OSError) as e:
+        # Nobody named the file for this run, so the search goes on.
+        click.echo(f"captions are searched without the parts that {CONFIG} adds: {e}", err=True)
+        config_axes = ()
     names = (all_profile_names(ctx.obj) if value == "all"
-             else [n for n in value.split(",") if n])
-    defaults, axes = {}, []
+             else [n for n in (value or "").split(",") if n])
     try:
         # Two profiles' defaults can disagree, so several profiles, or `all`,
         # add their axes to the search and set no option.
         one = value != "all" and len(names) == 1
-        if not one and ctx.info_name not in SEARCHES:
+        if value is not None and not one and ctx.info_name not in SEARCHES:
             raise ValueError(f"`mm {ctx.info_name}` takes one profile; only "
                              f"{', '.join(SEARCHES)} take several, or `all`")
-        for name in names:
-            profile = load_profile(name, ctx.obj)
-            sections = {cmd: _profile_section(ctx, cmd, keys) for cmd, keys in profile.items()}
-            if one:
-                if ctx.info_name in SECTIONS and sections.get("caption", {}).get("only_marked"):
-                    raise ValueError(
-                        f"`mm {ctx.info_name}` captions every segment, but profile {name!r} has "
-                        "`only-marked: true`: run `mm index`, `mm mark` and `mm caption` instead")
-                for cmd in SECTIONS.get(ctx.info_name, ()):
-                    # A yes to one of them is none to all that this one does.
-                    defaults.update({k: v for k, v in sections.get(cmd, {}).items() if k != "yes"})
-                defaults.update(sections.get(ctx.info_name, {}))
-            axes += profile_axes(
-                (profile.get("caption") or {}).get("caption-prompt", DEFAULT_PROMPT))
+        profiles = [load_profile(name, ctx.obj) for name in names]
+        own = [_defaults(ctx, p) for p in profiles]
+        if one:
+            # A profile that protects more videos must not give the others free.
+            protect = [*(defaults.get("protect") or ()), *(own[0].get("protect") or ())]
+            defaults.update(own[0], **({"protect": protect} if protect else {}))
+        axes = [axis for p in profiles for axis in profile_axes(prompt_of(p))]
     except (ValueError, OSError) as e:
         raise click.BadParameter(str(e), ctx, param) from e
+    if ctx.info_name in SECTIONS and defaults.get("only_marked"):
+        raise click.UsageError(
+            f"`mm {ctx.info_name}` captions every segment, but `only-marked: true` is set in the "
+            f"profile or in {CONFIG}: run `mm index`, `mm mark` and `mm caption` instead")
     ctx.default_map = defaults
-    ctx.meta[SEARCHED_AXES] = tuple(dict.fromkeys(axes))
+    ctx.meta[SEARCHED_AXES] = tuple(dict.fromkeys([*config_axes, *axes]))
     return value
+
+
+def _defaults(ctx, written: dict[str, dict]) -> dict:
+    """What a profile or config.yaml sets for this command, its parameter names -> values."""
+    from .profiles import ALL
+
+    sections = {cmd: _profile_section(ctx, cmd, keys) for cmd, keys in written.items() if cmd != ALL}
+    everywhere = written.get(ALL, {})
+    if everywhere.keys() - {"backend"}:
+        raise ValueError(f"section {ALL!r} takes only backend: another option can mean something "
+                         "else in another command, so it goes under each command's own name")
+    _check_filled(ALL, everywhere)
+    defaults = (_profile_section(ctx, ctx.info_name, everywhere)
+                if "backend" in _option_names(ctx.command.params) else {})
+    # Where two of them differ, the first counts, and the model is always that of the
+    # index: captions go into the one that this command makes.
+    for cmd in reversed(SECTIONS.get(ctx.info_name, ())):
+        # A yes to one of them is none to all that this one does.
+        defaults.update({k: v for k, v in sections.get(cmd, {}).items()
+                         if k != "yes" and (cmd, k) != ("caption", "backend")})
+    return {**defaults, **sections.get(ctx.info_name, {})}
 
 
 def _option_names(params) -> dict[str, str]:
     """A command's long option names, as a profile writes them -> parameter names.
-    The examples of a search are what one search looks for, no setting."""
+    The examples of a search and `--static` are what one search looks for, no setting."""
     return {max(p.opts, key=len).lstrip("-"): p.name for p in params
-            if isinstance(p, click.Option) and p.name not in ("profile", "help", "examples")}
+            if isinstance(p, click.Option)
+            and not {"--profile", "--help", "--example", "--static"} & set(p.opts)}
+
+
+def _check_filled(section: str, keys: dict) -> None:
+    """An empty `asr:` would turn speech off, and an empty `k:` end in a traceback."""
+    empty = sorted(str(k) for k, v in keys.items() if v is None or isinstance(v, list) and None in v)
+    if empty:
+        raise ValueError(f"section {section!r}: {', '.join(empty)} has no value; write one, or "
+                         "take the line out")
 
 
 def _profile_section(ctx, command: str, keys: dict) -> dict:
     cmd = main.commands.get(command)
     if cmd is None or command == "help":
-        raise ValueError(f"profile section {command!r} is not a command; sections are "
+        raise ValueError(f"section {command!r} is not a command; sections are all, "
                          + ", ".join(n for n in sorted(main.commands) if n != "help"))
     params = cmd.get_params(ctx)
     names = _option_names(params)
@@ -2287,21 +2354,31 @@ def _profile_section(ctx, command: str, keys: dict) -> dict:
     keys = {"yes" if k is True else str(k): v for k, v in keys.items()}
     unknown = sorted(set(keys) - set(names))
     if unknown:
-        raise ValueError(f"profile section {command!r} has no option {', '.join(unknown)}; "
+        raise ValueError(f"section {command!r} has no option {', '.join(unknown)}; "
                          f"its options are {', '.join(sorted(names))}")
+    options = {p.name: p for p in params}
     lists = sorted(k for k, v in keys.items() if isinstance(v, (list, dict)) and not
-                   next(p for p in params if p.name == names[k]).multiple)
+                   options[names[k]].multiple)
     if lists:
         # click would turn the list into its Python text.
-        raise ValueError(f"profile section {command!r}: {', '.join(lists)} takes one value, "
+        raise ValueError(f"section {command!r}: {', '.join(lists)} takes one value, "
                          "not a list")
     many = {p.name for p in params if p.multiple}
+    # A list of which every line is commented out sets nothing.
+    keys = {k: v for k, v in keys.items() if v is not None or names[k] not in many}
+    _check_filled(command, keys)
     for k, v in keys.items():
         for x in v if isinstance(v, list) else [v]:
             # YAML reads 2024_05 as the number 202405, so the text is lost here.
-            if names[k] in many and v is not None and not isinstance(x, str):
-                raise ValueError(f"profile section {command!r}: {k} holds {x!r}, which is no "
+            if (names[k] in many or k == "caption-set") and not isinstance(x, str):
+                raise ValueError(f"section {command!r}: {k} holds {x!r}, which is no "
                                  "text; put the value in quotes")
+            # A path can be out of reach today, and another one be typed.
+            if not isinstance(kind := options[names[k]].type, click.Path):
+                try:
+                    kind.convert(str(x), options[names[k]], ctx)  # as if it were typed
+                except click.BadParameter as e:
+                    raise ValueError(f"section {command!r}: {k}: {e.message}") from e
     # One value for a repeatable option: click would take a string's letters.
     return {names[k]: [v] if names[k] in many and isinstance(v, str) else v
             for k, v in keys.items()}
