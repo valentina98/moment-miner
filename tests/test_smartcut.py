@@ -609,6 +609,20 @@ def test_a_cut_through_open_gops_keeps_every_frame(tmp_path, name, options):
 
 
 @requires_ffmpeg
+def test_a_clip_shows_the_frames_stored_behind_its_first_keyframe(tmp_path):
+    """As a Canon camera stores them: frame 30 is the keyframe, 27 to 29 are stored behind
+    it and do not need the frames before, so all are copied."""
+    video = _made(tmp_path, "a.mp4", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+                  "keyint=30:min-keyint=30:scenecut=0:b-adapt=0:b-pyramid=0:open-gop=0:radl=3:"
+                  "log-level=error")
+    start = _frame_times(video)[27] - 0.02  # between two frames, so nothing is shown at once
+    out, _, _ = export_clip(str(video), start, start + 2, str(tmp_path / "clip.mp4"))
+    assert _closest(_frames(out), _frames(video)) == list(range(27, 77))
+    assert probe(out)["start_time"] == pytest.approx(0.02, abs=0.002)
+    assert probe(out)["video_duration"] == pytest.approx(50 / probe(video)["fps"], abs=0.002)
+
+
+@requires_ffmpeg
 @pytest.mark.usefixtures("in_this_process")
 @pytest.mark.parametrize("first, last, encoded", [(0, 80, [3]), (35, 100, [1, 2, 3])])
 def test_an_open_gop_is_copied_only_behind_the_one_before(

@@ -24,6 +24,8 @@ COLORS = ("color_range", "color_primaries", "color_trc", "colorspace")
 # Near-lossless. The newer codecs need less for the same picture.
 CRF = {"hevc": 7, "av1": 7, "vp9": 7}
 CRF_OTHERS = 3
+# Stands for the decode time of the last packet before there is one.
+NOTHING_WRITTEN = -100_000_000
 
 
 @dataclass
@@ -255,7 +257,8 @@ class VideoCutter:
         assert self.out_stream.time_base is not None, "Output stream must have a time_base"
         self.out_time_base: Fraction = self.out_stream.time_base
 
-        self.last_dts = -100_000_000
+        self.last_dts = NOTHING_WRITTEN
+        self.is_mp4_or_mov = output_av_container.format.name in ("mp4", "mov", "ipod")
 
         self.segment_start_in_output = 0
 
@@ -522,6 +525,17 @@ class VideoCutter:
             self.is_first_remuxed_segment = False
 
         self.segment_start_in_output += cut_segment.end_time - cut_segment.start_time
+
+        # FFmpeg lets an MP4 begin with its first stored picture. One that is stored
+        # later and shown before it is hidden, unless it is decoded at 0 or earlier.
+        if packets and self.is_mp4_or_mov and self.last_dts == NOTHING_WRITTEN:
+            first = min(range(len(packets)), key=lambda i: packets[i].pts)
+            if first and (packets[first].dts is None or packets[first].dts > 0):
+                # The first decode time stays, because the clip's length counts from it. The
+                # others follow at once: FFmpeg shows the picture too early by their distance.
+                begin = min(packets[0].dts or 0, -first)
+                for i, packet in enumerate(packets[:first + 1]):
+                    packet.dts = begin + i
 
         for packet in packets:
             self._fix_packet_timestamps(packet)
