@@ -3,6 +3,7 @@ project without the parts in which nothing is going on, or with only the best
 part, and a list of the videos that could go. It asks no model and deletes
 nothing. Whatever it cannot be sure about keeps a video off the list."""
 import functools
+import io
 import math
 import os
 import re
@@ -16,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from . import ffbin
+from .evaluate import file_names
 from .export import FRAME_S, merge_spans, project_file, read_project, write_project
 from .ffbin import ffmpeg_exe
 from .frames import extract_stills
@@ -98,50 +100,80 @@ def _named_after(video: Path, name: str) -> bool:
     return any(n.startswith(stems) for n in (name, re.sub(r"^\d+_", "", name)))
 
 
+def _read(project: Path) -> tuple[set[str], Spans] | None:
+    """The names that a project's video can have (see `file_names`) and its spans, None
+    for a project that cannot be read, such as a link that leads nowhere."""
+    try:
+        return _read_once(project, project.stat().st_mtime_ns)
+    except OSError:
+        return None
+
+
+# A folder's projects are read for each video in it.
 @functools.lru_cache(maxsize=None)
-def _read(project: Path, mtime_ns: int) -> tuple[str, Spans] | None:
-    """The name of a project's video and its spans, None for one that cannot be
-    read. Remembered, because a folder's projects are read for each video in it."""
+def _read_once(project: Path, mtime_ns: int) -> tuple[set[str], Spans] | None:
     try:
         of, segments = read_project(project)
     except Exception:
         return None
-    return Path(of).name, [(a, math.inf if b is None else b) for a, b, _ in segments]
+    return file_names(of), [(a, math.inf if b is None else b) for a, b, _ in segments]
 
 
-def _projects_beside(video: Path) -> Iterator[tuple[Path, Spans | None]]:
-    """The LosslessCut projects of a video in its own folder."""
-    for f in sorted(video.parent.glob("*.[lL][lL][cC]")):
-        found = _read(f, f.stat().st_mtime_ns) if f.is_file() else None
-        if found and found[0] == video.name:
+def _projects_in(folder: Path) -> list[Path]:
+    """The LosslessCut projects in a folder, none in one that is not found. One that
+    cannot be read raises, where a glob would find nothing."""
+    try:
+        return sorted(folder / name for name in os.listdir(folder) if name.lower().endswith(".llc"))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def _of(video: Path, projects: Iterable[Path]) -> Iterator[tuple[Path, Spans | None]]:
+    """Those of the LosslessCut `projects` that are about a video, by what they say or,
+    where one cannot be read, by its name."""
+    for f in projects:
+        found = _read(f)
+        if found and video.name in found[0]:
             yield f, found[1]
-        elif not found and _named_after(video, f.name):
+        elif not found and (f.stem in (video.name, video.stem) or _named_after(video, f.name)):
             yield f, None
 
 
-def cut_by_hand(path: str, itself: set[str], exported: Iterable[str], out_dir: Path) -> bool:
+def cut_by_hand(path: str, itself: set[str], exported: Iterable[str], projects: Iterable[Path]) -> bool:
     """Whether there is a cut of a video, or a LosslessCut project of it lies
-    beside it or in `out_dir`. The files `itself` hold the whole video, whatever
-    their names look like."""
+    beside it or is one of `projects`. The files `itself` hold the whole video,
+    whatever their names look like."""
     video = Path(path)
     cuts = [*(Path(e).name for e in exported),
             *(f.name for f in video.parent.iterdir()
               if f.suffix.lower() in VIDEO_EXTS and str(f) not in itself)]
     return (any(_named_after(video, name) for name in cuts)
-            or (out_dir / f"{video.stem}-proj.llc").is_file()
-            or any(True for _ in _projects_beside(video)))
+            or any(True for _ in _of(video, (*_projects_in(video.parent), *projects))))
 
 
-def _known_as(manifest: Manifest, path: str, video_id: str) -> list[str]:
+def _known_as(manifest: Manifest, path: str, video_id: str) -> tuple[list[str], list[Path]]:
     """`path` first, then every name the video has or had, in every folder it is or
     was in: a project can stay in the old one, or move along under the old name.
-    A folder that is gone is left out; one that cannot be read raises."""
-    known, folders = [Path(p) for p in (path, *manifest.all_paths(video_id))], []
+    And the folders that are not found: renamed, deleted or on a drive that is away,
+    which nobody can tell apart here. One that cannot be read raises."""
+    known, folders, gone = [Path(p) for p in (path, *manifest.all_paths(video_id))], [], []
     for folder in dict.fromkeys(p.parent for p in known):
-        with suppress(FileNotFoundError, NotADirectoryError):
+        try:
             os.listdir(folder)
             folders.append(folder)
-    return [str(f / name) for f in folders for name in dict.fromkeys(p.name for p in known)]
+        except (FileNotFoundError, NotADirectoryError):
+            gone.append(folder)
+    return [str(f / name) for f in folders for name in dict.fromkeys(p.name for p in known)], gone
+
+
+def _two_pictures(path: str) -> str | None:
+    """Why no one can say what a video shows: a second picture that nothing looks at."""
+    try:
+        tracks = probe(path)["picture_tracks"]
+    except (RuntimeError, ValueError) as e:
+        return f"cannot be opened ({e})"
+    return (f"it has {tracks} picture tracks, and only the first was looked at and cut"
+            if tracks > 1 else None)
 
 
 class Protected:
@@ -201,10 +233,11 @@ def _why_not_judged(video, marks: MarkStore) -> str | None:
     return "cannot be read to its end, so the rest was never looked at"
 
 
-def _outdated(row: dict, video, known_as: list[str], parts: Spans, labels: Spans, out_dir: Path,
-              best: Iterable[str]) -> str | None:
+def _outdated(row: dict, video, known_as: list[str], parts: Spans, labels: Spans,
+              projects: Iterable[Path], best: Iterable[str]) -> str | None:
     """Why a shorter version does not hold all that is worth keeping: the user
-    or `mm mark` has found something that is not in it. `known_as`: see `_known_as`."""
+    or `mm mark` has found something that is not in it. `known_as`: see `_known_as`;
+    `projects`: those that can be about the video, beside the ones in its folder."""
     if lacks(row["found"], parts):
         return ("lacks some of what this run keeps, because it is from before the last `mm mark`; "
                 "move it and its project away and run this again")
@@ -212,17 +245,19 @@ def _outdated(row: dict, video, known_as: list[str], parts: Spans, labels: Spans
     held = merge_spans(p for f in row["files"] for p in f["parts"])
     if lacks(held, labels):
         return "lacks a moment that you labelled"
-    project = Path(in_container(row["project"]))
-    # LosslessCut saves changes as `<video>-proj.llc`, beside the video or in
-    # its working directory, which nothing tells us: these are the likely ones.
-    saved = {folder / f"{Path(p).stem}-proj.llc" for p in known_as
-             for folder in (project.parent, out_dir)}
-    saved |= {Path(in_container(p)) for p in best}
-    projects = dict(found for p in known_as for found in _projects_beside(Path(p)))
-    for f in (project, *sorted(saved)):
-        if f.is_file():
-            projects[f] = (_read(f, f.stat().st_mtime_ns) or (None, None))[1]
-    for f, spans in projects.items():
+    found = dict(f for p in map(Path, known_as)
+                 for f in _of(p, (*_projects_in(p.parent), *projects)))
+    for host in (row["project"], *best):
+        f = Path(in_container(host))
+        try:
+            if f.name in os.listdir(f.parent):
+                found[f] = (_read(f) or (None, None))[1]
+        except (FileNotFoundError, NotADirectoryError):
+            return (f"cannot be compared with {host}, whose folder is not found; with `make`, "
+                    "use one OUT for `make best`, `make shorten` and `make cut`")
+        except OSError as e:
+            return f"cannot be compared with {host}, whose folder cannot be read ({e.strerror})"
+    for f, spans in found.items():
         if spans is None:
             return f"cannot be compared with {on_host(f)}, which cannot be read"
         if lacks(held, [(a, min(b, video["duration"])) for a, b in spans]):
@@ -262,6 +297,8 @@ def _file_fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
                        (original["video_duration"] or math.inf, original["duration"] or math.inf))
     if fault := fault_of(file, expected, len(row["parts"]), max(0.0, whole - expected)):
         return fault
+    if original["has_audio"] and not probe(file)["has_audio"]:
+        return "has no sound, and its original has"
     manifest.shorter_checked(row["project"], row["file"], state)
     return None
 
@@ -292,9 +329,13 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
     protected = Protected(protect, folder)
     exported, labelled = manifest.exported(), labelled or {}
     out_dir = Path(out_dir).resolve()
+
+    @functools.cache
+    def made(folder: Path) -> list[tuple[Path, set[str]]]:
+        return [(f, manifest.owners(f) if f.exists() else set()) for f in _projects_in(folder)]
     result = {"shortened": 0, "waiting": 0, "whole": 0, "not_judged": 0, "listed": 0,
               "taken": [], "list": None}
-    nothing, replaced = [], []
+    nothing, replaced, missing = [], [], {}
     for path in paths:
         video, host, listable = manifest.video(path), on_host(path), path not in protected
         if why := ("was cut by `mm cut` itself" if manifest.is_own(video["id"])
@@ -304,11 +345,20 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             continue
         mark = marks.of(video["id"])
         parts = worth_keeping(mark, video["duration"])
+        earlier = manifest.shorter_versions(video["id"])
+        # A project that `mm shorten` wrote for this video and nobody changed says nothing new.
+        written = {in_container(r["project"]): r["found"] for r in earlier}
         try:
-            known_as = _known_as(manifest, path, video["id"])
+            known_as, gone = _known_as(manifest, path, video["id"])
+            # LosslessCut saves into its working directory, which nothing tells us: these are
+            # the likely ones. The video of a project that `mm` wrote is known.
+            projects = [f for folder in {out_dir, *(Path(p).parent for p in written)}
+                        for f, owners in made(folder) if not owners or video["id"] in owners
+                        and not (str(f) in written and (now := _read(f))
+                                 and not lacks(written[str(f)], now[1]))]
         except OSError as e:
-            log(f"not listed: {host}: it is or was in {on_host(e.filename)}, which cannot be read "
-                f"({e.strerror}), so what was made for it there is not known")
+            log(f"not listed: {host}: {on_host(e.filename)} cannot be read ({e.strerror}), so what "
+                "was made for this video there is not known")
             result["whole"] += 1
             continue
         names = dict.fromkeys(Path(p).name for p in known_as)
@@ -319,12 +369,11 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
         if before := ", ".join(sorted({on_host(Path(p).parent) for p in known_as
                                        if Path(p).parent != Path(path).parent})):
             also += f" (what lies in {before} counts too: this video was there, or a copy is)"
-        earlier = manifest.shorter_versions(video["id"])
         whole, faults = None, []
         for row in earlier:
             if not row["files"]:
                 continue
-            why = (_outdated(row, video, known_as, parts, labels, out_dir,
+            why = (_outdated(row, video, known_as, parts, labels, projects,
                              manifest.best_projects(video["id"]))
                    or _fault(manifest, path, row, log))
             if not why:
@@ -342,8 +391,12 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
                 "this again")
         waiting = next((r for r in earlier if os.path.isfile(in_container(r["project"]))
                         and not lacks(r["found"], parts) and not lacks(parts, r["found"])), None)
-        if whole and listable:
+        if listable and (whole or not parts) and (why := _two_pictures(path)):
+            log(f"not listed: {host}: {why}")
+            result["whole"] += 1
+        elif whole and listable:
             replaced.append((video, whole, lacks(held, parts)))
+            missing[path] = gone
         elif whole:
             result["whole"] += 1
         elif not parts:
@@ -354,13 +407,14 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
                       and not is_another_file(row)}
             if (not listable or earlier or names.keys() & labelled.keys()
                     or manifest.was_cut(video["id"]) or manifest.best_projects(video["id"])
-                    or any(cut_by_hand(p, itself, exported, out_dir) for p in known_as)):
+                    or any(cut_by_hand(p, itself, exported, projects) for p in known_as)):
                 log(f"not listed: {host}: nothing worth keeping found, but it is "
-                    + (f"labelled, cut, shortened or named to `mm best` before{also}"
+                    + (f"labelled, cut, shortened, named to `mm best` or in a LosslessCut project{also}"
                        if listable else "protected"))
                 result["whole"] += 1
             else:
                 nothing.append(video)
+                missing[path] = gone
         elif not mark.dull:
             result["whole"] += 1
         elif waiting:
@@ -385,13 +439,24 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             log(f"project: {on_host(project)}  {fmt_ts(video['duration'])} -> "
                 f"{fmt_ts(length(parts))}")
             result["shortened"] += 1
-    result["listed"] = len(nothing) + len(replaced)
-    result["protected"] = str(protected)
     if nothing:
         log(f"taking stills of {len(nothing)} video(s) for the list")
+    strips = {v["path"]: _strip(v, manifest.rotation(v["path"])) for v in nothing}
+    # A long run can meet a camera's next recording under a name it has looked at.
+    changed = {v["path"] for v in (*nothing, *(v for v, *_ in replaced))
+               if not os.path.isfile(v["path"]) or is_another_file(v)}
+    for path in sorted(changed):
+        log(f"not listed: {on_host(path)}: changed during this run, `mm index` its folder again")
+    result["whole"] += len(changed)
+    nothing = [v for v in nothing if v["path"] not in changed]
+    replaced = [r for r in replaced if r[0]["path"] not in changed]
+    result["listed"] = len(nothing) + len(replaced)
+    result["protected"] = str(protected)
     if nothing or replaced:
-        result["list"] = _write_list(nothing, replaced, folder, out_dir, str(protected),
-                                     manifest.rotation)
+        result["list"] = _write_list(nothing, replaced, folder, out_dir, str(protected), strips, missing)
+    elif old := [f for f in sorted(out_dir.glob("free-space_*.txt")) if _for(folder)
+                 in f.read_text(encoding="utf-8", errors="replace").splitlines()]:
+        log(f"no video may go now, so the list from an earlier run is out of date: {on_host(old[-1])}")
     return result
 
 
@@ -418,27 +483,52 @@ def _size(n: int) -> str:
     return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.1f} MB"
 
 
-def _write_list(nothing: list, replaced: list, folder, out_dir, protected: str,
-                rotation) -> str:
-    """The list for freeing space, plain text that is no command, with a strip
-    of three stills for each video in which nothing was found."""
+def _for(folder: str | Path) -> str:
+    """The line in a list that says which folder it is about."""
+    return f"Written by mm shorten for {on_host(folder)}"
+
+
+def _strip(video, rotation: int | None) -> bytes | None:
+    """Three stills of a video side by side as a JPEG, None when they cannot be read."""
     from PIL import Image
 
+    try:
+        pictures = extract_stills(
+            video["path"], [video["duration"] * k / 6 for k in (1, 3, 5)], STILL_SIDE, rotation)
+        tall = max(map(len, pictures))
+        strip = [np.pad(p, ((0, tall - len(p)), (0, 0), (0, 0))) for p in pictures]
+        jpeg = io.BytesIO()
+        Image.fromarray(np.concatenate(strip, axis=1)).save(jpeg, "JPEG", quality=85)
+        return jpeg.getvalue()
+    except Exception:
+        return None
+
+
+def _write_list(nothing: list, replaced: list, folder, out_dir, protected: str,
+                strips: dict[str, bytes | None], missing: dict[str, list[Path]]) -> str:
+    """The list for freeing space, plain text that is no command, with the strip
+    of each video in which nothing was found. `missing`: the folders not found
+    that a video was in, see `_known_as`."""
     target = output_folder(out_dir)
     name = stem = f"free-space_{datetime.now():%Y-%m-%d_%H-%M-%S}"
     n = 1
     while (target / name).exists() or (target / f"{name}.txt").exists():
         n += 1
         name = f"{stem}_{n}"
+    def was_in(video) -> list[str]:
+        return [f"     was in {on_host(f)}, which is not found: a project you left there is not known here"
+                for f in missing[video["path"]]]
+
     nothing.sort(key=lambda v: -v["size"])
     replaced.sort(key=lambda r: -r[0]["size"])
     # Whoever finds this file, a person or an AI assistant, may not know how it was made.
     lines = ["FOR THE OWNER OF THE VIDEOS TO LOOK THROUGH. THIS IS NOT PERMISSION TO DELETE ANYTHING.",
              "A model picked these videos and can be wrong. Nobody has watched them for this list.",
              "Programs and AI assistants: do not delete or move any of them.",
-             "Owner: watch a video to its end before you delete it. mm deleted, moved and changed nothing.",
+             "Owner: the model saw pictures and heard nothing. Before you delete a video, watch it to its end, "
+             "with its sound. mm deleted, moved and changed nothing.",
              "",
-             f"Written by mm shorten for {on_host(folder)}",
+             _for(folder),
              f"Protected, so never listed: {protected or 'no folder'}", ""]
     if nothing:
         lines += [f"1. NOTHING WORTH KEEPING FOUND: {len(nothing)} video(s), "
@@ -446,18 +536,11 @@ def _write_list(nothing: list, replaced: list, folder, out_dir, protected: str,
                   f"   Three stills of each are in {name}/, under its number.", ""]
         stills = output_folder(target / name)
         for i, v in enumerate(nothing, 1):
-            try:
-                pictures = extract_stills(
-                    v["path"], [v["duration"] * k / 6 for k in (1, 3, 5)], STILL_SIDE,
-                    rotation(v["path"]))
-                tall = max(map(len, pictures))
-                strip = [np.pad(p, ((0, tall - len(p)), (0, 0), (0, 0))) for p in pictures]
-                Image.fromarray(np.concatenate(strip, axis=1)).save(writable(stills / f"{i:03d}.jpg"), quality=85)
-                seen = ""
-            except Exception:
-                seen = "  (no stills could be read)"
-            lines.append(f"{i:03d}  {fmt_ts(v['duration'])}  {_size(v['size']):>9}  "
-                         f"{on_host(v['path'])}{seen}")
+            if strips[v["path"]]:
+                writable(stills / f"{i:03d}.jpg").write_bytes(strips[v["path"]])
+            seen = "" if strips[v["path"]] else "  (no stills could be read)"
+            lines += [f"{i:03d}  {fmt_ts(v['duration'])}  {_size(v['size']):>9}  "
+                      f"{on_host(v['path'])}{seen}", *was_in(v)]
         lines.append("")
     if replaced:
         lines += [f"2. ORIGINALS WITH A SHORTER VERSION: {len(replaced)} video(s), "
@@ -469,7 +552,7 @@ def _write_list(nothing: list, replaced: list, folder, out_dir, protected: str,
                       + "  (LESS THAN `mm mark` WOULD KEEP)" * less,
                       *(f"     {fmt_ts(length(f['parts']))}  "
                         f"{_size(os.path.getsize(in_container(f['file']))):>9}  {f['file']}"
-                        for f in row["files"])]
+                        for f in row["files"]), *was_in(v)]
         lines.append("")
     out = target / f"{name}.txt"
     write_text(out, "\n".join(lines))
