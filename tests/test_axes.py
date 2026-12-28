@@ -20,7 +20,7 @@ WEDDING = """\
 axes:
   moment:
     values: [vows, first dance, cake cutting, none]
-    per-clip: true
+    per-clip: 80%
   guests:
     list: |
       who can be seen,
@@ -204,7 +204,9 @@ def test_no_part_can_have_the_name_of_another_option_of_a_search():
     ("axes:\n  caption:\n    text: x\n", "axis 'caption' needs another name"),
     ("axes:\n  moment: what happens\n", "axis 'moment' takes one of"),
     ("axes:\n  moment:\n    text: x\n    list: y\n", "axis 'moment' takes one of"),
-    ("axes:\n  moment:\n    list: x\n    per-clip: true\n", "axis 'moment' takes one of"),
+    ("axes:\n  moment:\n    list: x\n    per-clip: 80%\n", "axis 'moment' takes one of"),
+    ("axes:\n  moment:\n    text: x\n    per-clip: 80\n", "from 51% to 100%"),
+    ("axes:\n  moment:\n    text: x\n    per-clip: 50%\n", "from 51% to 100%"),
     ("axes:\n  moment:\n    values: [yes, no]\n", "yes, no, on and off need quotes"),
     ("axes:\n  on:\n    text: x\n", "yes, no, on and off need quotes"),
     ("axes:\n\tmoment:\n", "cannot start any token"),
