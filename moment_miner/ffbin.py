@@ -1,7 +1,6 @@
 import functools
 import os
 import shutil
-import signal
 import subprocess
 import time
 from pathlib import Path
@@ -19,6 +18,8 @@ DECODE_LIMIT_S = 3600.0
 # ffmpeg reads its input for commands, and that input holds the answers to our
 # own questions, or the list a shell loop goes through.
 NO_INPUT = subprocess.DEVNULL
+# What ffmpeg and ffprobe write on every system; Python would expect the system's own.
+ENCODING = "utf-8"
 
 
 @functools.lru_cache(maxsize=1)
@@ -56,7 +57,7 @@ class FFmpegKilled(RuntimeError):
 
 
 def check_not_killed(cmd: str, returncode: int) -> None:
-    if returncode == -signal.SIGKILL:
+    if returncode == -9:  # SIGKILL, a name that Python does not have on Windows
         raise FFmpegKilled(f"{Path(cmd).name} was killed, as happens when memory runs out")
 
 
@@ -64,6 +65,8 @@ def run(cmd: list[str], decodes_s: float = 0.0, **kwargs) -> subprocess.Complete
     """subprocess.run with TIMEOUT_S, and DECODE_RATE more for each second of video
     that it decodes; the hung process is killed, not left behind."""
     limit = min(TIMEOUT_S + DECODE_RATE * decodes_s, DECODE_LIMIT_S)
+    if kwargs.get("text"):
+        kwargs.setdefault("encoding", ENCODING)
     try:
         return subprocess.run(cmd, timeout=limit, stdin=NO_INPUT, **kwargs)
     except subprocess.TimeoutExpired:

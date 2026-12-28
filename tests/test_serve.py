@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import urllib.request
 
@@ -7,6 +8,8 @@ import pytest
 from moment_miner.embeddings.mock import MockBackend
 from moment_miner.serve import make_server
 from moment_miner.store import SegmentStore
+
+from .conftest import requires_unix
 
 
 @pytest.fixture
@@ -41,11 +44,12 @@ def test_health(server):
 def test_search_endpoint(server):
     status, body = _get(f"{server}/search?q=kong%20vault&k=5")
     assert status == 200
-    assert body["results"][0]["path"] == "/x/v1.mp4"
+    assert body["results"][0]["path"] == os.path.abspath("/x/v1.mp4")
     assert body["results"][0]["t0"] == 4.0
     assert body["results"][0]["captions"] == [{"t0": 4.0, "t1": 12.0, "text": "kong vault"}]
 
 
+@requires_unix
 def test_search_endpoint_names_the_video_as_the_user_knows_it(server, monkeypatch):
     monkeypatch.setenv("MM_HOST_PATHS", "/x=/home/me/Videos")
     _, body = _get(f"{server}/search?q=kong%20vault")

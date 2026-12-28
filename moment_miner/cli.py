@@ -8,6 +8,7 @@ import re
 import signal
 import sqlite3
 import subprocess
+import sys
 import time
 from statistics import mode
 from importlib.resources import files as pkg_files
@@ -18,7 +19,7 @@ import click
 
 from . import ffbin, guard
 from .locate import LOCATORS
-from .hostpaths import UserPath, on_host, shared_places
+from .hostpaths import UserPath, gitignore, on_host, shared_places
 from .manifest import Manifest, fingerprint, is_another_file
 from .motion import STATIC_MAX
 from .store import SegmentStore
@@ -34,6 +35,10 @@ from .timefmt import fmt_ts, parse_ts
 @click.pass_context
 def main(ctx, data_dir):
     """Moment Miner: search large video archives, cut lossless clips."""
+    # Into a file or a pipe Windows writes its old character set, which has no
+    # place for most of the letters that names of videos can have.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
     # A `kill` or a closed terminal unwinds like Ctrl-C, so a stopped run
     # still removes its partial clip and settles the captions it bought.
     for name in ("SIGTERM", "SIGHUP"):
@@ -561,9 +566,7 @@ def _check_footage_folder(manifest, data_dir, folder, skip):
     """Refuse FOLDER when its container path stood for another host folder that
     the indexed videos are in: `mm index` would take them for deleted or changed.
     A folder that holds them all, some renamed perhaps, is the same one, moved."""
-    import pathspec
-
-    resolved, skipped = Path(folder).resolve(), pathspec.GitIgnoreSpec.from_lines(skip)
+    resolved, skipped = Path(folder).resolve(), gitignore(skip)
     for place, source in shared_places():
         if not resolved.is_relative_to(place):
             continue
@@ -1727,7 +1730,7 @@ def annotate(data_dir, folder, template_name, labels_path):
             if not src.is_file():
                 raise click.BadParameter(
                     f"unknown template {template_name!r}; available: {_template_names()}")
-            guard.write_text(labels, src.read_text())
+            guard.write_text(labels, src.read_text(encoding="utf-8"))
             click.echo(f"created {on_host(labels)} from template {template_name!r}")
         else:
             guard.write_text(labels, "query,video,start,end\n")
@@ -1757,7 +1760,7 @@ def annotate(data_dir, folder, template_name, labels_path):
         if end <= start:
             click.echo("end must be after start — row skipped")
             continue
-        with labels.open("a", newline="") as f:
+        with labels.open("a", newline="", encoding="utf-8") as f:
             # Not every editor ends the last line when it saves.
             if not labels.read_bytes().endswith(b"\n"):
                 f.write("\n")
@@ -2077,7 +2080,7 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
         r = get_ranker(ranker, allow_paid=allow_paid, paid_budget_usd=paid_budget_usd)
     except ValueError as e:
         raise click.UsageError(str(e)) from e
-    queries = [q.strip() for q in open(prompts)
+    queries = [q.strip() for q in open(prompts, encoding="utf-8")
                if q.strip() and not q.startswith("#")]
     # Jev's answers are free and it gets no stills: a request counts as one.
     paid = _PaidRun(data_dir, r, lambda _: "jev requests", paid_budget_usd, yes,
@@ -2201,7 +2204,7 @@ def locate(data_dir, query, video, labels, videos, fps, locator_name, duration, 
         })
 
     if page:
-        template = (pkg_files("moment_miner") / "templates" / "locate.html").read_text()
+        template = (pkg_files("moment_miner") / "templates" / "locate.html").read_text(encoding="utf-8")
         guard.write_text(page, template.replace(
             "__PANELS__", jsonlib.dumps(panels)).replace(
             "__META__", jsonlib.dumps({"fps": fps, "locator": locator_name,

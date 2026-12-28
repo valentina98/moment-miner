@@ -10,7 +10,7 @@ from moment_miner import ffbin, frames, indexer
 from moment_miner.captions import still_times
 from moment_miner.probe import probe
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, requires_unix
 from .test_e2e import _video_with_b_frames
 
 pytestmark = requires_ffmpeg
@@ -47,6 +47,7 @@ def test_one_reading_gives_the_frames_of_the_index_and_the_pictures_of_the_capti
 def test_a_video_that_stands_still_is_read_like_any_other(tmp_path, monkeypatch, shown, stands_in):
     """ffmpeg repeats the last frame over a gap, more often than its pipe holds,
     before it comes to the next picture. The stills in the gap are left to a seek."""
+    pytest.importorskip("posix", reason="on Windows each picture is sought on its own")
     path = _made(tmp_path / "a.mp4", 44, 15, "800x450", "-vf", f"select='{shown}'",
                  "-fps_mode", "vfr")
     monkeypatch.setattr(ffbin, "TIMEOUT_S", 10)
@@ -86,6 +87,7 @@ def test_a_still_is_the_picture_shown_at_its_time(tmp_path, name):
     assert shown(18.5, 19.5, 20.5, 21.5) == [2, 3]
     assert shown(19.5, 20.5, 21.5, for_each=True) == [2, 3, 3]
     assert shown(49.5, 51.5) == [5]
+    pytest.importorskip("posix", reason="on Windows each picture is sought on its own")
     # The pass over the whole video leaves them to be read on their own.
     found = frames.windows_and_stills(path, [(0.0, 8.0), (12.0, 20.0)], still_times, 640)
     assert [stills for *_, stills in found] == [None, None]
@@ -111,6 +113,7 @@ def _changes_after_14_s(tmp_path, second):
 
 @pytest.mark.parametrize("second", [["-s", "360x640"], ["-s", "640x480"]])
 def test_no_picture_is_stretched_to_the_shape_from_before(tmp_path, second):
+    pytest.importorskip("posix", reason="on Windows each picture is sought on its own")
     path = _changes_after_14_s(tmp_path, second)
     spans = [(t0, t0 + 8.0) for t0 in (0.0, 4.0, 8.0, 12.0, 16.0, 20.0)]
     found = {t0: s for t0, _, _, s in frames.windows_and_stills(path, spans, still_times, 640)}
@@ -168,6 +171,7 @@ def test_a_video_without_an_index_gives_the_pictures_it_gives_as_an_mp4(
     for times in ([0.5, 6.55, 9.2, 12.3], [40.0]):
         assert np.array_equal(frames.extract_stills(path, times, 640),
                               frames.extract_stills(mp4, times, 640)), times
+    pytest.importorskip("posix", reason="on Windows each picture is sought on its own")
     both = [{(t0, t1): (f, s) for t0, t1, f, s in frames.windows_and_stills(
         video, [(4.0, 12.0), (4.4, 12.4)], still_times, 640)} for video in (path, mp4)]
     for span, (want_frames, want_stills) in both[1].items():
@@ -257,6 +261,7 @@ def test_a_replaced_stream_with_other_times_gives_its_own_stills(tmp_path):
 
 def test_the_whole_video_is_read_by_one_ffmpeg_and_its_last_segment_by_a_second(
         tmp_path, monkeypatch):
+    pytest.importorskip("posix", reason="on Windows each picture is sought on its own")
     path = _made(tmp_path / "a.mp4", 23.4, 15)
     started = []
     real = subprocess.Popen
@@ -267,6 +272,7 @@ def test_the_whole_video_is_read_by_one_ffmpeg_and_its_last_segment_by_a_second(
     assert len([c for c in started if "ffmpeg" in c[0]]) == 2 and len(spans) == 5
 
 
+@requires_unix
 def test_a_slow_model_lets_few_pictures_wait(tmp_path, monkeypatch):
     path = _made(tmp_path / "long.mp4", 300, 5, "640x360")
     made = []

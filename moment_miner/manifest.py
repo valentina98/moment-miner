@@ -7,10 +7,8 @@ from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
 
-import pathspec
-
 from .guard import writable
-from .hostpaths import in_container, on_host, shared_places
+from .hostpaths import gitignore, in_container, on_host, shared_places
 from .probe import probe
 
 VIDEO_EXTS = {
@@ -121,7 +119,7 @@ def _settings_match(row: sqlite3.Row | None, settings: dict) -> bool:
 
 
 def _prefix(folder: str | Path) -> str:
-    return str(Path(folder).resolve()).rstrip("/") + "/"
+    return os.path.join(Path(folder).resolve(), "")
 
 
 def _is_hidden(name: str) -> bool:
@@ -384,7 +382,7 @@ class Manifest:
         counts = {"new": 0, "changed": 0, "unchanged": 0}
         exported = set(self.exported())
         root = Path(folder).resolve()
-        spec = pathspec.GitIgnoreSpec.from_lines(skip)
+        spec = gitignore(skip)
         seen, skipped, unreadable = set(), set(), {}
 
         def cannot_list(e: OSError) -> None:
@@ -457,14 +455,14 @@ class Manifest:
         known = [r["path"] for r in self.conn.execute("SELECT path FROM videos ORDER BY path")
                  if r["path"].startswith(prefix)]
         # Of a video that is unreadable itself, the path is in `unreadable`.
-        inside = tuple(f"{p}/" for p in unreadable)
+        inside = tuple(os.path.join(p, "") for p in unreadable)
         counts.update(missing=[], skipped=sorted(skipped), excluded=[], hidden=[],
                       unreadable=unreadable)
         for p in known:
             if p in seen or p in unreadable or p.startswith(inside):
                 continue
             name = p[len(prefix):]
-            why = ("hidden" if any(map(_is_hidden, name.split("/")))
+            why = ("hidden" if any(map(_is_hidden, Path(name).parts))
                    else "excluded" if spec.match_file(name) else "missing")
             counts[why].append(p)
         return counts

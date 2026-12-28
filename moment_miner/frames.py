@@ -469,7 +469,9 @@ def _windows(path, spans, n, win, w, h, rotation, times_of=None, max_side=0):
         if times_of is None:
             return None, 0.0
         step = length / len(times_of(0.0, length))
-        lacks = _needed_only(path, every) and not _needed_only(path, step)
+        # shortcut: Windows hands ffmpeg no pipes beside the standard ones, so each picture
+        # is sought there; send them through a socket when `mm process` is too slow there.
+        lacks = os.name == "nt" or _needed_only(path, every) and not _needed_only(path, step)
         return None if lacks else _Stills(step, max_side), step
 
     def sought(t0: float, t1: float) -> list[np.ndarray] | None:

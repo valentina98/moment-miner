@@ -1,6 +1,7 @@
 import itertools
 import json
 import re
+from pathlib import Path
 
 import click
 import pytest
@@ -159,7 +160,7 @@ def test_a_search_keeps_only_what_a_part_of_the_caption_says(tmp_path):
     def found(*args):
         result = search(*args)
         assert result.exit_code == 0, result.output
-        return {h["path"][3] for h in json.loads(result.stdout)}
+        return {Path(h["path"]).stem for h in json.loads(result.stdout)}
 
     assert found() == {"a", "b", "c", "d"}
     assert found("--who", "a  Woman") == {"a", "b"} and found("--who", "man") == {"a", "c"}

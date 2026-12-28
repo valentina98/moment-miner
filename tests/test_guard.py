@@ -2,7 +2,6 @@ import errno
 import hashlib
 import os
 import re
-import resource
 import sqlite3
 import subprocess
 import sys
@@ -15,7 +14,7 @@ from moment_miner.cli import main
 from moment_miner.export import clip_name
 from moment_miner.manifest import Manifest
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, requires_permissions, requires_unix
 
 
 @pytest.fixture
@@ -45,6 +44,7 @@ def test_writes_go_to_the_data_folder_or_a_named_output(tmp_path, armed):
         guard.writable(tmp_path / "elsewhere" / "a.mp4")
 
 
+@requires_unix
 def test_a_link_does_not_lead_a_result_out_of_the_named_folder(tmp_path):
     from moment_miner.captions import CaptionCache
 
@@ -60,6 +60,7 @@ def test_a_link_does_not_lead_a_result_out_of_the_named_folder(tmp_path):
 @pytest.fixture
 def small_files():
     """A file here stops growing at 100 bytes, as on a disk that is full."""
+    resource = pytest.importorskip("resource")
     soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
     resource.setrlimit(resource.RLIMIT_FSIZE, (100, hard))
     yield
@@ -75,6 +76,7 @@ def test_a_text_file_that_cannot_be_finished_leaves_the_old_one(tmp_path, small_
     assert [p.name for p in tmp_path.iterdir()] == ["calibration.json"]
 
 
+@requires_unix
 def test_a_text_file_may_have_the_longest_name_a_folder_takes(tmp_path):
     name = "a" * 251 + ".llc"
     guard.write_text(tmp_path / name, "{}")
@@ -182,7 +184,7 @@ def test_search_and_cut_end_in_one_error_line_when_the_default_folder_cannot_be_
         result = _mm(tmp_path, *args)
         assert isinstance(result.exception, SystemExit) and result.exit_code == 1, result.exception
         [line] = [l for l in result.output.splitlines() if "error" in l.lower()]
-        assert line.startswith(f"Error: cannot write to {cuts}/") and "-o" in line
+        assert line.startswith(f"Error: cannot write to {cuts}{os.sep}") and "-o" in line
 
 
 def test_an_existing_video_is_never_replaced(tmp_path, armed):
@@ -244,7 +246,7 @@ def test_an_index_never_picks_up_the_tools_own_clips(tmp_path, synthetic_video):
 
 
 @requires_ffmpeg
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+@requires_permissions
 @pytest.mark.parametrize("has_manifest, reason", [
     (True, "attempt to write a readonly database"),
     (False, "unable to open database file"),
@@ -273,6 +275,7 @@ def test_nothing_is_cut_when_the_clips_cannot_be_noted(
     assert list(out.glob("01_*.mp4"))
 
 
+@requires_unix
 def test_a_text_file_is_written_through_a_link(tmp_path):
     (tmp_path / "labels.csv").symlink_to(tmp_path / "real.csv")
     guard.write_text(tmp_path / "labels.csv", "query,video\n")
@@ -346,7 +349,7 @@ def test_a_killed_command_leaves_no_lock_behind(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["index.lock"]
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+@requires_permissions
 def test_a_read_only_data_folder_needs_no_lock(tmp_path):
     data = tmp_path / "data"
     data.mkdir()

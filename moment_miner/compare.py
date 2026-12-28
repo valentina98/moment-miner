@@ -152,7 +152,7 @@ def build(
             "ABCDEF"[slot]: names[i] for slot, i in enumerate(order)
         }})
 
-    template = (pkg_files("moment_miner") / "templates" / "compare.html").read_text()
+    template = (pkg_files("moment_miner") / "templates" / "compare.html").read_text(encoding="utf-8")
     html = (template
             .replace("__DATA__", json.dumps(data))
             .replace("__N__", str(len(data)))

@@ -87,7 +87,7 @@ def write_text(path, text: str) -> None:
     # "x" refuses a link that is there already.
     part = path.with_name(PARTIAL + secrets.token_hex(4))
     try:
-        with part.open("x", newline="") as f:
+        with part.open("x", newline="", encoding="utf-8") as f:
             f.write(text)
         os.replace(part, path)
     except OSError as e:

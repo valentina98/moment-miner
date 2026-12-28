@@ -1,3 +1,4 @@
+import os
 import re
 import shutil
 import subprocess
@@ -7,6 +8,11 @@ import pytest
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
 requires_ffmpeg = pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg/ffprobe not installed")
+requires_permissions = pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="chmod holds back neither root nor anyone on Windows")
+requires_unix = pytest.mark.skipif(
+    os.name == "nt", reason="needs shell scripts, links, or paths and names that Windows does not take")
 
 
 @pytest.fixture

@@ -1,8 +1,11 @@
 import csv
+import gc
 import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import click
@@ -12,7 +15,7 @@ from click.testing import CliRunner
 from moment_miner.cli import _confirm, main
 from moment_miner.manifest import Manifest
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, requires_permissions, requires_unix
 
 
 def test_annotate_from_template_and_append(tmp_path):
@@ -135,6 +138,16 @@ def _mm(data_dir, *args):
     return CliRunner().invoke(main, ["--data-dir", str(data_dir), *args])
 
 
+def test_a_name_in_any_letters_can_be_written_into_a_file_or_a_pipe(tmp_path):
+    folder = tmp_path / "видео 🎬"
+    folder.mkdir()
+    done = subprocess.run(
+        [sys.executable, "-m", "moment_miner.cli", "--data-dir", str(tmp_path / "data"), "index",
+         str(folder), "--backend", "mock", "--no-asr"],
+        capture_output=True, env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+    assert folder.name in done.stderr.decode("utf-8")
+
+
 def test_index_of_a_folder_with_no_videos_fails_naming_it(tmp_path):
     empty = tmp_path / "unmounted"
     empty.mkdir()
@@ -160,7 +173,7 @@ def test_an_index_run_that_left_videos_out_ends_with_an_error(tmp_path, syntheti
                  "--no-asr", "--no-estimate")
     assert "'indexed': 1" in result.output
     assert result.exit_code == 1 and "1 video(s) could not be read" in result.output
-    assert "[1/2] " in result.output and "/broken.mp4\n" in result.output
+    assert "[1/2] " in result.output and f"{os.sep}broken.mp4\n" in result.output
     assert "ERROR: not a video that can be read: Invalid data found" in result.output
 
 
@@ -212,6 +225,7 @@ def test_deleted_videos_of_which_one_had_failed_are_no_lost_drive(tmp_path, synt
     assert result.exit_code == 0 and "kept: all 2 indexed video(s)" in result.output
 
 
+@requires_unix
 @requires_ffmpeg
 def test_a_name_that_is_not_utf8_costs_only_its_own_video(tmp_path, synthetic_video):
     with open(os.fsencode(synthetic_video.parent) + b"/bad\xff.mp4", "wb") as f:
@@ -714,6 +728,7 @@ def test_a_copy_that_leaves_unindexed_takes_nothing_from_a_drive_that_is_away(
     assert _search_state(data_dir) == before
 
 
+@requires_unix
 @requires_ffmpeg
 def test_copies_that_move_together_keep_their_segments(tmp_path, synthetic_video):
     from moment_miner.store import SegmentStore
@@ -755,6 +770,8 @@ def test_an_index_made_again_takes_the_captions_already_bought(tmp_path, synthet
 
     data_dir = _captioned(tmp_path, synthetic_video)
     before = _search_state(data_dir)
+    # Closes the databases of the runs above: Windows deletes no open file.
+    gc.collect()
     shutil.rmtree(data_dir / "lance")
     (data_dir / "manifest.db").unlink()
 
@@ -1125,6 +1142,7 @@ def test_failed_speech_is_tried_again_unasked_also_with_a_copy(speech, tmp_path)
     assert again.exit_code == 0 and speech.heard == ["words2.mp4"], again.output
 
 
+@requires_unix
 @requires_ffmpeg
 def test_speech_leaves_a_caption_in_search_whose_captions_db_is_gone(speech, tmp_path):
     before = {s["id"]: s["text"] for s in speech.segments() if s["path"].endswith("words2.mp4")}
@@ -1397,12 +1415,13 @@ def test_a_search_never_takes_the_project_of_another_video_for_its_own(tmp_path,
     assert sorted(out.iterdir()) == projects
     for project, trip in zip(projects, ("trip1", "trip2")):
         saved = json5.loads(project.read_text())
-        assert saved["mediaFileName"] == f"../{trip}/cam.mp4"
+        assert saved["mediaFileName"] == os.path.join("..", trip, "cam.mp4")
         project.write_text(json.dumps({**saved, "mediaFileName": "cam.mp4"}))
         cut = _mm(data_dir, "cut", str(project), "-o", str(out / trip), "--no-smart")
         assert cut.exit_code == 0 and f"<- {tmp_path / trip / 'cam.mp4'}" in cut.output
 
 
+@requires_unix
 @requires_ffmpeg
 def test_a_moved_folder_keeps_its_index(mounted):
     mounted.index("2025")
@@ -1416,6 +1435,7 @@ def test_a_moved_folder_keeps_its_index(mounted):
     assert "removed: /footage/moved/a.mp4" in mounted.index("moved").output
 
 
+@requires_unix
 @requires_ffmpeg
 def test_a_moved_folder_that_lost_a_video_is_taken_after_prune(mounted):
     mounted.index("2025")
@@ -1488,6 +1508,7 @@ def test_two_renamed_copies_that_two_models_indexed_are_both_found(tmp_path, syn
     assert manifest.renamed(tmp_path, paths) == dict.fromkeys(paths, str(now))
 
 
+@requires_unix
 @requires_ffmpeg
 def test_prune_keeps_a_renamed_video_of_a_moved_folder_that_lost_another(mounted):
     mounted.index("2025")
@@ -1520,7 +1541,7 @@ def test_a_changed_video_that_waits_for_its_index_run_still_binds_the_index(moun
 
 
 @requires_ffmpeg
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+@requires_permissions
 def test_prune_does_not_offer_a_video_that_cannot_be_read(mounted):
     mounted.index("2025")
     shutil.copytree(mounted.root / "2025", mounted.root / "moved", copy_function=shutil.copyfile)
@@ -1534,6 +1555,7 @@ def test_prune_does_not_offer_a_video_that_cannot_be_read(mounted):
     assert {name for name, _ in mounted.segments()} == {"cam.mp4"}
 
 
+@requires_unix
 @requires_ffmpeg
 def test_no_caption_is_made_from_another_file_of_the_same_name(mounted):
     mounted.index("2025")
@@ -1590,7 +1612,7 @@ def test_index_and_status_report_a_video_that_breaks_off(tmp_path, synthetic_vid
     assert "partly unreadable: 1 of the done videos" in mm("status")
     assert "cannot be read" not in mm("status")
     [line] = [li for li in mm("status", "--errors").splitlines() if "cannot be read" in li]
-    assert re.fullmatch(r"  \S+/cut\.mp4: cannot be read from [89]\.\d s "
+    assert re.fullmatch(r"  \S+[/\\]cut\.mp4: cannot be read from [89]\.\d s "
                         r"\(00:00:0[89]\) on, of 10\.\d s", line), line
     assert "'indexed': 0" in mm(*index)
 
@@ -1834,7 +1856,8 @@ def test_term_and_hup_unwind_like_ctrl_c(tmp_path):
 
     CliRunner().invoke(main, ["--data-dir", str(tmp_path), "status"])
     assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
-    assert signal.getsignal(signal.SIGHUP) is signal.default_int_handler
+    if hasattr(signal, "SIGHUP"):  # not on Windows
+        assert signal.getsignal(signal.SIGHUP) is signal.default_int_handler
 
 
 def test_a_caption_prompt_or_model_the_backend_refuses_is_one_error_line(tmp_path):

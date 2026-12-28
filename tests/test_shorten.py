@@ -13,9 +13,10 @@ from moment_miner.cli import main
 from moment_miner.export import export_clip
 from moment_miner.manifest import Manifest
 from moment_miner.marks import Mark, MarkStore
+from moment_miner.hostpaths import gitignore
 from moment_miner.shorten import Protected, fault_of, lacks
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, requires_unix
 
 SETTINGS = {"win": 8.0, "stride": 4.0, "frames_per_window": 8, "frame_w": 456, "frame_h": 256,
             "backend": "mock"}
@@ -292,7 +293,8 @@ def test_a_joined_search_result_is_no_shorter_version(world):
 
 @requires_ffmpeg
 @pytest.mark.parametrize("worked_on", ["label", "other label file", "project", "other project",
-                                       "project that is gone", "project in the output folder",
+                                       pytest.param("project that is gone", marks=requires_unix),
+                                       "project in the output folder",
                                        "cut", "cut elsewhere", "joined elsewhere", "earlier project"])
 def test_a_video_the_user_worked_on_is_never_called_useless(world, worked_on):
     beside, options = world.video.parent, []
@@ -351,11 +353,19 @@ def test_a_protected_path_counts_from_the_folder_and_from_the_root(tmp_path):
         assert video not in Protected([pattern], videos), pattern
     assert video not in Protected(["family/", "!a.mp4"], videos)
 
-    link = tmp_path / "link"
-    link.symlink_to(videos)
-    assert video in Protected([str(link / "trips/family/")], link)
     with pytest.raises(ValueError, match="write the whole path"):
         Protected(["~/Videos/family/"], videos)
+
+
+@requires_unix
+def test_a_protected_path_may_go_through_a_link(tmp_path):
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "Videos")
+    assert str(tmp_path / "Videos/trips/family/a.mp4") in Protected([str(link / "trips/family/")], link)
+
+
+def test_a_protected_path_may_be_written_as_windows_does():
+    assert gitignore([r"D:\Films\trips"]).match_file("D:/Films/trips/a.mp4")
 
 
 @requires_ffmpeg
@@ -423,7 +433,7 @@ def test_a_clip_of_every_part_is_a_shorter_version_too(world):
     assert "0 shortened, 0 with a project from an earlier run, 1 listed" in world.shorten()
     text = world.listed()
     assert "00:00:10" in text and text.count("00:00:03  ") == 2
-    assert text.count(f"{world.out}/test_video-00") == 2
+    assert text.count(f"{world.out}{os.sep}test_video-00") == 2
 
     # The user split one of the parts.
     project = world.out / "test_video-short.llc"
@@ -800,6 +810,7 @@ def test_labels_that_cannot_be_read_stop_the_run(world):
     assert world.listed() == ""
 
 
+@requires_unix
 @requires_ffmpeg
 def test_projects_in_a_container_are_noted_by_their_host_path(world, monkeypatch):
     monkeypatch.setenv("MM_HOST_PATHS", f"{world.video.parent}=/host/films;{world.out}=/host/out")
@@ -815,6 +826,7 @@ def test_projects_in_a_container_are_noted_by_their_host_path(world, monkeypatch
     assert "for /host/films\n" in world.listed()
 
 
+@requires_unix
 @requires_ffmpeg
 def test_a_join_counts_when_the_output_folder_is_also_the_footage_folder(world, monkeypatch, tmp_path):
     """The container then sees the video under two mounts."""

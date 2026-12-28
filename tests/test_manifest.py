@@ -8,6 +8,8 @@ import pytest
 from moment_miner import manifest
 from moment_miner.manifest import Manifest, fingerprint
 
+from .conftest import requires_unix
+
 
 def _fake_video(path, content=b"x" * 4096):
     path.write_bytes(content)
@@ -80,7 +82,7 @@ def test_scan_leaves_out_hidden_and_deleted_videos(tmp_path):
     """Windows spells its folder differently from drive to drive."""
     for folder in ("$RECYCLE.BIN/S-1-5-21", "$Recycle.Bin", "System Volume Information", "Holiday",
                    ".Trashes/501"):
-        (tmp_path / "drive" / folder).mkdir(parents=True)
+        (tmp_path / "drive" / folder).mkdir(parents=True, exist_ok=True)
         _fake_video(tmp_path / "drive" / folder / "$RAB12.mp4")
         _fake_video(tmp_path / "drive" / folder / "._$RAB12.mp4")
     m = Manifest(tmp_path / "mm.db")
@@ -128,6 +130,7 @@ def test_an_indexed_video_that_matches_later_is_excluded_not_missing(tmp_path):
     assert counts["excluded"] == [str((archive / "b.mp4").resolve())]
 
 
+@requires_unix
 def test_scan_knows_an_export_written_through_another_mount(tmp_path, monkeypatch):
     videos, out = tmp_path / "videos", tmp_path / "out"
     (videos / "day1").mkdir(parents=True)
@@ -403,6 +406,7 @@ def test_a_failure_under_other_settings_is_forgotten_when_the_earlier_index_is_u
     assert m.errors() == [] and m.pending(SETTINGS) == []
 
 
+@requires_unix
 def test_reindex_leaves_a_folder_alone_whose_name_differs_in_capitals(tmp_path):
     m, path = _indexed(tmp_path)
     m.reset(Path(path).parent.with_name("ARCHIVE"), "mock")
@@ -507,6 +511,7 @@ def test_a_video_that_cannot_be_opened_does_not_stop_the_scan(tmp_path, monkeypa
     assert list(counts["unreadable"]) == [path, str(archive / "b.mp4")]
 
 
+@requires_unix
 def test_a_video_gone_between_the_listing_and_the_reading_is_not_missing_yet(tmp_path, monkeypatch):
     m, path = _indexed(tmp_path)
     link = Path(path).with_name("link.mp4")
@@ -583,6 +588,7 @@ def test_a_project_mm_wrote_finds_its_video_where_it_was_without_the_index(tmp_p
     assert _found(m, project, exported) == str(video)
 
 
+@requires_unix
 def test_a_project_of_a_linked_video_goes_by_the_name_of_the_link(tmp_path):
     m, first, second = _two_trips(tmp_path)
     links = [video.with_name("best.mp4") for video in (first, second)]

@@ -1,7 +1,6 @@
 import contextlib
 import csv
 import json
-import os
 import sqlite3
 import types
 from pathlib import Path
@@ -28,7 +27,7 @@ from moment_miner.captions import (
 )
 
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, requires_permissions, requires_unix
 
 SHIPPED = Axes()
 GENERAL = SHIPPED.asked(SHIPPED.prompt("general"))
@@ -467,7 +466,7 @@ def test_a_read_only_cache_that_holds_every_caption_still_fills_the_index(tmp_pa
 
 
 @requires_ffmpeg
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+@requires_permissions
 def test_a_read_only_data_folder_is_one_error_line(tmp_path, synthetic_video):
     from click.testing import CliRunner
 
@@ -519,7 +518,7 @@ def test_credentials_are_needed_only_by_a_pass_that_buys(tmp_path, synthetic_vid
                         data_dir=tmp_path / "data", force=True, log=lambda *a: None)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only folder")
+@requires_permissions
 def test_a_cache_in_a_folder_that_cannot_be_written_fails_the_write_check(tmp_path):
     CaptionCache(tmp_path)
     tmp_path.chmod(0o555)
@@ -1023,7 +1022,7 @@ def test_the_segments_of_a_copy_elsewhere_are_read_from_a_file_that_fits_them(tm
     folder = tmp_path if case.startswith("both named") else here.parent
     logged = []
     videos = _indexed_videos(manifest, store, folder, logged.append, may_be_empty=True)
-    assert {str(Path(p).relative_to(tmp_path)) for p in videos} == found
+    assert {Path(p).relative_to(tmp_path).as_posix() for p in videos} == found
     assert all(r["video_id"] == manifest.video(str(holder))["id"] for v in videos.values() for r in v)
     if "another" in case:
         named = holder if case.startswith("both named") else here
@@ -1046,6 +1045,7 @@ def test_mm_caption_refuses_a_file_the_index_does_not_hold(tmp_path, synthetic_v
     assert not (tmp_path / "data" / "captions.db").exists()
 
 
+@requires_unix
 @requires_ffmpeg
 def test_mm_caption_takes_a_video_that_is_a_link(tmp_path, synthetic_video):
     """The index holds a linked video under the link's own path."""
