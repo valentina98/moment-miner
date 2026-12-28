@@ -69,6 +69,23 @@ def _cannot_be_read(path):
     raise OSError(errno.EIO, "Input/output error")
 
 
+def test_a_copied_folder_that_is_new_with_its_original_keeps_its_clips_out(tmp_path):
+    lone, original = tmp_path / "a", tmp_path / "b"
+    lone.mkdir()
+    original.mkdir()
+    (original / "video.mp4").write_bytes(b"a video")
+    manifest = Manifest(tmp_path / "manifest.db")
+    for name in ("one.mp4", "two.mp4"):
+        (original / name).write_bytes(name.encode())
+        manifest.add_own(original / name)
+        manifest.add_export(original / name)
+    shutil.copytree(original, tmp_path / "c")
+    shutil.copy(original / "one.mp4", lone)
+    manifest.scan(tmp_path)
+    assert [str(Path(p).relative_to(tmp_path)) for p in manifest.paths()] == [
+        "a/one.mp4", "b/video.mp4", "c/video.mp4"]
+
+
 def test_scan_skips_clips_the_tool_exported(tmp_path, monkeypatch):
     archive = tmp_path / "archive"
     archive.mkdir()

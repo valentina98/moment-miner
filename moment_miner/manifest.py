@@ -3,7 +3,9 @@ import os
 import sqlite3
 import stat
 import time
+from collections import defaultdict
 from collections.abc import Iterable
+from contextlib import suppress
 from pathlib import Path
 
 from .guard import open_database, writable
@@ -189,6 +191,43 @@ def _is_still(row: sqlite3.Row) -> bool:
     st = os.stat(row["path"])
     return ((st.st_size, st.st_mtime) == (row["size"], row["mtime"])
             or fingerprint(row["path"]) == row["id"])
+
+
+class _MovedFolders:
+    """Tells the clips that are somewhere new because a folder above them was renamed,
+    moved or copied from those that were put there by themselves: with a folder, a video
+    of it is here too, in the same place beside the clip."""
+
+    def __init__(self, manifest: "Manifest"):
+        self.videos = [(r["path"], r["id"]) for r in manifest.conn.execute(
+            "SELECT path, id FROM (SELECT path, id FROM videos UNION SELECT path, video_id FROM former_paths)"
+            " WHERE id NOT IN (SELECT video_id FROM exported_videos)")]
+        self.written = defaultdict(set)
+        for e in manifest.exported():
+            path = Path(in_container(e))
+            self.written[path.name].add(path.parent)
+        self.moved = {}  # Of two places, True, or how many of the videos did not show it.
+
+    def brought(self, clip: Path) -> bool:
+        for was in self.written[clip.name]:
+            here = clip.parent
+            while was.name and was.name == here.name:
+                was, here = was.parent, here.parent
+            if self._is_moved(was, here):
+                return True
+        return False
+
+    def _is_moved(self, was: Path, here: Path) -> bool:
+        compared = self.moved.get((was, here), 0)
+        if compared is True:
+            return True
+        for video, vid in self.videos[compared:]:
+            with suppress(OSError, ValueError):
+                if fingerprint(str(here / Path(video).relative_to(was))) == vid:
+                    self.moved[was, here] = True
+                    return True
+        self.moved[was, here] = len(self.videos)
+        return False
 
 
 class Manifest:
@@ -396,6 +435,7 @@ class Manifest:
         root = Path(folder).resolve()
         spec = gitignore(skip)
         seen, skipped, unreadable, added = set(), set(), {}, []
+        folders = None
 
         def cannot_list(e: OSError) -> None:
             if not spec.match_file(Path(e.filename).relative_to(root).as_posix() + "/"):
@@ -426,6 +466,11 @@ class Manifest:
                     counts["unchanged"] += 1
                     continue
                 vid = fingerprint(str(p))
+                if not row and self.is_own(vid):
+                    folders = folders or _MovedFolders(self)
+                    if folders.brought(p):
+                        self.add_export(p)
+                        continue
             except OSError as e:
                 # A file listed a moment ago and gone now is no deletion yet: a
                 # drive that drops out looks the same. Only a link to nothing is.
@@ -465,6 +510,8 @@ class Manifest:
                     " VALUES (?, ?, ?, ?, (SELECT MAX(duration) FROM videos WHERE id = ?), 'pending')",
                     (str(p), vid, st.st_size, st.st_mtime, vid),
                 )
+                if folders and not self.is_own(vid):
+                    folders.videos.append((str(p), vid))
         prefix = _prefix(folder)
         known = [r["path"] for r in self.conn.execute("SELECT path FROM videos ORDER BY path")
                  if r["path"].startswith(prefix)]
