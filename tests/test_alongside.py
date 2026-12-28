@@ -97,7 +97,7 @@ def test_a_model_gets_the_picture_size_it_asks_for_and_the_captions_theirs(
             return super().caption(stills, span)
 
     shapes, asked = [], []
-    monkeypatch.setattr("moment_miner.embeddings.get_backend", lambda name: Larger())
+    monkeypatch.setattr("moment_miner.embeddings.backend_class", lambda name: Larger)
     _with(monkeypatch, Sees())
     assert _both(monkeypatch, tmp_path, archive).exit_code == 0
     assert shapes == [(8, 360, 640, 3)] * 7 and asked == [(8, 360, 640, 3)] * 7

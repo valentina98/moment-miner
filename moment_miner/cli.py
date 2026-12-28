@@ -228,7 +228,7 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
 
     from .calibrate import add_indexed
     from .captions import CAPTIONS_DB, CaptionCache
-    from .embeddings import get_backend
+    from .embeddings import backend_class, get_backend
     from .indexer import add_speech, index_pending, index_settings, refresh_segments
 
     try:
@@ -250,7 +250,7 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
         raise click.ClickException(
             f"no videos found under {on_host(folder)} -- is the drive mounted?")
     _follow_moved(manifest, counts, data_dir, folder)
-    be = get_backend(backend)
+    be = backend_class(backend)
     excluded, hidden = counts.pop("excluded"), counts.pop("hidden")
     _forget(manifest, excluded, data_dir, "matches --skip")
     _forget(manifest, hidden, data_dir, "hidden, or deleted on its drive")
@@ -268,6 +268,10 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
     manifest.forget_failures(settings)
     pending = [r for r in (map(manifest.video, manifest.paths(folder)) if reindex
                            else manifest.pending(settings, folder)) if r["path"] not in gone]
+    to_index = [r for r in pending
+                if max_duration is None or not r["duration"] or r["duration"] <= max_duration]
+    if to_index:  # Before any question and anything paid, so that a missing model stops the run here.
+        be = get_backend(backend)
     store = SegmentStore(data_dir, be.name)
     # The status is one for all models: a video that failed with another one
     # can still hold segments of this one, and so can a new copy of a video.
@@ -305,7 +309,7 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
         click.echo(f"left without speech: {len(optional)} video(s) indexed earlier")
         speechless = [r for r in speechless if r["error"]]
     eta, segments, failed = (_estimate(manifest, data_dir, be, pending, window, stride, asr, max_duration)
-                             if estimate and pending else (None, None, {}))
+                             if estimate and pending and to_index else (None, None, {}))
     if confirm:
         confirm(manifest, store, _lengths(manifest, pending, failed, max_duration),
                 bool(again or optional) and not yes)
