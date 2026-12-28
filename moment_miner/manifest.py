@@ -102,6 +102,11 @@ CREATE TABLE IF NOT EXISTS written_projects (
     video_id TEXT NOT NULL,
     video TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS former_paths (
+    video_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (video_id, path)
+);
 CREATE TABLE IF NOT EXISTS exported_videos (
     video_id TEXT PRIMARY KEY
 );
@@ -484,6 +489,12 @@ class Manifest:
                     found.update(dict.fromkeys(gone.get((size, fingerprint(str(p))), ()), str(p)))
         return found
 
+    def all_paths(self, video_id: str) -> list[str]:
+        """Where the index has known a video, now and before it was renamed or moved."""
+        return [r["path"] for r in self.conn.execute(
+            "SELECT path FROM videos WHERE id = ? UNION SELECT path FROM former_paths"
+            " WHERE video_id = ? ORDER BY path", (video_id, video_id))]
+
     def paths(self, folder: str | Path | None = None) -> list[str]:
         """Every indexed video's path, or those under folder, or the one video
         it names."""
@@ -582,7 +593,10 @@ class Manifest:
         another file holds the same, as a moved one does. Identical files share
         one set of segments, under the path indexed last, so when that is
         `path` the others have to be indexed again. A stopped --reindex leaves
-        `path` without settings, but not without the time it was indexed."""
+        `path` without settings, but not without the time it was indexed.
+
+        The path itself is kept: a label or a project can still name the video by it."""
+        self.conn.execute("INSERT OR IGNORE INTO former_paths VALUES (?, ?)", (vid, path))
         for table in ("transcripts", "transcribed_videos"):
             self.conn.execute(
                 f"DELETE FROM {table} WHERE video_id = ? AND NOT EXISTS"
