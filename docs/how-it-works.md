@@ -23,7 +23,7 @@ query ─► vector ranking + word ranking ─► merged ─► hits ─► one 
 
 **Speech can come later.** Videos indexed with `--no-asr` can be searched by picture at once. A later `mm index` without that option says how many videos have no speech yet and asks; `--yes` skips the question, and where nobody can answer, as in a scheduled run, it goes on without their speech. After a yes it only transcribes them: their vectors stay, and so do their captions. `mm status` shows how many are still without speech.
 
-**Only the folder you name is touched.** A video of that folder that is gone leaves the index. When every video of it is gone, nothing is removed, because an unplugged drive looks the same; `mm prune` removes them after asking.
+**Only the folder you name is touched.** A video of that folder that is gone leaves the index. When every video of it is gone, or every video of a folder directly in it, the index keeps them until one of them is there again, because an unplugged drive looks the same and another drive can be in its place. The run says so, and `mm prune` removes them after asking.
 
 **One index holds as many folders as you like**, also from several drives: index one after the other, with `make` each as `VIDEOS`. A search looks through all of them. `make` lets the container see only the folder in `VIDEOS`, so to cut a moment, name the folder of its video.
 

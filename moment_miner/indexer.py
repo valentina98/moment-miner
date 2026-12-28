@@ -463,7 +463,7 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log,
 
 def _too_long(manifest: Manifest, paths, max_duration: float | None) -> set[str]:
     return set() if max_duration is None else {
-        p for p in paths if (manifest.video(p)["duration"] or 0) > max_duration}
+        p for p in paths if (row := manifest.video(p)) and (row["duration"] or 0) > max_duration}
 
 
 def segments_to_come(manifest: Manifest, store: SegmentStore, folder, pending=(),
@@ -564,6 +564,7 @@ def caption_indexed(
     confirm=None,
     answered=None,
     max_duration: float | None = None,
+    away: set[str] | None = None,
 ) -> dict:
     """Caption segments already in the store, without touching their vectors:
     those of the videos under `folder`, or of the one video it names.
@@ -583,7 +584,9 @@ def caption_indexed(
 
     With `only_marked`, a segment `mm mark` marked not important is not
     bought; one without a mark is, so a video never marked loses nothing.
-    Nor is one of a video longer than `max_duration`.
+    Nor is one of a video longer than `max_duration`, or of one in `away`: the paths
+    that were not there when the run began, by default those not there now. A video
+    that goes away later has its captions counted as missing.
 
     With `batch` the captions are bought in message batches (batches.py), which
     needs a Claude backend, and are written into the index once all have come.
@@ -601,9 +604,15 @@ def caption_indexed(
     # Only a pass that will buy needs credentials and a cache it can write: one
     # that finds every caption in the cache fills the index from it.
     marks = MarkStore(data_dir) if only_marked else None
-    long = _too_long(manifest, by_path, max_duration)
+    if away is None:
+        away = {path for path in by_path if not os.path.exists(path)}
+    if n := sum(path in away and (force or any(cache.get(r) is None for r in rows))
+                for path, rows in by_path.items()):
+        log(f"{n} video(s) are not there, so no captions are bought for them -- is their drive "
+            "away?")
+    left_out = away | _too_long(manifest, by_path, max_duration)
     wanted = [r for path, rows in by_path.items() for r in rows
-              if path not in long and not (marks is not None and marks.get(r) is False)]
+              if path not in left_out and not (marks is not None and marks.get(r) is False)]
     if marks is not None and (unmarked := sum(
             all(marks.get(r) is None for r in rows) for rows in by_path.values())):
         log(f"{unmarked} video(s) have no mark, so all of their segments are captioned: "
@@ -701,7 +710,7 @@ def caption_indexed(
     for i, (path, rows) in enumerate(sorted(by_path.items()), 1):
         cached = {} if force else {r["id"]: cache.get(r) for r in rows if r["id"] not in again}
         skip = {r["id"] for r in rows if cached.get(r["id"]) is None
-                and (path in long or marks is not None and marks.get(r) is False)}
+                and (path in left_out or marks is not None and marks.get(r) is False)}
         if only_marked:
             counts["not_important"] += len(skip)
         to_send = 0 if batch else sum(

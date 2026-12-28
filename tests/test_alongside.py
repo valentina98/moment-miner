@@ -415,6 +415,40 @@ def test_a_run_that_is_stopped_keeps_what_it_asked_for_and_goes_on_there(
     assert result.exit_code == 0 and "estimate" not in result.output
 
 
+def test_no_captions_are_bought_for_a_drive_that_is_away(archive, tmp_path, monkeypatch):
+    result = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "index", str(archive),
+                                       "--backend", "mock", "--no-asr", "--no-estimate"])
+    assert result.exit_code == 0, result.output
+    (archive / "c").rename(tmp_path / "away")
+    seen = _with(monkeypatch, Recording())
+    result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == 0 and f"kept: 1 video(s) in {archive / 'c'}" in result.output, result.output
+    assert len(seen.shapes) == 5
+    result = _mm(monkeypatch, tmp_path, "caption", archive)
+    assert result.exit_code == 0 and "1 video(s) are not there, so no captions" in result.output
+    (tmp_path / "away").rename(archive / "c")
+    assert _both(monkeypatch, tmp_path, archive).exit_code == 0 and len(seen.shapes) == 7
+
+
+def test_a_drive_that_goes_away_during_the_run_is_said_to_lack_captions(
+        archive, tmp_path, monkeypatch):
+    earlier = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "index",
+                                        str(archive / "c"), "--backend", "mock", "--no-asr",
+                                        "--no-estimate"])
+    assert earlier.exit_code == 0, earlier.output
+
+    class Unplugs(Recording):
+        def caption(self, stills, span):
+            if (archive / "c").exists():
+                (archive / "c").rename(tmp_path / "away")
+            return super().caption(stills, span)
+
+    seen = _with(monkeypatch, Unplugs())
+    result = _both(monkeypatch, tmp_path, archive)
+    assert result.exit_code == 1 and "2 segment(s) have no caption" in result.output, result.output
+    assert len(seen.shapes) == 5
+
+
 def test_identical_videos_are_captioned_once(archive, tmp_path, monkeypatch):
     (archive / "copy.mp4").write_bytes((archive / "c" / "short.mp4").read_bytes())
     seen = _with(monkeypatch, Recording())

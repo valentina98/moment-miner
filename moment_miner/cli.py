@@ -233,7 +233,7 @@ def _index(data_dir, folder, backend, window, stride, asr, asr_model, speech_lan
     excluded, hidden = counts.pop("excluded"), counts.pop("hidden")
     _forget(manifest, excluded, data_dir, "matches --skip")
     _forget(manifest, hidden, data_dir, "hidden, or deleted on its drive")
-    gone = _forget_missing(manifest, counts, data_dir, folder)
+    gone = _forget_missing(manifest, counts, data_dir, folder, unreadable)
     counts["removed"] += len(excluded) + len(hidden)
     for path in manifest.drop_outdated_rotations():
         click.echo(f"{on_host(path)}: the file has changed since `mm rotate` turned it, so what was "
@@ -565,9 +565,9 @@ def calibrate(data_dir, video, backend):
 
 def _follow_moved(manifest, counts, data_dir, folder):
     """A video in FOLDER whose content the index holds under a path that is gone,
-    new there or back again, keeps its segments, those of every model. The old path is
-    forgotten when it is under FOLDER too; elsewhere it can be on a drive that is
-    away, and what is indexed there stays indexed."""
+    new there or back again, keeps its segments, those of every model. For a new one
+    the old path is forgotten when it is under FOLDER too; elsewhere, and when the
+    index held both as copies, it can be on a drive that is away."""
     stores, left = {b: SegmentStore(data_dir, b) for b in SegmentStore.backends(data_dir)}, set()
     # What this run forgets. A path among them can still open a file: through a
     # link, or on Windows after a rename that changed only capitals.
@@ -577,6 +577,7 @@ def _follow_moved(manifest, counts, data_dir, folder):
         # A copy that was never indexed can be gone itself by now.
         if not gone or path in leaving or not os.path.isfile(path):
             continue
+        is_copy = manifest.was_indexed(path)
         # In this order a run stopped in between finds the same move again.
         manifest.start_move(path)
         vid = manifest.video(path)["id"]
@@ -585,34 +586,54 @@ def _follow_moved(manifest, counts, data_dir, folder):
             continue
         manifest.take_over(path, known, models)
         click.echo(f"found again: {on_host(path)} (was {on_host(gone[-1])})")
-        left.update(gone)
+        if not is_copy:
+            left.update(gone)
     if left:
         _drop_videos(manifest, data_dir, sorted(left & leaving))
         for why in ("missing", "excluded", "hidden"):
             counts[why] = [p for p in counts[why] if p not in left]
 
 
-def _forget_missing(manifest, counts, data_dir, folder) -> set[str]:
-    """Drop videos whose file is gone, unless every one under FOLDER is gone;
-    then return them.
+def _forget_missing(manifest, counts, data_dir, folder, unreadable=()) -> set[str]:
+    """Drop videos whose file is gone, and return those that stay: all when every
+    one under FOLDER is gone, else those of each folder directly in it whose
+    videos are all gone. One that was never indexed does not count.
 
-    All of them missing at once is what a different mount root looks like,
-    not a deletion, and forgetting them would throw the whole index away.
+    All of them missing at once is what a different mount root looks like, or a
+    drive that is away, not a deletion, and indexing them again takes hours.
+    Another drive can be in its place, so what this run found is no sign that it
+    is there. Nor is anything but the return of a video that went missing in the
+    same run: until then they stay, and two drives can take turns in one place.
     """
-    missing = counts.pop("missing")
-    counts["removed"] = 0
-    if not missing:
-        return set()
-    if len(missing) == len(manifest.paths(folder)) - counts["new"]:
-        click.echo(f"kept: all {len(missing)} indexed video(s) under {on_host(folder)} are "
+    missing, added = counts.pop("missing"), counts.pop("added")
+    root, kept = Path(folder).resolve(), manifest.kept_missing()
+
+    def part(path):  # The folder directly in FOLDER that holds it, or FOLDER.
+        return root.joinpath(*Path(path).relative_to(root).parts[:-1][:1])
+
+    here = set(manifest.paths(folder)).difference(missing, added, unreadable)
+    # One that cannot be read counts neither as missing nor as back.
+    unread = {p for p in kept if p in unreadable or p in here and not os.path.exists(p)}
+    back = {(kept[p], part(p)) for p in here & kept.keys() - unread}
+    known, there = here - kept.keys(), {p for p in missing if os.path.exists(p)}
+    parts = {root, *map(part, known | there)} if known else set()
+    gone = {p for p in missing if ((kept[p], part(p)) in back if p in kept else part(p) in parts)
+            or known and (p in there or manifest.video(p)["indexed_at"] is None)}
+    stay, now = set(missing) - gone, time.time()
+    manifest.set_kept_missing(folder, {p: kept.get(p, now) for p in stay | unread})
+    if stay and not here:
+        click.echo(f"kept: all {len(stay)} indexed video(s) under {on_host(folder)} are "
                    "missing -- a different mount root? Nothing removed; `mm prune` "
                    "removes them after asking.")
-        return set(missing)
-    there = {p for p in missing if os.path.exists(p)}
-    _forget(manifest, [p for p in missing if p not in there], data_dir, "file no longer on disk")
-    _forget(manifest, sorted(there), data_dir, "cut by mm or behind a link to a folder")
-    counts["removed"] = len(missing)
-    return set()
+    else:
+        for p, n in sorted((away := Counter(map(part, stay))).items()):
+            others = " and all others missing there" * (p == root and len(away) > 1)
+            click.echo(f"kept: {n} video(s) in {on_host(p)} are missing -- is their drive away? If "
+                       f"you deleted them, `mm prune \"{on_host(p)}\"` removes them{others} after asking.")
+    _forget(manifest, sorted(gone - there), data_dir, "file no longer on disk")
+    _forget(manifest, sorted(gone & there), data_dir, "cut by mm or behind a link to a folder")
+    counts["removed"] = len(gone)
+    return stay
 
 
 def _is_mounted(path) -> bool:
@@ -875,12 +896,14 @@ def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
         Manifest(data_dir / "manifest.db"), cache, caption_backend, stills_per_second, batch,
         log=_log, answered=paid and paid.answered)
 
-    declined = False
+    declined, away = False, set()
 
     def confirm(manifest, store, pending, other):
         nonlocal declined
         wanted = segments_to_come(manifest, store, folder, pending, indexing["window"],
                                   indexing["stride"], indexing["max_duration"])
+        away.update(p for p in {s["path"] for s in wanted} if not os.path.exists(p))
+        wanted = [s for s in wanted if s["path"] not in away]
         ends = {}
         for s in wanted:
             ends[s["path"]] = max(ends.get(s["path"], 0), s["t1"])
@@ -928,7 +951,7 @@ def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
             max_duration=indexing["max_duration"])
 
     def lacking():
-        return {s["id"] for s in segments() if cache.get(s) is None}
+        return {s["id"] for s in segments() if s["path"] not in away and cache.get(s) is None}
 
     missing = None
     try:
@@ -944,7 +967,8 @@ def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
         elif not alongside.started:  # Nobody has said yes to buying any.
             if alongside.stopped:
                 left_out.append(f"no captions were bought: {alongside.stopped}")
-        elif (lacking() or cache.to_ask_again(caption_backend.name) & {s["id"] for s in segments()}
+        elif (lacking() or cache.to_ask_again(caption_backend.name) & {
+                s["id"] for s in segments() if s["path"] not in away}
               or batch and alongside.batches.rows()):
             if paid:
                 paid.started = time.time()  # the indexing is no part of what captions take
@@ -955,7 +979,7 @@ def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
                     stills_per_second=stills_per_second, batch=batch, batches=alongside.batches,
                     index_lock=index_lock, log=click.echo, answered=paid and paid.answered,
                     confirm=(lambda *_: False) if declined else None,
-                    max_duration=indexing["max_duration"])
+                    max_duration=indexing["max_duration"], away=away)
                 click.echo(f"captions: {result}")
                 # Without those that have no picture, which nobody can buy.
                 missing = result["without_caption"]

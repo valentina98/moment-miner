@@ -662,6 +662,22 @@ def test_a_video_whose_removal_was_killed_is_indexed_when_it_is_back(
 
 
 @requires_ffmpeg
+def test_another_drive_with_a_copy_of_one_video_does_not_empty_the_index(tmp_path, synthetic_video):
+    other = synthetic_video.with_name("other.mp4")
+    other.write_bytes(synthetic_video.read_bytes() + b"more")
+    index = ("index", str(synthetic_video.parent), "--backend", "mock", "--no-asr", "--no-estimate")
+    assert _mm(tmp_path / "data", *index).exit_code == 0
+    other.unlink()
+    copy = synthetic_video.rename(synthetic_video.with_name("copy.mp4"))
+    output = _mm(tmp_path / "data", *index).output
+    assert f"found again: {copy}" in output and "kept: all 1 indexed video(s)" in output
+    assert f"kept: 1 video(s) in {synthetic_video.parent}" in _mm(tmp_path / "data", *index).output
+    assert Manifest(tmp_path / "data" / "manifest.db").paths() == [str(copy), str(other)]
+    other.write_bytes(copy.read_bytes() + b"more")
+    assert "kept" not in _mm(tmp_path / "data", *index).output
+
+
+@requires_ffmpeg
 def test_a_moved_video_is_not_embedded_again_by_any_model(tmp_path, synthetic_video, monkeypatch):
     from moment_miner.embeddings.mock import MockBackend
     from moment_miner.store import SegmentStore
@@ -1327,10 +1343,22 @@ def _two_indexed(tmp_path):
         (folder / name).write_bytes(b"x" * 64)
     m = Manifest(tmp_path / "data" / "manifest.db")
     m.scan(folder)
+    _mark_all_done(m)
+    return m, folder
+
+
+def _mark_all_done(m):
     for row in m.pending():
         m.mark_done(row["path"], 10.0, {"win": 8.0, "stride": 4.0, "frames_per_window": 8,
                                         "frame_w": 456, "frame_h": 256, "backend": "mock"})
-    return m, folder
+
+
+def _index_run(m, folder, data):
+    """The names of the videos in the index and of those kept though they are missing."""
+    from moment_miner.cli import _forget_missing
+    kept = _forget_missing(m, m.scan(folder), data, folder)
+    _mark_all_done(m)
+    return {Path(p).name for p in m.paths()}, {Path(p).name for p in kept}
 
 
 def test_a_deleted_video_is_forgotten_and_the_rest_stay(tmp_path):
@@ -1342,6 +1370,198 @@ def test_a_deleted_video_is_forgotten_and_the_rest_stay(tmp_path):
     assert counts["removed"] == 1
     assert [r["path"] for r in m.conn.execute("SELECT path FROM videos")] == [
         str((folder / "b.mp4").resolve())]
+
+
+@pytest.mark.parametrize("left", [[], ["deeper"]])
+def test_the_videos_of_a_drive_in_the_folder_stay_while_it_is_away(tmp_path, capsys, left):
+    from moment_miner.cli import _forget_missing
+    m, folder = _two_indexed(tmp_path)
+    drive = folder / "drive"
+    for name in ("c.mp4", "deeper/d.mp4"):
+        (drive / name).parent.mkdir(parents=True, exist_ok=True)
+        (drive / name).write_bytes(name.encode() * 1000)
+    m.scan(folder)
+    _mark_all_done(m)
+    (folder / "a.mp4").unlink()
+    (drive / "c.mp4").unlink()
+    if not left:
+        shutil.rmtree(drive)
+        drive.mkdir()
+    counts = m.scan(folder)
+    kept = _forget_missing(m, counts, tmp_path / "data", folder)
+    names = {Path(p).name for p in m.paths()}
+    if left:  # one video of it is there, so the other was deleted
+        assert names == {"b.mp4", "d.mp4"} and counts["removed"] == 2 and not kept
+    else:
+        assert names == {"b.mp4", "c.mp4", "d.mp4"} and counts["removed"] == 1 and len(kept) == 2
+        assert f"kept: 2 video(s) in {drive} are missing" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("place", ["", "drive"])
+def test_two_drives_take_turns_in_one_place(tmp_path, place):
+    folder, m = tmp_path / "footage", Manifest(tmp_path / "data" / "manifest.db")
+    here, everything = folder / place, {"a1.mp4", "a2.mp4", "b1.mp4", "b2.mp4"}
+    here.mkdir(parents=True)
+    for name in everything:
+        (tmp_path / name[0]).mkdir(exist_ok=True)
+        (tmp_path / name[0] / name).write_bytes(name.encode() * 1000)
+
+    def run(drive):
+        for f in list(here.iterdir()):
+            f.rename(tmp_path / f.name[0] / f.name)
+        for f in list((tmp_path / drive).iterdir()) if drive else ():
+            f.rename(here / f.name)
+        return _index_run(m, folder, tmp_path / "data")
+
+    assert run("a") == ({"a1.mp4", "a2.mp4"}, set())
+    for drive in ("b", "b", None, "b", "a", "a", "b"):
+        others = {n for n in everything if n[0] != drive}
+        assert run(drive) == (everything, others), drive
+    (tmp_path / "a" / "a2.mp4").unlink()  # deleted while the drive was away
+    (here / "b2.mp4").unlink()  # and one of the drive that is there
+    assert run("b") == (everything - {"b2.mp4"}, {"a1.mp4", "a2.mp4"})
+    assert run("a") == ({"a1.mp4", "b1.mp4"}, {"b1.mp4"})
+
+
+def test_a_run_on_one_folder_of_a_drive_forgets_nothing_of_the_drive_before(tmp_path):
+    m, folder = _two_indexed(tmp_path)
+    drive, data = folder / "drive", tmp_path / "data"
+    (drive / "day1").mkdir(parents=True)
+    (drive / "c.mp4").write_bytes(b"c" * 1000)
+    _index_run(m, folder, data)
+    (drive / "c.mp4").rename(tmp_path / "c.mp4")
+    (drive / "day1" / "new.mp4").write_bytes(b"new" * 1000)
+    names = {"a.mp4", "b.mp4", "c.mp4", "new.mp4"}
+    assert _index_run(m, folder, data) == (names, {"c.mp4"})
+    assert _index_run(m, drive / "day1", data) == (names, set())
+    assert _index_run(m, folder, data) == (names, {"c.mp4"})
+
+
+@requires_permissions
+def test_a_drive_that_cannot_be_read_for_one_run_is_still_away(tmp_path):
+    m, folder = _two_indexed(tmp_path)
+    drive = folder / "drive"
+    drive.mkdir()
+    for name in ("c.mp4", "d.mp4"):
+        (drive / name).write_bytes(name.encode() * 1000)
+    _index_run(m, folder, tmp_path / "data")
+    for name in ("c.mp4", "d.mp4"):
+        (drive / name).rename(tmp_path / name)
+    (drive / "new.mp4").write_bytes(b"new" * 1000)
+    for mode in (0o755, 0o000, 0o755):
+        drive.chmod(mode)
+        try:
+            names, _ = _index_run(m, folder, tmp_path / "data")
+        finally:
+            drive.chmod(0o755)
+        assert names == {"a.mp4", "b.mp4", "c.mp4", "d.mp4", "new.mp4"}
+
+
+def test_another_card_with_a_file_of_the_same_name_is_not_the_card_before(tmp_path):
+    m, folder = _two_indexed(tmp_path)
+    card = folder / "card"
+    card.mkdir()
+    for name in ("1.mp4", "2.mp4"):
+        (card / name).write_bytes(name.encode() * 1000)
+    _index_run(m, folder, tmp_path / "data")
+    (card / "2.mp4").unlink()
+    (card / "1.mp4").write_bytes(b"another" * 1000)
+    for _ in range(2):
+        assert _index_run(m, folder, tmp_path / "data")[1] == {"2.mp4"}
+
+
+def test_a_file_that_cannot_be_read_is_no_sign_of_the_drive_before(tmp_path):
+    from moment_miner.cli import _forget_missing
+    m, folder = _two_indexed(tmp_path)
+    card = folder / "card"
+    card.mkdir()
+    for name in ("1.mp4", "2.mp4"):
+        (card / name).write_bytes(name.encode() * 1000)
+    _index_run(m, folder, tmp_path / "data")
+    for name in ("1.mp4", "2.mp4"):
+        (card / name).unlink()
+    for damaged in (False, True):  # with nothing there, then with another file that cannot be opened
+        counts = m.scan(folder)
+        if damaged:
+            (card / "1.mp4").write_bytes(b"other")
+            counts["missing"].remove(str(card / "1.mp4"))
+        _forget_missing(m, counts, tmp_path / "data", folder, {str(card / "1.mp4"): "no"} if damaged else {})
+        assert len(m.paths()) == 4 and len(m.kept_missing()) == 2
+
+
+@requires_unix
+def test_a_drive_that_was_kept_and_is_now_a_link_is_not_kept_on(tmp_path):
+    m, folder = _two_indexed(tmp_path)
+    (folder / "day1").mkdir()
+    (folder / "day1" / "c.mp4").write_bytes(b"c" * 1000)
+    _index_run(m, folder, tmp_path / "data")
+    (folder / "day1").rename(tmp_path / "day1")
+    assert _index_run(m, folder, tmp_path / "data")[1] == {"c.mp4"}
+    (folder / "day1").symlink_to(tmp_path / "day1")
+    assert _index_run(m, folder, tmp_path / "data") == ({"a.mp4", "b.mp4"}, set())
+
+
+@requires_ffmpeg
+def test_a_renamed_folder_leaves_nothing_behind_after_a_run_that_was_stopped(
+        tmp_path, synthetic_video, monkeypatch):
+    data_dir, folder = tmp_path / "data", synthetic_video.parent
+    index = ("index", str(folder), "--backend", "mock", "--no-asr", "--no-estimate")
+    (folder / "day1").mkdir()
+    synthetic_video.rename(folder / "day1" / "a.mp4")
+    (folder / "b.mp4").write_bytes((folder / "day1" / "a.mp4").read_bytes() + b"more")
+    assert _mm(data_dir, *index).exit_code == 0
+    (folder / "day1").rename(folder / "day2")
+    with monkeypatch.context() as patch:
+        patch.setattr("moment_miner.store.SegmentStore.move", None)  # stopped in the middle of the move
+        assert _mm(data_dir, *index).exit_code == 1
+    output = _mm(data_dir, *index).output
+    assert "found again" in output and "kept" not in output and "'indexed': 0" in output, output
+    assert Manifest(data_dir / "manifest.db").paths() == [str(folder / "b.mp4"), str(folder / "day2" / "a.mp4")]
+
+
+def test_what_was_never_indexed_is_not_kept_for_a_folder_that_got_another_name(tmp_path):
+    from moment_miner.cli import _forget_missing
+    m, folder = _two_indexed(tmp_path)
+    (folder / "day1").mkdir()
+    (folder / "day1" / "broken.mp4").write_bytes(b"c" * 1000)
+    m.scan(folder)
+    (folder / "day1").rename(folder / "day2")
+    counts = m.scan(folder)
+    assert not _forget_missing(m, counts, tmp_path / "data", folder)
+    assert m.paths(folder / "day1") == [] and len(m.paths()) == 3
+
+
+@requires_ffmpeg
+def test_a_drive_whose_files_another_one_holds_too_stays_while_it_is_away(tmp_path, synthetic_video):
+    data_dir, folder = tmp_path / "data", synthetic_video.parent
+    index = ("index", str(folder), "--backend", "mock", "--no-asr", "--no-estimate")
+    for drive in ("backup", "main"):
+        (folder / drive).mkdir()
+        shutil.copy2(synthetic_video, folder / drive / "a.mp4")
+        assert _mm(data_dir, *index).exit_code == 0
+    synthetic_video.unlink()
+    assert _mm(data_dir, *index).exit_code == 0
+    for away in ("main", "backup", "main"):
+        (folder / away).rename(tmp_path / away)
+        output = _mm(data_dir, *index).output
+        assert f"kept: 1 video(s) in {folder / away}" in output and "'indexed': 0" in output, output
+        assert set(_paths_in(data_dir, "mock")) == set(map(str, folder.glob("*/a.mp4")))
+        (tmp_path / away).rename(folder / away)
+        output = _mm(data_dir, *index).output
+        assert "kept" not in output and "'indexed': 0" in output, output
+
+
+@requires_unix
+def test_a_folder_that_became_a_link_is_no_drive_that_is_away(tmp_path):
+    from moment_miner.cli import _forget_missing
+    m, folder = _two_indexed(tmp_path)
+    (folder / "day1").mkdir()
+    (folder / "day1" / "c.mp4").write_bytes(b"c" * 1000)
+    m.scan(folder)
+    (folder / "day1").rename(tmp_path / "elsewhere")
+    (folder / "day1").symlink_to(tmp_path / "elsewhere")
+    assert _forget_missing(m, m.scan(folder), tmp_path / "data", folder) == set()
+    assert [Path(p).name for p in m.paths()] == ["a.mp4", "b.mp4"]
 
 
 def test_every_video_missing_looks_like_a_new_mount_and_removes_nothing(tmp_path):

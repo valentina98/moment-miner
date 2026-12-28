@@ -41,8 +41,9 @@ def test_scan_new_unchanged_changed(tmp_path):
     (archive / "notes.txt").write_text("not a video")
 
     m = Manifest(tmp_path / "mm.db")
-    assert m.scan(archive) == {"new": 2, "changed": 0, "unchanged": 0, "missing": [], "skipped": [], "excluded": [], "hidden": [], "unreadable": {}}
-    assert m.scan(archive) == {"new": 0, "changed": 0, "unchanged": 2, "missing": [], "skipped": [], "excluded": [], "hidden": [], "unreadable": {}}
+    nothing = {"changed": 0, "missing": [], "skipped": [], "excluded": [], "hidden": [], "unreadable": {}}
+    assert m.scan(archive) == {**nothing, "new": 2, "unchanged": 0, "added": m.paths()}
+    assert m.scan(archive) == {**nothing, "new": 0, "unchanged": 2, "added": []}
 
     _fake_video(archive / "a.mp4", b"y" * 8192)
     os.utime(archive / "a.mp4", (1, 1))
@@ -71,7 +72,8 @@ def test_scan_skips_clips_the_tool_exported(tmp_path):
     _fake_video(archive / "01_real-00.00.01.000-00.00.03.000.mp4")
     m = Manifest(tmp_path / "mm.db")
     m.add_export(archive / "01_real-00.00.01.000-00.00.03.000.mp4")
-    assert m.scan(archive) == {"new": 1, "changed": 0, "unchanged": 0, "missing": [], "skipped": [], "excluded": [], "hidden": [], "unreadable": {}}
+    counts = m.scan(archive)
+    assert counts["new"] == 1 and counts["added"] == m.paths() == [str((archive / "real.mp4").resolve())]
 
 
 # The patterns the README gives for LosslessCut's exports.
