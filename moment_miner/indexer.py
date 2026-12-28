@@ -685,7 +685,13 @@ def caption_indexed(
                     while not index_lock.take():
                         time.sleep(INDEX_POLL_S)
             # Another command may have changed the index in the meantime.
-            by_path = _indexed_videos(manifest, store, folder, log, may_be_empty=True)
+            try:
+                by_path = _indexed_videos(manifest, store, folder, log, may_be_empty=True)
+            except Exception:
+                # The drive with the index is away: what is paid for matters more.
+                if refused:
+                    raise refused
+                raise
         feeds_search = feeds_search and caption_set == cache.search_set
         # A segment that `mm index --window` gave another end meanwhile has no caption.
         # Of those with a part missing, an earlier run can have stored the caption.
