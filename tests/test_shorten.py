@@ -1177,3 +1177,40 @@ def test_a_video_replaced_while_the_stills_are_taken_is_not_on_the_list(world, m
     said = world.shorten()
     assert " 0 listed" in said and "changed during this run" in said
     assert not list(world.out.glob("free-space_*.txt"))
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("join", [(), ("--join",)])
+def test_clips_from_before_the_video_was_turned_do_not_replace_it(world, join):
+    world.cut(*join)
+    assert " 1 listed" in world.shorten()
+    world.mm("rotate", world.video, "--by", "90")
+    world.index()
+    said = world.shorten()
+    assert " 0 listed" in said and "was cut before the video was turned" in said
+    for clip in [f for f in world.out.iterdir() if f.suffix == ".mp4"]:
+        clip.rename(world.data / clip.name)
+    world.mm("cut", *join, world.out / "test_video-short.llc", "-o", world.out)
+    assert " 1 listed" in world.shorten()
+
+
+@requires_ffmpeg
+def test_clips_from_before_the_file_itself_was_turned_do_not_replace_it(world, monkeypatch):
+    world.cut()
+    assert " 1 listed" in world.shorten()
+    # As a program does that writes the rotation into the file and keeps its size and date.
+    monkeypatch.setattr(module, "probe", lambda path: {
+        **probe(path), **({"rotation": 90} if str(path) == str(world.video) else {})})
+    said = world.shorten()
+    assert " 0 listed" in said and "was cut before the video was turned" in said
+
+
+@requires_ffmpeg
+def test_an_original_that_cannot_be_read_when_its_clips_are_checked_is_said(world, monkeypatch):
+    world.cut()
+
+    def gone(self, path):
+        raise OSError(5, "Input/output error", path)
+    monkeypatch.setattr(Manifest, "rotation", gone)
+    said = world.shorten()
+    assert " 0 listed" in said and "cannot be compared with its original, which cannot be read" in said

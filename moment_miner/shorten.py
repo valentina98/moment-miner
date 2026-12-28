@@ -276,9 +276,15 @@ def _fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
 
 def _file_fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
     file, state = in_container(row["file"]), None
+    try:
+        original, turned = probe(path), manifest.rotation(path)
+    except Exception as e:
+        return f"cannot be compared with its original, which cannot be read ({e})"
+    turned = original["rotation"] if turned is None else turned
     if os.path.isfile(file):
         st = os.stat(file)
-        state = f"{st.st_size} {st.st_mtime_ns}"
+        # With the turn, because clips from before the video was turned lie on their side.
+        state = f"{st.st_size} {st.st_mtime_ns} {turned}"
         if row["checked"] == state:
             return None
         log(f"checking {row['file']} from start to end")
@@ -289,16 +295,16 @@ def _file_fault(manifest: Manifest, path: str, row: dict, log) -> str | None:
             return f"cannot be read ({e})"
     # Sound can go on after the last picture, which some cuts hold until the
     # sound ends and others do not.
-    try:
-        original = probe(path)
-    except Exception as e:
-        return f"cannot be compared with its original, which cannot be read ({e})"
     expected, whole = (length((min(a, ends), min(b, ends)) for a, b in row["parts"]) for ends in
                        (original["video_duration"] or math.inf, original["duration"] or math.inf))
     if fault := fault_of(file, expected, len(row["parts"]), max(0.0, whole - expected)):
         return fault
-    if original["has_audio"] and not probe(file)["has_audio"]:
+    clip = probe(file)
+    if original["has_audio"] and not clip["has_audio"]:
         return "has no sound, and its original has"
+    if clip["rotation"] != turned:
+        return ("was cut before the video was turned; move the clips of that project away and "
+                "cut it again")
     manifest.shorter_checked(row["project"], row["file"], state)
     return None
 

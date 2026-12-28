@@ -75,7 +75,7 @@ The list is for the owner of the videos, and it is no permission to delete anyth
 These are never listed:
 
 - a video with two picture tracks: only the first is looked at and cut
-- an original whose clips have no sound although it has some, or whose project by `mm best` or `mm shorten` lies in a folder that is not found, because you may have changed that project. If you deleted the folder yourself, make an empty one of that name. With `make`, use one `OUT` for `make best`, `make shorten` and `make cut`
+- an original whose clips have no sound although it has some, or were cut before `mm rotate` turned it, or whose project by `mm best` or `mm shorten` lies in a folder that is not found, because you may have changed that project. If you deleted the folder yourself, make an empty one of that name. With `make`, use one `OUT` for `make best`, `make shorten` and `make cut`
 - a video with nothing worth keeping that you labelled (`<data>/labels.csv`, or `--labels FILE`), cut, named to `mm best`, or have a LosslessCut project of, beside it or in the folder of `-o`: you had a reason to work on it. This also counts under the name and in the folder that the video had when `mm index` last saw it there. When that folder is not found, because it was renamed or its drive is away, the video can be listed, and the list says so beside it
 - a clip or a joined video that `mm cut` wrote, also after you moved it into the footage
 - a video you protect with `--protect`, repeatable, in `.gitignore` syntax: a folder name (`family/`), a path in FOLDER (`trips/family/`) or a whole path, without `~`. A profile can hold patterns, and those on the command line add to them. The run says how many videos each pattern met, so that a misspelt one shows as 0:
