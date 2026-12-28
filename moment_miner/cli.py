@@ -724,13 +724,10 @@ def _frame_size(ctx, param, value):
 @click.option("--model", default="claude-haiku-5-5", show_default=True,
               help="Claude or GPT model id, such as gpt-6-luna, or 'mock'. A Claude model "
                    "spends money on ANTHROPIC_API_KEY, a GPT model on OPENAI_API_KEY, so "
-                   "both need --allow-paid with --paid-budget-usd.")
-@click.option("--allow-paid", is_flag=True, default=False,
-              help="Permit spending money on the model's API key. "
-                   "Refused without --paid-budget-usd.")
+                   "both need --paid-budget-usd.")
 @click.option("--paid-budget-usd", type=float, default=None,
               help="Stop sending requests once this run has spent this much, in "
-                   "USD; the last one can pass it. Required by --allow-paid.")
+                   "USD; the last one can pass it. Without it nothing is bought.")
 @click.option("--backend", default="siglip", show_default=True,
               help="Which index to caption. The embedding model is not loaded.")
 @click.option("--caption-set", default="default", show_default=True, callback=_set_name,
@@ -761,7 +758,7 @@ def _frame_size(ctx, param, value):
                    "Anthropic, and buy its captions again. Can be repeated.")
 @_yes_option
 @click.pass_obj
-def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
+def caption(data_dir, folder, model, paid_budget_usd, backend,
             caption_set, caption_prompt, stills_per_second, force, only_marked, batch, drop_batch, yes):
     """Caption the already-indexed segments under FOLDER, or of one video.
 
@@ -779,7 +776,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
 
     if drop_batch and not batch:
         raise click.UsageError("--drop-batch needs --batch")
-    caption_backend, paid = _caption_model(data_dir, model, allow_paid, paid_budget_usd,
+    caption_backend, paid = _caption_model(data_dir, model, paid_budget_usd,
                                            caption_prompt, batch, yes)
     _alone(data_dir, "paid")
     index_lock = _alone(data_dir, "index")
@@ -821,7 +818,7 @@ def caption(data_dir, folder, model, allow_paid, paid_budget_usd, backend,
         raise click.ClickException("\n  ".join(["not every caption was made:", *failed]))
 
 
-def _caption_model(data_dir, model, allow_paid, paid_budget_usd, caption_prompt, batch, yes):
+def _caption_model(data_dir, model, paid_budget_usd, caption_prompt, batch, yes):
     """What buys the captions, and the `_PaidRun` around it; none for the mock."""
     from .captions import BATCH_SHARE, get_caption_backend, model_price
 
@@ -829,7 +826,7 @@ def _caption_model(data_dir, model, allow_paid, paid_budget_usd, caption_prompt,
         raise click.UsageError("--batch needs a Claude model")
     try:
         caption_backend = get_caption_backend(
-            model, allow_paid=allow_paid, prompt=caption_prompt,
+            model, prompt=caption_prompt,
             paid_budget_usd=paid_budget_usd, data_dir=data_dir)
     except (ValueError, OSError) as e:
         # An unknown model or prompt, or a prompt file that cannot be read.
@@ -862,7 +859,7 @@ def _say_spent(data_dir, caption_backend, caption_set) -> None:
 # what the captions of the new videos cost.
 _BOTH = [*(p for p in index.params if p.name not in ("estimate", "yes")),
          *(p for p in caption.params if p.name in (
-             "model", "allow_paid", "paid_budget_usd", "caption_set", "caption_prompt",
+             "model", "paid_budget_usd", "caption_set", "caption_prompt",
              "stills_per_second", "batch"))]
 
 
@@ -870,14 +867,13 @@ _BOTH = [*(p for p in index.params if p.name not in ("estimate", "yes")),
 @click.option("--yes", is_flag=True,
               help="Do not ask at the start; --paid-budget-usd still holds.")
 @click.pass_obj
-def process(data_dir, folder, backend, model, allow_paid, paid_budget_usd, caption_set,
+def process(data_dir, folder, backend, model, paid_budget_usd, caption_set,
             caption_prompt, stills_per_second, batch, yes, **indexing):
     """Do everything that is set up for the videos under FOLDER, all its
     subfolders included: index them and, with a budget, caption them.
 
-    The budget is --allow-paid and --paid-budget-usd, here or in the profile's
-    `caption:` section. Without one the captions are skipped, and nothing is
-    spent.
+    The budget is --paid-budget-usd, here or in the profile's `caption:`
+    section. Without one the captions are skipped, and nothing is spent.
 
     Does what `mm index` and then `mm caption` do, whose options and profile
     sections it takes, in less time, because each video is read once. Videos
@@ -894,13 +890,13 @@ def process(data_dir, folder, backend, model, allow_paid, paid_budget_usd, capti
                           segments_to_come)
     from .batches import Batches
 
-    if model != "mock" and not allow_paid and paid_budget_usd is None:
-        click.echo("captions: skipped, no budget set; --allow-paid --paid-budget-usd DOLLARS "
+    if model != "mock" and paid_budget_usd is None:
+        click.echo("captions: skipped, no budget set; --paid-budget-usd DOLLARS "
                    "buys them")
         click.get_current_context().invoke(
             index, folder=folder, backend=backend, yes=yes, **indexing)
         return
-    caption_backend, paid = _caption_model(data_dir, model, allow_paid, paid_budget_usd,
+    caption_backend, paid = _caption_model(data_dir, model, paid_budget_usd,
                                            caption_prompt, batch, yes)
     _alone(data_dir, "paid")
     index_lock = _alone(data_dir, "index")
@@ -1011,12 +1007,9 @@ def process(data_dir, folder, backend, model, allow_paid, paid_budget_usd, capti
 @click.argument("folder", type=UserPath(exists=True))
 @click.option("--model", default="claude-haiku-5-5", show_default=True,
               help="Claude or GPT model id, or 'mock'. Spends as `mm caption` does.")
-@click.option("--allow-paid", is_flag=True, default=False,
-              help="Permit spending money on the model's API key. "
-                   "Refused without --paid-budget-usd.")
 @click.option("--paid-budget-usd", type=float, default=None,
               help="Stop sending requests once this run has spent this much, in "
-                   "USD; the last one can pass it. Required by --allow-paid.")
+                   "USD; the last one can pass it. Without it nothing is bought.")
 @click.option("--backend", default="siglip", show_default=True,
               help="Which index to mark. The embedding model is not loaded.")
 @click.option("--force", is_flag=True,
@@ -1029,7 +1022,7 @@ def process(data_dir, folder, backend, model, allow_paid, paid_budget_usd, capti
                    "anything a viewer would want to see.")
 @_yes_option
 @click.pass_obj
-def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, footage, keep, yes):
+def mark(data_dir, folder, model, paid_budget_usd, backend, force, footage, keep, yes):
     """Find the long parts of the indexed videos under FOLDER, or of one video,
     in which nothing is going on, for `mm shorten` and
     `mm caption --only-marked`.
@@ -1047,7 +1040,7 @@ def mark(data_dir, folder, model, allow_paid, paid_budget_usd, backend, force, f
 
     try:
         mark_backend = get_caption_backend(
-            model, allow_paid=allow_paid, paid_budget_usd=paid_budget_usd)
+            model, paid_budget_usd=paid_budget_usd)
     except (ValueError, OSError) as e:
         raise click.BadParameter(str(e), param_hint="--model") from e
     _alone(data_dir, "paid")
@@ -1294,15 +1287,12 @@ class _WithParts(click.Command):
                    "order stands.")
 @click.option("--rerank-model", default="claude-haiku-5-5", show_default=True,
               help="Claude or GPT model id for --rerank, such as gpt-6-luna.")
-@click.option("--allow-paid", is_flag=True, default=False,
-              help="Permit --rerank to spend money on the model's API key. "
-                   "Refused without --paid-budget-usd.")
 @click.option("--paid-budget-usd", type=float, default=None,
-              help="Needed by --allow-paid. Nothing is sent when one answer of "
-                   "the model can cost more.")
+              help="The most --rerank may spend, which it needs. Nothing is sent when one "
+                   "answer of the model can cost more.")
 @click.pass_obj
 def search(data_dir, query, examples, k, backend, as_json, output, pad, static, static_max,
-           reranks, rerank_model, allow_paid, paid_budget_usd, **parts):
+           reranks, rerank_model, paid_budget_usd, **parts):
     """Rank the moments matching QUERY, print them, and write one LosslessCut
     project per video with the hits as segments. Cuts nothing: `mm cut`
     does, once the projects look right."""
@@ -1321,8 +1311,7 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         from .rerank import rerank as run_rerank
 
         try:
-            model = get_caption_backend(rerank_model, allow_paid=allow_paid,
-                                        paid_budget_usd=paid_budget_usd, **CLIENT)
+            model = get_caption_backend(rerank_model, paid_budget_usd=paid_budget_usd, **CLIENT)
         except ValueError as e:
             raise click.BadParameter(str(e), param_hint="--rerank-model") from e
     manifest = Manifest(data_dir / "manifest.db")
@@ -2027,19 +2016,16 @@ def prune(data_dir, folder, yes):
                    "caption is all of them.")
 @click.option("--ranker", default="mock", show_default=True,
               help="How to score. See the list below.")
-@click.option("--allow-paid", is_flag=True, default=False,
-              help="Permit `--ranker jev` to spend money on TYPESAFE_API_KEY. "
-                   "Refused without --paid-budget-usd.")
 @click.option("--paid-budget-usd", type=float, default=None,
               help="Stop sending requests once this run has spent this much, in "
-                   "USD; the last one can pass it. Required by --allow-paid.")
+                   "USD; the last one can pass it. Without it nothing is bought.")
 @click.option("-k", default=5, show_default=True, type=click.IntRange(min=1),
               help="Hits shown per prompt.")
 @click.option("--backend", default="siglip", show_default=True,
               help="Which index to read segments and video names from.")
 @_yes_option
 @click.pass_obj
-def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_usd, k, backend, yes):
+def probe(data_dir, prompts, caption_set, axis, ranker, paid_budget_usd, k, backend, yes):
     """Run a file of free-form prompts against a caption set.
 
     `mm eval` scores the label set, which has ground truth and twelve rows.
@@ -2077,7 +2063,7 @@ def probe(data_dir, prompts, caption_set, axis, ranker, allow_paid, paid_budget_
     # knows which file it came from, so a hit names a video you can open.
     names = {s["id"]: Path(s["path"]).name for s in segments}
     try:
-        r = get_ranker(ranker, allow_paid=allow_paid, paid_budget_usd=paid_budget_usd)
+        r = get_ranker(ranker, paid_budget_usd=paid_budget_usd)
     except ValueError as e:
         raise click.UsageError(str(e)) from e
     queries = [q.strip() for q in open(prompts, encoding="utf-8")

@@ -61,7 +61,7 @@ def jev(monkeypatch):
 
 
 def test_jev_names_the_model_it_asks_and_counts_the_cost(jev):
-    r = get_ranker("jev", allow_paid=True, paid_budget_usd=1)
+    r = get_ranker("jev", paid_budget_usd=1)
     assert r.score("a vault", ["vault over wall"]) == [0.8]
     assert [s["model"] for s in jev] == ["jev-latest"]
     assert r.spent_usd == 0.042
@@ -69,41 +69,40 @@ def test_jev_names_the_model_it_asks_and_counts_the_cost(jev):
 
 def test_jev_sends_nothing_without_a_key(tmp_path, jev, monkeypatch):
     monkeypatch.delenv("TYPESAFE_API_KEY")
-    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1")
+    result = _probe(tmp_path, "--ranker", "jev", "--paid-budget-usd", "1")
     assert result.exit_code == 1 and "Error: TYPESAFE_API_KEY is not set" in result.output
     assert jev == []
 
 
 def test_jev_does_not_show_a_key_with_a_stray_character(tmp_path, jev, monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "sk-se\ncret")
-    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1")
+    result = _probe(tmp_path, "--ranker", "jev", "--paid-budget-usd", "1")
     assert result.exit_code == 1 and "Error: TYPESAFE_API_KEY holds a space" in result.output
     assert "cret" not in result.output and jev == []
 
 
-@pytest.mark.parametrize("options", [[], ["--allow-paid"], ["--paid-budget-usd", "1"],
-                                     ["--allow-paid", "--paid-budget-usd", "0"]])
-def test_jev_sends_nothing_without_leave_and_a_budget(tmp_path, jev, options):
+@pytest.mark.parametrize("options", [[], ["--paid-budget-usd", "0"]])
+def test_jev_sends_nothing_without_a_budget(tmp_path, jev, options):
     result = _probe(tmp_path, "--ranker", "jev", *options)
     assert result.exit_code == 1
-    assert "needs --allow-paid AND a --paid-budget-usd above 0" in result.output
+    assert "needs a limit: --paid-budget-usd" in result.output
     assert jev == []
 
 
 def test_jev_stops_at_the_budget(tmp_path, jev):
     """Two prompts over two segments are four requests; the third reaches it."""
-    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "0.126", "--yes")
+    result = _probe(tmp_path, "--ranker", "jev", "--paid-budget-usd", "0.126", "--yes")
     assert result.exit_code == 1 and len(jev) == 3
     assert "Error: --paid-budget-usd 0.126 is reached: this run spent $0.126000" in result.output
 
 
 def test_a_probe_within_the_budget_says_what_it_spent(tmp_path, jev):
-    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1", "--yes")
+    result = _probe(tmp_path, "--ranker", "jev", "--paid-budget-usd", "1", "--yes")
     assert result.exit_code == 0 and len(jev) == 4
     assert "estimate: 4 requests to Jev: cost not known" in result.output
     assert result.output.endswith("spent: $0.168000\n")
     # Not answered: nothing more is sent.
-    asked = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1")
+    asked = _probe(tmp_path, "--ranker", "jev", "--paid-budget-usd", "1")
     assert "estimate: 4 requests to Jev: about $0.17" in asked.output
     assert asked.exit_code == 1 and len(jev) == 4
 
@@ -123,11 +122,11 @@ def test_a_request_that_fails_ends_in_one_line_with_the_amount_spent(tmp_path, j
         return answer(req, timeout)
 
     monkeypatch.setattr(urllib.request, "urlopen", refuse_the_third)
-    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1", "--yes")
+    result = _probe(tmp_path, "--ranker", "jev", "--paid-budget-usd", "1", "--yes")
     assert result.exit_code == 1
     assert result.output.endswith("spent: $0.084000\nError: HTTP Error 429: Too Many Requests\n")
     # The next estimate counts the two that were answered, not the whole prompt.
-    again = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1")
+    again = _probe(tmp_path, "--ranker", "jev", "--paid-budget-usd", "1")
     assert "estimate: 4 requests to Jev: about $0.17" in again.output
 
 
@@ -140,7 +139,7 @@ def test_a_reply_without_a_token_count_still_counts(jev, monkeypatch, usage):
         return io.BytesIO(('{"answers": {"q0": {"noul": 0.8}}' + usage + "}").encode())
 
     monkeypatch.setattr(urllib.request, "urlopen", answer)
-    r = get_ranker("jev", allow_paid=True, paid_budget_usd=1)
+    r = get_ranker("jev", paid_budget_usd=1)
     assert r.score("a vault", ["vault over wall"]) == [0.8]
     assert r.spent_usd == round(sent[0] * 0.042 / 1e6, 10) > 0
 
@@ -148,14 +147,14 @@ def test_a_reply_without_a_token_count_still_counts(jev, monkeypatch, usage):
 @pytest.mark.parametrize("body", [b"<html>busy</html>", b'{"answers": {"q0"'])
 def test_a_reply_that_cannot_be_read_ends_in_one_line_and_still_counts(tmp_path, jev, monkeypatch, body):
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: io.BytesIO(body))
-    result = _probe(tmp_path, "--ranker", "jev", "--allow-paid", "--paid-budget-usd", "1", "--yes")
+    result = _probe(tmp_path, "--ranker", "jev", "--paid-budget-usd", "1", "--yes")
     assert result.exit_code == 1
     assert "spent: $0.0000" in result.output and "spent: $0.000000" not in result.output
     assert result.output.splitlines()[-1].startswith("Error: Jev's reply cannot be read (")
 
 
 def test_a_row_without_the_axis_is_neither_ranked_nor_paid_for(jev):
-    r = get_ranker("jev", allow_paid=True, paid_budget_usd=1)
+    r = get_ranker("jev", paid_budget_usd=1)
     rows = [{"id": "a", "move": ""}, {"id": "b", "move": "kong vault"}, {"id": "c"}]
     assert [h["id"] for h in r.top("a vault", rows, axis="move")] == ["b"]
     assert len(jev) == 1
@@ -165,7 +164,7 @@ def test_a_row_without_the_axis_is_neither_ranked_nor_paid_for(jev):
 def test_a_reply_without_a_score_is_an_error_not_a_miss(jev, monkeypatch, answers):
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: io.BytesIO(
         b'{"answers": ' + answers + b', "usage": {"input_tokens": 3}}'))
-    r = get_ranker("jev", allow_paid=True, paid_budget_usd=1)
+    r = get_ranker("jev", paid_budget_usd=1)
     with pytest.raises(RuntimeError, match="Jev's reply has no score for 'a vault'"):
         r.score("a vault", ["vault over wall"])
 

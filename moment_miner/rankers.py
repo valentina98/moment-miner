@@ -127,10 +127,8 @@ class JevRanker(Ranker):
     PRICE = 0.042
     QUESTION = LayaRanker.QUESTION
 
-    def __init__(self, api_key: str | None = None, allow_paid: bool = False,
-                 paid_budget_usd: float | None = None):
+    def __init__(self, api_key: str | None = None, paid_budget_usd: float | None = None):
         self._key = (api_key or os.environ.get("TYPESAFE_API_KEY", "")).strip()
-        self._allow_paid = allow_paid
         self._paid_budget_usd = paid_budget_usd
 
     def preflight(self) -> None:
@@ -138,10 +136,10 @@ class JevRanker(Ranker):
             raise RuntimeError(
                 "TYPESAFE_API_KEY is not set, and the jev ranker is metered: "
                 "export it, or use --ranker laya, which runs locally.")
-        if not spending_allowed(self._allow_paid, self._paid_budget_usd):
+        if not spending_allowed(self._paid_budget_usd):
             raise RuntimeError(
-                "the jev ranker spends money on TYPESAFE_API_KEY, so it needs --allow-paid "
-                "AND a --paid-budget-usd above 0; --ranker laya runs locally and is free.")
+                "the jev ranker spends money on TYPESAFE_API_KEY, so it needs a limit: "
+                "--paid-budget-usd with an amount above 0; --ranker laya runs locally and is free.")
         check_characters("TYPESAFE_API_KEY", self._key)
         if self.spent_usd >= self._paid_budget_usd:
             raise RuntimeError(
@@ -203,9 +201,8 @@ def ranker_names() -> list[str]:
 RANKERS = {"mock": MockRanker, "laya": LayaRanker, "jev": JevRanker}
 
 
-def get_ranker(name: str, **spending) -> Ranker:
-    """`spending` is `allow_paid` and `paid_budget_usd`, for the one that spends."""
+def get_ranker(name: str, paid_budget_usd: float | None = None) -> Ranker:
     if name not in RANKERS:
         raise ValueError(
             f"unknown ranker: {name!r} (available: {', '.join(ranker_names())})")
-    return JevRanker(**spending) if name == "jev" else RANKERS[name]()
+    return JevRanker(paid_budget_usd=paid_budget_usd) if name == "jev" else RANKERS[name]()

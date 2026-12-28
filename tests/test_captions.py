@@ -61,20 +61,19 @@ def fake_client(text="a person vaults a rail in a concrete plaza"):
 # --- the API key -----------------------------------------------------------
 
 KEY = {"ANTHROPIC_API_KEY": "sk-test"}
-PAID = {"allow_paid": True, "paid_budget_usd": 1.0}
+PAID = {"paid_budget_usd": 1.0}
 
 
 @pytest.mark.parametrize("given", [
-    {}, {"allow_paid": True}, {"paid_budget_usd": 5.0},
-    {"allow_paid": True, "paid_budget_usd": 0}, {"allow_paid": True, "paid_budget_usd": -1},
-    {"allow_paid": True, "paid_budget_usd": float("inf")}, {"allow_paid": True, "paid_budget_usd": float("nan")},
+    {}, {"paid_budget_usd": 0}, {"paid_budget_usd": -1}, {"paid_budget_usd": float("inf")},
+    {"paid_budget_usd": float("nan")},
 ])
-def test_a_key_is_refused_until_spending_is_allowed_and_capped(given):
-    with pytest.raises(MissingCaptionCredentials, match="--allow-paid AND a --paid-budget-usd"):
+def test_a_key_is_refused_without_a_limit_on_the_spending(given):
+    with pytest.raises(MissingCaptionCredentials, match="needs a limit: --paid-budget-usd"):
         resolve_api_key(KEY, **given)
 
 
-def test_a_key_is_used_when_allowed_with_a_budget():
+def test_a_key_is_used_with_a_budget():
     assert resolve_api_key(KEY, **PAID) == "sk-test"
 
 
@@ -709,7 +708,7 @@ def _mm(monkeypatch, tmp_path, command, folder, *args, answer=None):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     return CliRunner().invoke(main, [
         "--data-dir", str(tmp_path / "data"), command, str(folder), "--backend", "mock",
-        "--allow-paid", "--paid-budget-usd", "1", *([] if answer else ["--yes"]), *args], input=answer)
+        "--paid-budget-usd", "1", *([] if answer else ["--yes"]), *args], input=answer)
 
 
 @requires_ffmpeg

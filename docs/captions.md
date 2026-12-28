@@ -25,10 +25,10 @@ Captions are read back on every pass. `mm caption` buys only segments that don't
 `mm process FOLDER` does everything that is set up for a folder and all its subfolders. It does what `mm index` and then `mm caption` do, and reads each video once instead of twice:
 
 ```bash
-make process ARGS="--no-asr --batch --allow-paid --paid-budget-usd 2"
+make process ARGS="--no-asr --batch --paid-budget-usd 2"
 ```
 
-- **Captions need a budget**, `--allow-paid` and `--paid-budget-usd`, in the command or in the `caption:` section of a profile. Without one the run says that the captions are skipped, indexes the videos and spends nothing.
+- **Captions need a budget**, `--paid-budget-usd`, in the command or in the `caption:` section of a profile. Without one the run says that the captions are skipped, indexes the videos and spends nothing.
 - **One question, at the start**, with the time and the cost of everything there is to do. `--yes` skips it. Videos indexed earlier that lack captions are part of it and get theirs at the end.
 - **Captions that fail do not stop the indexing.** Without a key, with the budget spent or without a connection, the videos are indexed all the same, and the run ends with what is missing and exit code 1. A caption that fails is asked for once more at the end. The same command or `mm caption` buys later what is still missing, and nothing twice. Only captions of another `--window`, which the new ones would replace, stop the run before it starts.
 - **With `--batch`** the requests are sent during the run and fetched at its end. A run stopped before that leaves them to the next one with `--batch`; one without it indexes the videos and buys no captions.
@@ -89,7 +89,7 @@ An axis a prompt does not ask has no value. A reply that misses an asked axis is
 
 ## The API key
 
-`mm caption`, `mm mark` and `mm search --rerank` use `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` with a [GPT model](#gpt-models), from the environment or, through `make`, from `.env`. A key spends money, so it is used only with `--allow-paid` and `--paid-budget-usd` above zero: a key alone may be there for another tool and is not consent. Without a key, or without both options, the command stops with one error before any frame is sent; a search goes on without the reranking. A key the API refuses stops the run at the first request, and the captions bought so far are kept. So does running out of API credits or reaching a spend limit: the error line gives the API's reason, and the same command run again later buys only what is missing. With `--force` it buys everything again.
+`mm caption`, `mm mark` and `mm search --rerank` use `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` with a [GPT model](#gpt-models), from the environment or, through `make`, from `.env`. A key spends money, so it is used only with a `--paid-budget-usd` above zero: a key alone may be there for another tool and is not consent. Without a key or a budget, the command stops with one error before any frame is sent; a search goes on without the reranking. A key the API refuses stops the run at the first request, and the captions bought so far are kept. So does running out of API credits or reaching a spend limit: the error line gives the API's reason, and the same command run again later buys only what is missing. With `--force` it buys everything again.
 
 **A paid run asks first.** `mm caption`, `mm mark` and `mm probe --ranker jev` say what they are about to buy, about what it costs and how long it takes, and wait for a yes. The estimate comes only from earlier runs with this data folder on this machine and the same model, for captions also where most had as many stills: how many tokens a still and a reply took, at the prices below, and how long a still took. Before the first such run it says that the cost is not known. The totals are in `calibration.json`. A script passes `--yes`; the budget holds either way.
 
@@ -118,9 +118,9 @@ The prices are a table in `moment_miner/captions.py` (`PRICES`). A model that is
 With an OpenAI key, name a GPT model: `--model gpt-6-luna` for `mm caption` and `mm mark`, `--rerank-model gpt-6-luna` for `mm search --rerank`. For `make`, write the key into `.env` on a line of its own, `OPENAI_API_KEY=sk-...`, and export `VIDEOS` as in the [README](../README.md):
 
 ```bash
-make caption ARGS="--model gpt-6-luna --allow-paid --paid-budget-usd 1"
-make mark ARGS="--model gpt-6-luna --allow-paid --paid-budget-usd 1"
-make search Q="kong vault" ARGS="--rerank --rerank-model gpt-6-luna --allow-paid --paid-budget-usd 0.01"
+make caption ARGS="--model gpt-6-luna --paid-budget-usd 1"
+make mark ARGS="--model gpt-6-luna --paid-budget-usd 1"
+make search Q="kong vault" ARGS="--rerank --rerank-model gpt-6-luna --paid-budget-usd 0.01"
 ```
 
 - **The key is one for OpenAI's API**, from [platform.openai.com](https://platform.openai.com/api-keys). A ChatGPT or Codex login does not work here.
@@ -160,9 +160,9 @@ Prices read from [Anthropic's pricing page](https://platform.claude.com/docs/en/
 ## Running it
 
 ```bash
-mm caption /videos --allow-paid --paid-budget-usd 2
-mm caption /videos --model claude-opus-5 --stills-per-second 0.5 --allow-paid --paid-budget-usd 20
-make caption VIDEOS=footage/src ARGS="--allow-paid --paid-budget-usd 2"
+mm caption /videos --paid-budget-usd 2
+mm caption /videos --model claude-opus-5 --stills-per-second 0.5 --paid-budget-usd 20
+make caption VIDEOS=footage/src ARGS="--paid-budget-usd 2"
 ```
 
 **How it runs.** `mm caption` is a separate pass over an index that already exists: it reads each segment's span from the store, seeks to the instants the still rule above picks, decodes only those stills, upright and in the shape of the stored frame, shrunk only when a side is over 640 px (`MAX_STILL_SIDE` in `captions.py`: a 4K frame goes out 640x360, a phone clip 360x640, 4:3 640x480; a smaller video is sent as it is), then, for the `default` set, rewrites the row's `text` as transcript plus caption and rebuilds the FTS index. Vectors, schema and fusion are untouched, and the embedding model is never loaded. Use it when the caption model, prompt or raster changes and the embeddings have not, which costs no re-index. Segments that already have a cached caption are not bought again, whatever still rate or prompt bought it, but the cached caption is still written into the row; `--force` buys a fresh one, so a new rate needs `--force` or a new `--caption-set`. Naming one video in place of FOLDER (`mm caption clips/2M4A8050.MP4 --force`) buys new captions for that video alone.
@@ -172,13 +172,13 @@ make caption VIDEOS=footage/src ARGS="--allow-paid --paid-budget-usd 2"
 ## Captioning only the segments worth it
 
 ```bash
-mm mark FOLDER --allow-paid --paid-budget-usd 1
-mm caption FOLDER --only-marked --allow-paid --paid-budget-usd 1
+mm mark FOLDER --paid-budget-usd 1
+mm caption FOLDER --only-marked --paid-budget-usd 1
 ```
 
 `mm mark` asks once per video in which long parts nothing is going on, and which part is the best. The model sees the whole video as numbered grids of one still a second, 81 tiles of 286x160 to an image (still k is the moment k - 0.5 s into the video), and answers with parts such as `cut 12-40`. A part of less than 10 seconds is not used, unless it is the whole video. The answer goes into `captions.db` beside the captions, one row per video (`video_parts`: `dull` holds the parts in seconds, `best` the best part, and `judged` is the length the model saw), so a re-index keeps it. A segment counts as important unless it lies in a part in which nothing is going on, whatever `--window` the video is indexed with. A video marked before is not asked again without `--force`. A video whose request fails gets no mark, and after ten failed requests in a row the run ends, because the API is then probably down. Marks of an older version are not read: the video counts as not marked.
 
-Without a profile the question fits any video: it asks for anything a viewer would want to see. `--footage` says what kind of video it is and `--keep` what to look for, such as `--footage wedding --keep "the couple, speeches, dancing"`; both belong in the `mark` section of a profile. The `parkour` profile sets `parkour` and `moves, tricks`. `make mark VIDEOS=/path ARGS="--allow-paid --paid-budget-usd 1"` (and `SUB=`, `PROFILE=` as for the other targets) runs it in Docker with the same key as `make caption`.
+Without a profile the question fits any video: it asks for anything a viewer would want to see. `--footage` says what kind of video it is and `--keep` what to look for, such as `--footage wedding --keep "the couple, speeches, dancing"`; both belong in the `mark` section of a profile. The `parkour` profile sets `parkour` and `moves, tricks`. `make mark VIDEOS=/path ARGS="--paid-budget-usd 1"` (and `SUB=`, `PROFILE=` as for the other targets) runs it in Docker with the same key as `make caption`.
 
 **A video with nothing worth keeping** is asked about twice. When the answer leaves out the whole video, a second question asks whether it can go, judging each still on its own. Only when that answer is "none" is the video stored as holding nothing, and `--only-marked` then captions none of it. In a test with two answers each, the first question left out the whole of four of five clips of nothing and of none of 18 short clips of real footage; the fifth, a pavement, stays. The second request costs as much as the first, and the estimate before the run does not include it.
 
@@ -191,7 +191,7 @@ The reply must be a list of parts with one best part, or, to the second question
 ## Captions of two models
 
 ```bash
-mm caption FOLDER --model claude-sonnet-5-6 --caption-set sonnet --allow-paid --paid-budget-usd 20
+mm caption FOLDER --model claude-sonnet-5-6 --caption-set sonnet --paid-budget-usd 20
 mm caption-compare default sonnet
 mm caption-use sonnet
 mm caption-use default
@@ -208,7 +208,7 @@ The second model's captions stay beside the first ones, in a set of their own. `
 ## Comparing caption sets
 
 ```bash
-mm caption FOLDER --caption-prompt parkour --caption-set parkour --allow-paid --paid-budget-usd 1
+mm caption FOLDER --caption-prompt parkour --caption-set parkour --paid-budget-usd 1
 mm caption-compare default parkour
 ```
 
