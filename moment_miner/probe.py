@@ -589,13 +589,3 @@ def seek_delay(path: str, t: float) -> float:
     if probe(path)["container"] == "mpegts":
         return min(0.0, 3 / 23 - ahead)
     return max(0.0, frames[0][1] - ahead)
-
-
-def keyframe_after(path: str, t: float, lookahead: float = 30.0) -> float | None:
-    """Earliest keyframe strictly after t; None when the file has none left."""
-    for la in (lookahead, lookahead * 10):
-        candidates = [p for p in _packet_pts(path, _interval(max(0.0, t - 0.1), t + la), True)
-                      if p > t + 1e-3]
-        if candidates:
-            return min(candidates)
-    return None

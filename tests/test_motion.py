@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from moment_miner.motion import PIXEL_DELTA, is_static, moving_fraction
+from moment_miner.motion import PIXEL_DELTA, STATIC_MAX, moving_fraction
 
 
 def frames(n, h=8, w=8):
@@ -30,14 +30,13 @@ def test_a_small_moving_subject_barely_registers():
     percent of frame height. Sixteen of 192 pixels move."""
     f = frames(2)
     f[1, :2, :2] = 255
-    assert moving_fraction(f) == 4 / 64
-    assert is_static(f, threshold=0.35)
+    assert moving_fraction(f) == 4 / 64 < STATIC_MAX
 
 
 def test_a_pan_changes_most_of_the_frame():
     f = frames(2)
     f[1, :, :6] = 255
-    assert not is_static(f, threshold=0.35)
+    assert moving_fraction(f) > STATIC_MAX
 
 
 def test_one_frame_says_nothing_about_movement():

@@ -58,7 +58,3 @@ def moving_fraction(frames: np.ndarray) -> float:
     a = frames.astype(np.int16)
     changed = np.abs(a[1:] - a[:-1]).max(axis=-1) > PIXEL_DELTA
     return float(changed.mean())
-
-
-def is_static(frames: np.ndarray, threshold: float) -> bool:
-    return moving_fraction(frames) < threshold
