@@ -250,6 +250,10 @@ class VideoCutter:
         elif codec.name in {'mpeg4', 'msmpeg4v3', 'msmpeg4v2', 'msmpeg4v1'}:
             filter_name = 'dump_extra'
         self.remux_bitstream_filter = av.bitstream.BitStreamFilterContext(filter_name, self.in_stream, self.out_stream)
+        if 0 < (self.out_stream.codec_context.bit_rate or 0) < 1000:
+            # The filter has just copied the source's values here. x264 counts in thousands and
+            # does not open with 0 of them, although this encoder only gives the file its header.
+            self.out_stream.codec_context.bit_rate = 1000
 
         self._normalize_output_codec_tag(output_av_container)
 
