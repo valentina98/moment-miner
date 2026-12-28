@@ -4,6 +4,7 @@ import math
 import ntpath
 import os
 import re
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -238,14 +239,23 @@ def _new_clip(out: str, note: Callable | None = None):
     writable(out)
     # ffmpeg takes the format from the ending, and for .m4v one that holds less than
     # an MP4, such as no H.265.
-    m4v = Path(out).suffix.lower() == ".m4v"
-    part = str(Path(out).with_name(PARTIAL + Path(out).name + (".mp4" if m4v else "")))
+    ending = ".mp4" if Path(out).suffix.lower() == ".m4v" else Path(out).suffix
+    # A name of its own: cameras repeat names, so another `mm cut` may be writing a
+    # clip of this name just now, from another recording.
+    part = str(Path(out).with_name(PARTIAL + secrets.token_hex(4) + ending))
     try:
         yield part
         with note(part, out) if note else nullcontext():
-            if Path(out).exists():
-                raise NameTaken(out)
-            os.rename(part, out)
+            try:
+                # Neither replaces a clip that got this name just now, as a rename does
+                # outside Windows.
+                (os.rename if os.name == "nt" else os.link)(part, out)
+            except FileExistsError:
+                raise NameTaken(out) from None
+            except OSError:  # a drive without hard links, such as one with exFAT
+                if Path(out).exists():
+                    raise NameTaken(out) from None
+                os.rename(part, out)
     finally:
         if os.path.exists(part):
             os.remove(part)

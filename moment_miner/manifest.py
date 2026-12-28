@@ -265,7 +265,7 @@ class Manifest:
         return self.conn.execute("SELECT 1 FROM exported_videos WHERE video_id = ?",
                                  (video_id,)).fetchone() is not None
 
-    def _holds_a_clip(self, path: Path) -> bool:
+    def holds_a_clip(self, path: Path) -> bool:
         """Whether the file at a clip's path is one that `mm cut` wrote: a
         recording can have the name of a deleted clip. Not known of one that
         cannot be read, which `scan` then reports."""
@@ -402,7 +402,7 @@ class Manifest:
                 unreadable[e.filename] = e.strerror
 
         for p in videos_in(root, cannot_list):
-            if on_host(p) in exported and self._holds_a_clip(p):
+            if on_host(p) in exported and self.holds_a_clip(p):
                 continue
             if spec.match_file(p.relative_to(root).as_posix()):
                 skipped.add(str(p))

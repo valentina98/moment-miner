@@ -1,6 +1,8 @@
+import errno
 import hashlib
 import json
 import math
+import os
 import shutil
 import struct
 import subprocess
@@ -240,6 +242,74 @@ def test_a_clip_appears_under_its_name_only_once_complete(tmp_path, fast_video, 
     assert [p.name for p in out.parent.iterdir()] == ["clip.mp4"]
 
 
+@pytest.mark.parametrize("name", ["clip.mp4", "clip.m4v"])
+def test_two_cuts_of_one_clip_name_at_once_do_not_share_a_file(tmp_path, name):
+    from moment_miner.export import NameTaken, _new_clip
+
+    out = tmp_path / name
+    with pytest.raises(NameTaken), _new_clip(str(out)) as second:
+        with _new_clip(str(out)) as first:
+            for part, recording in ((first, "one"), (second, "another")):
+                with open(part, "w") as f:
+                    f.write(recording)
+    assert [(p.name, p.read_text()) for p in tmp_path.iterdir()] == [(name, "one")]
+
+
+@requires_unix
+@pytest.mark.parametrize("links", [True, False])
+def test_a_clip_that_gets_its_name_in_the_same_moment_is_not_replaced(tmp_path, monkeypatch, links):
+    from moment_miner import export
+
+    out, link = tmp_path / "clip.mp4", os.link
+
+    def after_the_other_run(part, name):
+        out.write_text("the other one")
+        if not links:
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        link(part, name)
+
+    monkeypatch.setattr(export.os, "link", after_the_other_run)
+    with pytest.raises(export.NameTaken), export._new_clip(str(out)) as part:
+        Path(part).write_text("mine")
+    assert [p.read_text() for p in tmp_path.iterdir()] == ["the other one"]
+
+
+@requires_unix
+def test_a_clip_gets_its_name_on_a_drive_without_hard_links(tmp_path, monkeypatch):
+    from moment_miner import export
+
+    def refused(*_):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(export.os, "link", refused)
+    with export._new_clip(str(tmp_path / "clip.mp4")) as part:
+        Path(part).write_text("mine")
+    assert [(p.name, p.read_text()) for p in tmp_path.iterdir()] == [("clip.mp4", "mine")]
+
+
+@requires_ffmpeg
+def test_the_cut_that_comes_second_leaves_the_first_ones_clip_known(tmp_path, fast_video, monkeypatch):
+    videos, others = tmp_path / "videos", []
+    videos.mkdir()
+    project = _project(Path(shutil.copy(fast_video, videos)), (1.0, 2.0))
+
+    def mm(*args):
+        return CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), *map(str, args)])
+
+    def noted(self, clip, real=Manifest.add_export):
+        new = real(self, clip)
+        if not others:
+            others.append(None)
+            others.append(mm("cut", project, "-o", videos))
+        return new
+
+    monkeypatch.setattr(Manifest, "add_export", noted)
+    assert "the name was taken" in mm("cut", project, "-o", videos).output
+    assert others[1].exit_code == 0, others[1].output
+    mm("index", videos, "--backend", "mock", "--no-asr", "--no-estimate")
+    assert [Path(p).name for p in Manifest(tmp_path / "data" / "manifest.db").paths()] == [fast_video.name]
+
+
 @pytest.mark.parametrize("stop", [RuntimeError("smart cut failed"), KeyboardInterrupt("stopped")])
 def test_a_cut_that_stops_midway_leaves_no_file(tmp_path, monkeypatch, stop):
     from moment_miner import export
@@ -264,7 +334,8 @@ def test_a_cut_killed_for_memory_is_named_and_the_next_clip_is_cut(tmp_path, fas
     clips.mkdir()
     python.write_text(f"""#!/bin/sh
 if [ ! -e {tmp_path}/killed ]; then
-    touch {tmp_path}/killed "{clips}/.partial-fast-00.00.01.000-00.00.02.000.mp4"
+    sed 's/.*"\\(.*\\)"]$/\\1/' > {tmp_path}/killed
+    touch "$(cat {tmp_path}/killed)"
     kill -9 $$
 fi
 exec {sys.executable} "$@"
@@ -273,6 +344,7 @@ exec {sys.executable} "$@"
     monkeypatch.setattr("moment_miner.export.sys.executable", str(python))
     written, _, failed = cut_project(_project(fast_video, (1.0, 2.0), (3.2, 4.0)), clips)
     assert [f.split(": ", 1)[1] for f in failed] == ["the cut was killed, as happens when memory runs out"]
+    assert Path((tmp_path / "killed").read_text()).parent == clips
     assert [Path(w[0]) for w in written] == list(clips.iterdir())
 
 

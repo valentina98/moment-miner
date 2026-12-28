@@ -1292,7 +1292,7 @@ def test_captions_of_a_video_that_was_replaced_meanwhile_send_nobody_elsewhere_o
     api.ended = True
     synthetic_video.write_bytes(synthetic_video.read_bytes() + b"more")
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
-    assert "or to a video that another file has replaced" in result.output, result.output
+    assert "or to segments that have changed since they were sent" in result.output, result.output
 
 
 @requires_ffmpeg
