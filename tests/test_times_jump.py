@@ -8,6 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from moment_miner import ffbin
+from moment_miner import probe as probing
 from moment_miner.cli import main
 from moment_miner.frames import extract_frames, extract_windows
 from moment_miner.probe import probe, time_jumps
@@ -112,6 +113,16 @@ def test_a_gap_that_ffmpeg_keeps_is_no_other_recording(joined):
     ([50, 0, 1, 2], None, False), ([0, 1, 50, 51], None, True), ([20, 21, 3, 4], 1, False),
     ([0, 1, 50, 51, 0, 1], 51, True), ([0, 1, 9000, 9001], 1, False)])
 def test_only_times_that_stay_elsewhere_are_a_jump(monkeypatch, times, second, held):
-    listed = "".join(f"video,1,{t}\n" for t in range(5)) + "".join(f"video,0,{t}\n" for t in times)
+    listed = "".join(f"video,1,{t},9,N/A\n" for t in range(5)) + "".join(f"video,0,{t},9,N/A\n" for t in times)
     monkeypatch.setattr(ffbin, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, 0, listed, ""))
+    monkeypatch.setattr(probing, "past_damage", lambda _: [])
     assert time_jumps("a.ts", {"duration": 5}) == (second, held)
+
+
+@pytest.mark.parametrize("unread, second, held", [(1_000_000, None, True), (100_000, 2, False)])
+def test_a_jump_over_bytes_that_hold_no_packet_is_damage_and_no_recording(monkeypatch, unread, second, held):
+    listed = ("video,0,0,500,0\naudio,1,0,100,N/A\nvideo,0,1,500,700\naudio,1,1,100,N/A\nvideo,0,2,300000,1400\n"
+              f"video,0,50,500,{301_400 + unread}\naudio,1,50,100,N/A\nvideo,0,51,500,{302_100 + unread}\n")
+    monkeypatch.setattr(ffbin, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, 0, listed, ""))
+    monkeypatch.setattr(probing, "past_damage", lambda _: [])
+    assert time_jumps("a.ts", {"duration": 60}) == (second, held)

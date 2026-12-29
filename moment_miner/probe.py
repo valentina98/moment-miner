@@ -35,6 +35,9 @@ KEEP_JUMPS = ["-dts_delta_threshold", "1000000"]
 # No picture is held longer than this. ffprobe also shows a jump back of over a minute as
 # one ahead by a day.
 HELD_AT_MOST_S = 3600.0
+# So many bytes of an MPEG file in which no packet is found are damage. A recording is
+# padded with fewer from one picture to the next.
+DAMAGED_BYTES = 256 << 10
 # How far apart the places are at which the size of the picture is looked at. A
 # broadcast or a shared screen keeps one for longer than this.
 SIZE_STEP_S = 5.0
@@ -105,18 +108,27 @@ def probe(path: str) -> dict:
 def time_jumps(path: str, source: dict) -> tuple[float | None, bool]:
     """Where the times of an MPEG file jump, so that ffmpeg gives others when it reads the
     whole file than after a seek: the second at which another recording begins, None when
-    none does, and whether a picture is held for so long that it needs KEEP_JUMPS. `source`
-    is what `probe` says of the file. Reads the file once without decoding it."""
+    none does, and whether a picture is held for so long that it needs KEEP_JUMPS, as over a
+    damaged place. `source` is what `probe` says of the file. Reads the file once without
+    decoding it."""
     listed = ffbin.run(
-        [ffprobe_exe(), "-v", "error", "-show_entries", "packet=codec_type,stream_index,dts_time",
-         "-of", "csv=p=0:nk=1", path],
+        [ffprobe_exe(), "-v", "error", "-show_entries",
+         "packet=codec_type,stream_index,dts_time,size,pos", "-of", "csv=p=0:nk=1",
+         *past_damage(path), path],
         decodes_s=source["duration"], capture_output=True, text=True)
     ffbin.check_not_killed(listed.args[0], listed.returncode)
     times: dict[str, dict[int, list[float]]] = {"video": {}, "audio": {}}
+    # Where the packet with each time lies, less the bytes of all packets before it: from one
+    # to the next this grows by what belongs to no packet.
+    unread: dict[float, float] = {}
+    passed = 0
     for line in listed.stdout.splitlines():
-        kind, stream, time = line.split(",")[:3]
+        kind, stream, time, size, pos = line.split(",")[:5]
         if kind in times and time != "N/A":
             times[kind].setdefault(int(stream), []).append(float(time))
+            if kind == "video":
+                unread[float(time)] = math.nan if pos == "N/A" else int(pos) - passed
+        passed += int(size)
     # The first stream of each kind, as everywhere else.
     picture, sound = (min(streams.items(), default=(0, []))[1] for streams in times.values())
 
@@ -125,10 +137,12 @@ def time_jumps(path: str, source: dict) -> tuple[float | None, bool]:
 
     def held(before: float, now: float) -> bool:
         """Whether one picture stands from `before` to `now`, as a slide does. The sound
-        then goes on in the middle; a file without sound does not say."""
+        then goes on in the middle, unless the file is damaged there; a file without sound
+        does not say."""
         middle = (before + now) / 2
         return before < now < before + HELD_AT_MOST_S and (
-            not sound or any(abs(t - middle) < 1 for t in sound))
+            not sound or unread[now] - unread[before] > DAMAGED_BYTES
+            or any(abs(t - middle) < 1 for t in sound))
 
     # A single wrong time is damage.
     while len(picture) > 1 and not goes_on(*picture[:2]):
