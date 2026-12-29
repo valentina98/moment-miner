@@ -137,6 +137,8 @@ def test_a_video_is_left_as_it_is_when_its_picture_could_not_be_read(world, monk
     manifest = world.manifest()
     counts = manifest.scan(world.folder)
     assert "ffprobe" in counts["unreadable"][str(world.video)]
+    with pytest.raises(OSError, match="ffprobe"):  # as where any file cannot be read
+        manifest.id_of(world.video)
     monkeypatch.undo()
     assert manifest.video(str(world.video))["id"] == vid
     assert "'indexed': 0" in world.index() and manifest.id_of(world.video) == vid
@@ -186,14 +188,16 @@ def test_a_change_in_the_middle_alone_is_seen(tmp_path):
 
 
 def test_a_video_that_would_hide_a_change_in_the_middle_has_no_picture_id(tmp_path, synthetic_video):
-    """PCM sound and a picture whose frames all have one size keep the number of bytes."""
-    pcm, even = tmp_path / "pcm.mov", tmp_path / "even.mov"
-    subprocess.run(["ffmpeg", "-v", "error", "-i", str(synthetic_video), "-c:v", "copy", "-c:a", "pcm_s16le",
-                    str(pcm)], check=True)
+    """PCM sound, and a picture or a sound whose packets all have one size, keep the number of bytes."""
+    even = tmp_path / "even.mov"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:size=64x64:duration=3", "-c:v",
                     "mjpeg", str(even)], check=True)
-    assert picture_id(str(synthetic_video), 10)
-    assert picture_id(str(pcm), 10) is None and picture_id(str(even), 3) is None
+    assert picture_id(str(synthetic_video), 10) and picture_id(str(even), 3) is None
+    for name, *sound in (("pcm.mov", "pcm_s16le"), ("opus.mp4", "libopus", "-vbr", "off")):
+        out = str(tmp_path / name)
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(synthetic_video), "-c:v", "copy", "-c:a", *sound, out],
+                       check=True)
+        assert picture_id(out, 10) is None
 
 
 def test_a_container_that_does_not_say_enough_has_no_picture_id(tmp_path, synthetic_video):

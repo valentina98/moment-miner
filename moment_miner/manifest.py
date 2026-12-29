@@ -318,15 +318,19 @@ class Manifest:
     def content_id(self, path: str | Path, known_ids: set[str] | None = None) -> str:
         """The id of a file by its content, which for one into which a program wrote a title
         is the id that the video at its path has. Not where the index, or `known_ids`, holds
-        the file as another video."""
+        the file as another video. OSError when that cannot be told."""
+        return self._recognized(path, known_ids)[0]
+
+    def _recognized(self, path: str | Path, known_ids: set[str] | None = None) -> tuple[str, str]:
+        """The `content_id` of a file and its fingerprint, both of what it holds now."""
         path, own = Path(path), fingerprint(str(path))
         row = self.conn.execute("SELECT video_id FROM pictures WHERE content_id = ?", (own,)).fetchone()
         vid, video = row["video_id"] if row else own, self.video(str(path.parent.resolve() / path.name))
         if not video or vid == video["id"]:
-            return vid
+            return vid, own
         known = vid in known_ids if known_ids is not None else self.conn.execute(
             "SELECT 1 FROM videos WHERE id = ?", (vid,)).fetchone()
-        return video["id"] if not known and self._is_still_seen(video) else vid
+        return video["id"] if not known and self._is_still_seen(video) else vid, own
 
     def is_another_file(self, video: sqlite3.Row) -> bool:
         """Whether the file at a video's path is not the one the index knows, by its
@@ -336,7 +340,7 @@ class Manifest:
             st = os.stat(path)
             return st.st_size != video["size"] or (
                 st.st_mtime != video["mtime"] and self.content_id(path) != video["id"])
-        except (OSError, RuntimeError):
+        except OSError:
             return False
 
     def _is_still(self, row: sqlite3.Row) -> bool:
@@ -350,16 +354,21 @@ class Manifest:
         """Remember the picture and the sound of an indexed video, so that `scan` knows them
         again when its file changes. Not of another file that has taken its name meanwhile."""
         with suppress(OSError, RuntimeError):
-            if (picture := picture_id(path, length)) and self.content_id(path) == video_id:
+            picture = picture_id(path, length)
+            vid, own = self._recognized(path)
+            if picture and vid == video_id:
                 with self.conn:
                     self.conn.execute("INSERT OR REPLACE INTO pictures VALUES (?, ?, ?, ?)",
-                                      (fingerprint(path), video_id, picture, length))
+                                      (own, video_id, picture, length))
 
     def _is_still_seen(self, video: sqlite3.Row) -> bool:
         """Whether the changed file at a video's path has its picture and its sound."""
         known = self.conn.execute("SELECT picture, length FROM pictures WHERE video_id = ?",
                                   (video["id"],)).fetchone()
-        return bool(known) and picture_id(video["path"], known["length"]) == known["picture"]
+        try:
+            return bool(known) and picture_id(video["path"], known["length"]) == known["picture"]
+        except RuntimeError as e:  # ffprobe hung or was killed: the file cannot be read now
+            raise OSError(str(e)) from e
 
     def _ids(self, video: str) -> set[str]:
         # By host path: a container can see one folder under two mounts.
@@ -531,13 +540,13 @@ class Manifest:
                 if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
                     counts["unchanged"] += 1
                     continue
-                vid = self.content_id(p, known_ids)
+                vid, own = self._recognized(p, known_ids)
                 if not row and self.is_own(vid):
                     folders = folders or _MovedFolders(self)
                     if folders.brought(p):
                         self.add_export(p)
                         continue
-            except (OSError, RuntimeError) as e:  # The second when ffprobe hung or was killed.
+            except OSError as e:
                 # A file listed a moment ago and gone now is no deletion yet: a
                 # drive that drops out looks the same. Only a link to nothing is.
                 if not (isinstance(e, FileNotFoundError) and p.is_symlink()):
@@ -552,7 +561,7 @@ class Manifest:
                     # Then the file is known as this video wherever it is.
                     self.conn.execute(
                         "INSERT OR REPLACE INTO pictures SELECT ?, video_id, picture, length FROM pictures"
-                        " WHERE video_id = ? LIMIT 1", (fingerprint(str(p)), vid))
+                        " WHERE video_id = ? LIMIT 1", (own, vid))
                 counts["unchanged"] += 1
                 continue
             # A file with the size and time of a known video is that one, renamed or

@@ -554,8 +554,8 @@ def picture_id(path: str, length: float) -> str | None:
     if not streams or not all(
             s.get("nb_frames") and s.get("bit_rate") and s.get("codec_name") in _VARYING
             and float(s.get("start_time", "inf")) < 0.5  # else its first second is not read
-            # Some cameras give each picture as many bytes.
-            and (s["codec_type"] == "audio" or len(sizes[i]) > 1) for i, s in streams.items()):
+            # Some cameras give each picture as many bytes, some encoders each piece of sound.
+            and len(sizes[i]) > 1 for i, s in streams.items()):
         return None
     packets = [(p["stream_index"], p["data_hash"]) for p in info["packets"] if p["stream_index"] in streams]
     return hashlib.sha256(json.dumps([streams, packets]).encode()).hexdigest()
