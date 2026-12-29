@@ -185,11 +185,13 @@ def _read_time(file) -> tuple[float, int] | None:
 STANDS_S = 0.25
 
 
-def _decoded(cmd: list[str]) -> bytes:
+def _decoded(args: list[str]) -> bytes:
     """What ffmpeg writes, which is nothing where it comes to no picture. It calls that an
-    error if it saw none on opening the file either, as in an MKV whose picture starts late."""
+    error if it saw none on opening the file either, as in an MKV whose picture starts late.
+    It is not to fail over a damaged picture: `_check_undamaged` says where that is."""
     try:
-        return ffbin.run(cmd, capture_output=True, check=True).stdout
+        return ffbin.run([ffmpeg_exe(), "-v", "error", "-max_error_rate", "1", *args],
+                         capture_output=True, check=True).stdout
     except subprocess.CalledProcessError as e:
         if b"Cannot determine format of input" not in e.stderr:
             raise
@@ -207,7 +209,7 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
     seek, first = _from(path, float(t))
     ppm = _decoded(
         # Not -t, which counts from the first frame that comes, however late that is.
-        [ffmpeg_exe(), "-v", "error", *options, *seek, "-i", path, *PICTURE,
+        [*options, *seek, "-i", path, *PICTURE,
          "-vf", f"{first}trim=end={STANDS_S},{_fitted(max_side)}", "-frames:v", "1", *_AS_PPM, "-"])
     if ppm:
         return ppm, False
@@ -222,7 +224,7 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
             if back:
                 seek, _ = _from(path, max(0.0, float(t) - back))
             _decoded(
-                [ffmpeg_exe(), "-v", "error", *options, "-noaccurate_seek", "-copyts", *seek,
+                [*options, "-noaccurate_seek", "-copyts", *seek,
                  "-i", path, *PICTURE, "-vf", up_to_t + _fitted(max_side), "-fps_mode", "passthrough",
                  *only, "-f", "image2", "-update", "1", "-c:v", "ppm", "-pix_fmt", "rgb24", str(out)])
             if out.exists():
