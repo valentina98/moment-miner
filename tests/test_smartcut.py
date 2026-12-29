@@ -571,6 +571,7 @@ def test_a_stream_copy_without_a_picture_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(export, "probe", lambda _: {
         "start_time": 0.0, "b_frames": False, "container": "mpegts", "timecode_tracks": []})
     monkeypatch.setattr(export, "keyframe_before", lambda *_: 0.0)
+    monkeypatch.setattr(export, "past_damage", lambda _: [])
     monkeypatch.setattr(export, "unreadable_sound", lambda _: [])
     monkeypatch.setattr(export, "may_lack_its_end", lambda _: False)
     with pytest.raises(RuntimeError, match=r"no picture between 0\.000 and 2\.000 s"):

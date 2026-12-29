@@ -1,3 +1,4 @@
+import functools
 import hashlib
 import json
 import math
@@ -277,6 +278,27 @@ def _last_frame_end(path: str, start: float, end: float, offset: float) -> float
         default=None)
 
 
+_known = functools.lru_cache(maxsize=256)(lambda path, changed: probe(path))
+
+
+def known(path: str) -> dict:
+    """What `probe` says of a file, asked for once unless the file changes."""
+    return _known(path, os.stat(path).st_mtime_ns)
+
+
+# How much damage in an MPEG-TS is read through, 9 s of a camera's.
+# shortcut: a part right after a longer place cannot be cut, until one turns up; each
+# call takes about 0.2 s longer for every MB.
+DAMAGE_BYTES = 32 << 20
+
+
+def past_damage(path: str) -> list[str]:
+    """The option, in front of the input, with which ffmpeg and ffprobe find what comes after
+    a damaged place of an MPEG-TS. They give up after 64 KB of it without, and as they look
+    for a time all over the file, also on the way to a part far from that place."""
+    return ["-resync_size", str(DAMAGE_BYTES)] if known(path)["container"] == "mpegts" else []
+
+
 def longest_gap(times: list[float]) -> tuple[float, float]:
     """The two frames next to each other, in the order they are shown, that are
     furthest apart; (0, 0) for fewer than two."""
@@ -289,7 +311,7 @@ def _decode(path: str, start: float, end: float, *options: str) -> list[float | 
     `end`, one of the file's own: the time of each frame, and its complaints as
     text, in that order. Not with ffprobe, which stops at the first damage."""
     done = ffbin.run(
-        [ffbin.ffmpeg_exe(), "-v", "repeat+level+info", "-nostats", "-copyts", *options,
+        [ffbin.ffmpeg_exe(), "-v", "repeat+level+info", "-nostats", "-copyts", *options, *past_damage(path),
          *(["-ss", f"{start:.6f}"] if start else []), "-i", path, "-to", f"{end:.6f}",
          "-map", "0:V:0", "-vf", "showinfo=checksum=0", "-fps_mode", "passthrough",
          "-enc_time_base", "1:1000000", "-f", "null", "-"],
@@ -412,7 +434,7 @@ def _packet_pts(path: str, interval: str, keyframes: bool = False) -> list[float
     out = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "V:0",
          "-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0",
-         "-read_intervals", interval, path],
+         "-read_intervals", interval, *past_damage(path), path],
         capture_output=True, text=True, check=True,
     ).stdout
     pts = []
@@ -475,6 +497,29 @@ def frames_around(path: str, t: float, seek: float, offset: float = 0.0
         ahead = 30 * ahead if no_later else ahead
 
 
+def gap_since_keyframe(path: str, t: float, until: float, offset: float = 0.0) -> float | None:
+    """The last frame ahead of the first gap of more than BREAK_S between the keyframe that
+    the frame at `t` needs and `until`. When that gap is a damaged place, the frame at `t` is
+    made from pictures that are lost."""
+    keyframe = keyframe_before(path, t, offset)
+    pts = _packet_pts(path, _interval(max(0.0, keyframe - 1), until, offset))
+    times = sorted(p - offset for p in pts if keyframe - 1e-3 <= p - offset < until)
+    return next((a for a, b in zip(times, [*times[1:], until]) if b - a > BREAK_S), None)
+
+
+def whole_from(path: str, t: float) -> float:
+    """From when on the picture is whole again after a damaged place that ends at `t`: in an
+    MPEG-TS from the next keyframe on."""
+    if not past_damage(path):
+        return t
+    offset = known(path)["start_time"]
+    try:
+        keyframes = _packet_pts(path, _interval(max(0.0, t - 1), t + 30, offset), True)
+    except subprocess.CalledProcessError:  # there is more damage than is read through
+        return t
+    return min((k - offset for k in keyframes if k - offset >= t - 1e-3), default=t)
+
+
 def interlaced(path: str, start: float, end: float, frames_only: bool = False) -> bool:
     """Whether the file, or a frame between the two times, the file's own, says
     that it is interlaced. Not every file does: some have it on the frames only.
@@ -486,7 +531,7 @@ def interlaced(path: str, start: float, end: float, frames_only: bool = False) -
         says = set(ffbin.run(
             [ffprobe_exe(), "-v", "error", "-select_streams", "V:0", "-skip_frame", skip,
              "-show_entries", "stream=field_order:frame=interlaced_frame", "-of", "csv=p=0",
-             "-read_intervals", f"{start:.6f}%{end:.6f}", path],
+             "-read_intervals", f"{start:.6f}%{end:.6f}", *past_damage(path), path],
             decodes_s=end - start, capture_output=True, text=True,
             check=True).stdout.replace(",", " ").split())
         if says & {"0", "1"}:
@@ -565,7 +610,7 @@ def _keyframe_sizes(path: str, intervals: str, seconds: float) -> list[tuple[flo
     done = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "V:0", "-skip_frame", "nokey",
          "-show_entries", "frame=best_effort_timestamp_time,width,height", "-of", "json",
-         "-read_intervals", intervals, path],
+         "-read_intervals", intervals, *past_damage(path), path],
         decodes_s=seconds, capture_output=True, text=True, errors="replace",
     )  # Not check=True: other checks say what is wrong with a damaged file.
     ffbin.check_not_killed(done.args[0], done.returncode)
@@ -613,7 +658,7 @@ def seek_delay(path: str, t: float) -> float:
     out = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "V:0",
          "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0",
-         "-read_intervals", f"%+#1,{t - 2:.6f}%{t + 0.5:.6f}", path],
+         "-read_intervals", f"%+#1,{t - 2:.6f}%{t + 0.5:.6f}", *past_damage(path), path],
         capture_output=True, text=True, check=True,
     ).stdout
     frames = [(float(shown), float(shown) - float(decoded))

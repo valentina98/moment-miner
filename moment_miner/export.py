@@ -26,8 +26,9 @@ from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
 from .probe import (BREAK_S, H265_FIELDS, HELD_S, ROUNDED_S, damaged, frames_around, has_picture,
                     interlaced, keyframe_before, last_frame_end, last_packet, longest_gap,
-                    malformed, may_lack_its_end, packet_times, picture_end, picture_sizes,
-                    picture_span, probe, seek_delay, unreadable_sound)
+                    gap_since_keyframe, malformed, may_lack_its_end, packet_times, past_damage,
+                    picture_end, picture_sizes, picture_span, probe, seek_delay, unreadable_sound,
+                    whole_from)
 from .smartcut import PYAV
 
 
@@ -220,9 +221,14 @@ def _check_undamaged(path: str, spans: list[tuple[float, float]], out: str,
     if not (complaints.strip() or after - before > BREAK_S or malformed(out, length, len(times))):
         return
     for start, end in spans:
-        if place := damaged(path, start, end):
-            raise RuntimeError("the video is damaged between {:.2f} and {:.2f} s, and the clip "
-                               "would lack that; cut the parts before and after it".format(*place))
+        _refuse_damage(path, start, end)
+
+
+def _refuse_damage(path: str, start: float, end: float) -> None:
+    if place := damaged(path, start, end):
+        raise RuntimeError(f"the video is damaged between {place[0]:.3f} and "
+                           f"{whole_from(path, place[1]):.3f} s, and the clip would lack that; "
+                           "cut the parts before and after it")
 
 
 @contextmanager
@@ -327,8 +333,8 @@ def _stream_copy(path: str, start: float, end: float, out: str,
     errors = []
     for mapping in (["-map", "0", "-ignore_unknown"], ["-map", "0:v", "-map", "0:a?"]):
         result = ffbin.run_while_growing(
-            [ffmpeg_exe(), "-y", "-v", "error", *before, *ffbin.turn(rotation), "-i", path, *after,
-             *mapping, *left_out, "-c", "copy", "-avoid_negative_ts", "make_zero", out],
+            [ffmpeg_exe(), "-y", "-v", "error", *past_damage(path), *before, *ffbin.turn(rotation),
+             "-i", path, *after, *mapping, *left_out, "-c", "copy", "-avoid_negative_ts", "make_zero", out],
             out, encoding=ffbin.ENCODING,
         )
         if result.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 1024:
@@ -571,7 +577,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     end = min(end, length)
     keyframe = keyframe_before(path, start, offset, missing=None)
     seek = max(0.0, (keyframe or 0.0) - 1)
-    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-copyts"]
+    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-copyts", *past_damage(path)]
     # Without a seek to 0, after which an FLV gives no picture.
     cmd += ["-ss", f"{seek:.6f}"] if seek else []
     # Turned below and not here, because ffmpeg would do it before the two half
@@ -620,6 +626,11 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
 
     held, following = frames_around(path, start, seek, offset)
     held_start = held is not None and (length if following is None else following) - start > HELD_S
+    if past_damage(path):
+        later = length if following is None else following
+        gap = gap_since_keyframe(path, held if held_start else later, later, offset)
+        if gap is not None:  # a picture that is held, or a damaged place
+            _refuse_damage(path, gap, max(end, later))
     if held_start:
         filters = [f"trim=start={held + offset - ROUNDED_S:.6f}:end={stop:.6f}"]
         shown = f"max(PTS\\,{tick(start)})"
@@ -691,8 +702,13 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         begins = 0
     else:  # a recording can start between two keyframes, and shows nothing before its first
         begins = math.inf if keyframe is None else following - start
-    _check_picture(out, begins, end - start, encode.fps or source["fps"],
-                   encode.audio and source["has_audio"])
+    try:
+        _check_picture(out, begins, end - start, encode.fps or source["fps"],
+                       encode.audio and source["has_audio"])
+    except RuntimeError:
+        with suppress(subprocess.CalledProcessError):
+            _refuse_damage(path, start, end)  # which says why, and what to do
+        raise
     return result.stderr
 
 

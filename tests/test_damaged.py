@@ -128,7 +128,7 @@ def test_only_what_ffmpeg_complains_of_counts(videos, tmp_path, monkeypatch):
 
 
 def test_the_message_names_the_place_and_the_way_out(videos, tmp_path):
-    with pytest.raises(RuntimeError, match=r"damaged between [34]\.\d\d and [56]\.\d\d s.*before "
+    with pytest.raises(RuntimeError, match=r"damaged between [34]\.\d+ and [56]\.\d+ s.*before "
                                            "and after it"):
         # A constant frame rate fills the gap with copies of the last picture.
         export_clip(str(videos / "plain_damaged.mp4"), 3.0, 7.0, str(tmp_path / "clip.mp4"),

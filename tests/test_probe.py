@@ -138,6 +138,7 @@ def test_the_tag_counts_where_ffprobe_gives_a_stream_the_length_of_its_file(monk
 
 def test_a_tiny_start_time_is_not_written_as_an_exponent(monkeypatch):
     asked = []
+    monkeypatch.setattr(probe_mod, "known", lambda path: {"container": "mov,mp4"})
     monkeypatch.setattr(probe_mod.ffbin, "run",
                         lambda cmd, **_: asked.extend(cmd)
                         or SimpleNamespace(args=cmd, returncode=0,

@@ -18,7 +18,8 @@ import numpy as np
 from . import ffbin
 from .ffbin import ffmpeg_exe, ffprobe_exe
 from .probe import (
-    BREAK_S, KEEP_JUMPS, damaged, keyframe_before, last_frame_end, picture_end, probe, time_jumps)
+    BREAK_S, KEEP_JUMPS, damaged, keyframe_before, known, last_frame_end, picture_end, probe,
+    time_jumps)
 
 # Keep the short side at or above the embedding processor's input: SigLIP2-256
 # resizes to a flat 256x256 with no crop, so a 180-row raster is upsampled 1.42x
@@ -75,12 +76,11 @@ def _needed_only(path: str, every: float) -> list[str]:
 
 # MPEG files have no index, so that a seek can land on the keyframe after the time it is given.
 WITHOUT_INDEX = {".ts", ".mts", ".m2ts", ".mpg", ".mpeg"}
-_start_time = functools.lru_cache(maxsize=256)(lambda path, changed: probe(path)["start_time"])
 
 
 def _start(path: str) -> float:
-    """The time in the file at which it starts, asked for once unless the file changes."""
-    return _start_time(path, os.stat(path).st_mtime_ns)
+    """The time in the file at which it starts."""
+    return known(path)["start_time"]
 
 
 def _keyframe(path: str, t: float) -> float:
