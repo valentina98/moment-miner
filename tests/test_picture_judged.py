@@ -63,7 +63,8 @@ def test_a_video_damaged_in_the_middle_is_not_judged_until_it_is_whole(tmp_path)
     said = mm("mark", "--model", "mock")
     assert "cannot be decoded, so the file is damaged there" in said and "'errors': 1" in said
     video.write_bytes(whole)
-    assert "'unchanged': 1" in mm("index", "--no-asr", "--yes")
+    # Its segments in the damaged place were left out, so it is read again.
+    assert "'changed': 1" in mm("index", "--no-asr", "--yes")
     assert "'videos': 1" in mm("mark", "--model", "mock")
 
 

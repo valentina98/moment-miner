@@ -967,8 +967,8 @@ class Manifest:
                   damage: Iterable[tuple[float, float]] = ()):
         """`unreadable_from` is the second at which the file breaks off, None
         when no such second is known. `whole` is False when segments are missing
-        all the same, and `damage` the places before that which cannot be read. All are done: reading an unchanged file again would find
-        the same.
+        all the same, and `damage` the places before that which cannot be read.
+        All are done: reading an unchanged file again would find the same.
 
         Identical files share one set of segments, so the settings count for
         each of them that is indexed."""
