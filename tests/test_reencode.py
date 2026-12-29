@@ -353,6 +353,25 @@ def test_timecode_moves_on_by_the_cut_start(tc, fps, seconds, want):
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("encoder, end", [
+    (["libx264"], 10), (["mpeg2video", "-b:v", "1M", "-bf", "2"], 10), (["mpeg2video", "-b:v", "1M", "-bf", "2"], 8.6)])
+def test_a_part_right_behind_a_damaged_place_of_a_ts_is_cut(tmp_path, encoder, end):
+    """The part and its keyframe are whole, the second or two before are not."""
+    video = tmp_path / "a.ts"
+    subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=12", "-f", "lavfi",
+         "-i", "sine=440:d=12", "-c:v", *encoder, "-pix_fmt", "yuv420p", "-g", "25", "-c:a", "aac", str(video)],
+        check=True, capture_output=True)
+    whole, data = _frames(video), bytearray(video.read_bytes())
+    at, long = int(len(data) * .4), int(len(data) * .16)
+    data[at:at + long] = bytes(long)
+    video.write_bytes(data)
+    out, _, _ = export_clip(str(video), 8, end, str(tmp_path / "clip.ts"), encode=Encode(codec="h264"))
+    clip, n = _frames(out), round((end - 8) * 25)
+    assert (len(clip), _closest(clip[0], whole), _closest(clip[-1], whole)) == (n, 200, 199 + n)
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("encode, want", [(None, "10:00:02:00"), (Encode(), "10:00:02:10")])
 def test_the_timecode_of_a_clip_is_that_of_its_first_picture(tmp_path, stamped_video, encode, want):
     """The MKV names the timecode of its start on the video track, and its sound

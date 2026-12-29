@@ -432,10 +432,13 @@ def keyframe_before(path: str, t: float, offset: float = 0.0, lookback: float = 
     """Latest keyframe timestamp <= t. `offset` is the file's `start_time`.
 
     Looks close to `t` first, because ffprobe stops at a damaged place on the
-    way, and widens the search window for long-GOP files before giving up and
-    returning `missing`.
+    way, closer still where it cannot begin, as inside such a place, and widens
+    the search window for long-GOP files before giving up and returning `missing`.
     """
-    for lb in (2.0, lookback, lookback * 10):
+    closer = False
+    for lb in (2.0, 1.5, 1.0, 0.5, lookback, lookback * 10):
+        if lb < 2.0 and not closer:
+            continue
         start = max(0.0, t - lb)
         last = start == 0.0 or lb > lookback
         try:
@@ -443,13 +446,28 @@ def keyframe_before(path: str, t: float, offset: float = 0.0, lookback: float = 
         except subprocess.CalledProcessError:  # a seek into a damaged place
             if last:
                 raise
+            closer = True
             continue
+        closer = False
         candidates = [p - offset for p in keyframes if p - offset <= t + 1e-3]
         if candidates:
             return max(candidates)
         if last:
             break
     return missing
+
+
+def seek_for(path: str, keyframe: float, offset: float = 0.0) -> float:
+    """From when to read a file to get the keyframe at `keyframe`. MPEG-TS has no index, so
+    a seek can land on the keyframe after the time it is given; a second of room makes that
+    this one at the latest. No room where that second is damaged: ffprobe gives up there."""
+    seek = max(0.0, keyframe - 1)
+    if seek:
+        found = ffbin.run([ffprobe_exe(), "-v", "error", "-select_streams", "V:0", "-show_entries",
+                           "packet=pts_time", "-read_intervals", f"{seek + offset:.6f}%+#1", path],
+                          capture_output=True)
+        return keyframe if found.returncode else seek
+    return seek
 
 
 def frames_around(path: str, t: float, seek: float, offset: float = 0.0

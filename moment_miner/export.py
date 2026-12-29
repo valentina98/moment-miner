@@ -27,7 +27,7 @@ from .manifest import PARTIAL
 from .probe import (BREAK_S, H265_FIELDS, HELD_S, ROUNDED_S, damaged, frames_around, has_picture,
                     interlaced, keyframe_before, last_frame_end, last_packet, longest_gap,
                     malformed, may_lack_its_end, packet_times, picture_end, picture_sizes,
-                    picture_span, probe, seek_delay, unreadable_sound)
+                    picture_span, probe, seek_delay, seek_for, unreadable_sound)
 from .smartcut import PYAV
 
 
@@ -553,8 +553,6 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     bitrate, the one setting a constant-quality scale cannot copy. Audio is
     copied, not re-encoded, unless the clip's file cannot hold it.
     """
-    # MPEG-TS has no index, so a seek can land on the keyframe after the time it
-    # is given; a second of room makes that the one before `start` at the latest.
     # -copyts keeps the file's own times, which ffmpeg otherwise shifts in a TS
     # whose sound is left out. They count from `offset`, but the seek from 0.
     offset = source["start_time"]
@@ -570,7 +568,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         end, beyond = max(end, last), 1 / (source["fps"] or 25)
     end = min(end, length)
     keyframe = keyframe_before(path, start, offset, missing=None)
-    seek = max(0.0, (keyframe or 0.0) - 1)
+    seek = seek_for(path, keyframe or 0.0, offset)
     cmd = [ffmpeg_exe(), "-y", "-v", "error", "-copyts"]
     # Without a seek to 0, after which an FLV gives no picture.
     cmd += ["-ss", f"{seek:.6f}"] if seek else []
@@ -623,7 +621,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     if held_start:
         filters = [f"trim=start={held + offset - ROUNDED_S:.6f}:end={stop:.6f}"]
         shown = f"max(PTS\\,{tick(start)})"
-    held, _ = frames_around(path, end, max(0.0, keyframe_before(path, end, offset) - 1), offset)
+    held, _ = frames_around(path, end, seek_for(path, keyframe_before(path, end, offset), offset), offset)
     held_end = held is not None and end - max(start, held) > HELD_S
     if held_end:
         # Once more just before the end, because not every file can say how long
