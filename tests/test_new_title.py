@@ -87,11 +87,33 @@ def test_a_video_keeps_its_id_where_its_file_was_known_as_another(world):
     assert world.manifest().id_of(copy) == vid
 
 
-def test_a_titled_video_with_a_new_time_is_no_other_file(world):
+def test_a_copy_of_a_titled_video_is_that_video_whichever_is_met_first(world):
+    vid, copy = fingerprint(str(world.video)), world.folder / "a copy.mp4"
+    world.rewrite("-c", "copy", "-metadata", "title=one")
+    shutil.copy(world.video, copy)
+    world.index()
+    manifest = world.manifest()
+    assert manifest.id_of(copy) == manifest.id_of(world.video) == vid
+
+
+def test_the_number_of_a_video_is_renewed_for_all_its_files(world):
+    manifest, vid = world.manifest(), fingerprint(str(world.video))
     world.rewrite("-c", "copy", "-metadata", "title=one")
     world.index()
-    os.utime(world.video, (1, 1))
+    with manifest.conn:  # as another version of ffprobe gives it
+        manifest.conn.execute("UPDATE pictures SET picture = 'other'")
+    manifest.add_picture(str(world.video), vid, 10.0)
+    world.rewrite("-c", "copy", "-metadata", "title=another")
+    assert manifest.id_of(world.video) == vid
+
+
+def test_a_titled_video_is_no_other_file(world):
     manifest = world.manifest()
+    world.rewrite("-c", "copy", "-metadata", "title=one")
+    video = manifest.video(str(world.video))
+    assert not manifest.is_another_file(video) and manifest._is_still(video)
+    world.index()
+    os.utime(world.video, (1, 1))
     video = manifest.video(str(world.video))
     assert not manifest.is_another_file(video) and manifest._is_still(video)
     record_again(world.video)

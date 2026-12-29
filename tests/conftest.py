@@ -59,13 +59,14 @@ def fast_video(tmp_path):
 
 
 def record_again(video):
-    """Put another video in its place, which is as long and has the same picture, but
-    other sound: `mm` takes a file with both the same for the video it was."""
-    made = video.with_suffix(".new.mp4")
+    """Put another video in its place, which is as long, with other sound and other colors:
+    `mm` takes a file with the same picture and sound for the video it was."""
+    made, was = video.with_suffix(".new.mp4"), video.read_bytes()
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-c:v", "copy", "-af", "volume=0.5",
-                    str(made)], check=True)
+                    "-bsf:v", "h264_metadata=video_full_range_flag=1", str(made)], check=True)
     video.write_bytes(made.read_bytes())
     made.unlink()
+    assert video.read_bytes() != was
 
 
 def with_unreadable_sound(video, track, codec=b"apac"):

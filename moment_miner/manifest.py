@@ -335,11 +335,8 @@ class Manifest:
     def is_another_file(self, video: sqlite3.Row) -> bool:
         """Whether the file at a video's path is not the one the index knows, by its
         content: a copy can have another time. Not known of one that cannot be read."""
-        path = video["path"]
         try:
-            st = os.stat(path)
-            return st.st_size != video["size"] or (
-                st.st_mtime != video["mtime"] and self.content_id(path) != video["id"])
+            return not self._is_still(video)
         except OSError:
             return False
 
@@ -360,6 +357,9 @@ class Manifest:
                 with self.conn:
                     self.conn.execute("INSERT OR REPLACE INTO pictures VALUES (?, ?, ?, ?)",
                                       (own, video_id, picture, length))
+                    # Also for its other files: another ffprobe can give another number.
+                    self.conn.execute("UPDATE pictures SET picture = ?, length = ? WHERE video_id = ?",
+                                      (picture, length, video_id))
 
     def _is_still_seen(self, video: sqlite3.Row) -> bool:
         """Whether the changed file at a video's path has its picture and its sound."""
@@ -508,7 +508,8 @@ class Manifest:
         seen, skipped, unreadable, added = set(), set(), {}, []
         folders = None
         # As they are before this scan: a copy can be met before the file it was made from.
-        rows = self.conn.execute("SELECT id, size, mtime FROM videos").fetchall()
+        rows = self.conn.execute("SELECT path, id, size, mtime FROM videos").fetchall()
+        known_paths = {r["path"] for r in rows}
         known_ids = {r["id"] for r in rows}
         by_stat = {(r["size"], r["mtime"]): r["id"] for r in rows}
 
@@ -516,7 +517,8 @@ class Manifest:
             if not spec.match_file(Path(e.filename).relative_to(root).as_posix() + "/"):
                 unreadable[e.filename] = e.strerror
 
-        for p in videos_in(root, cannot_list):
+        # The videos it knows first, so that a copy of one with a new title is known as that one.
+        for p in sorted(videos_in(root, cannot_list), key=lambda p: str(p) not in known_paths):
             if on_host(p) in exported and self.holds_a_clip(p):
                 continue
             if spec.match_file(p.relative_to(root).as_posix()):
