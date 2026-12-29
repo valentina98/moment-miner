@@ -2,6 +2,7 @@ import functools
 import math
 import os
 import sqlite3
+import subprocess
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -872,7 +873,8 @@ def caption_indexed(
 
 
 def _why(error: Exception, path: str) -> str:
-    if isinstance(error, FileNotFoundError) and error.filename == path:
+    # From ffmpeg, which reads each still, it is a CalledProcessError.
+    if isinstance(error, (OSError, subprocess.CalledProcessError)) and not os.path.exists(path):
         return "its file is gone; if it was renamed or moved, `mm index` its folder and run this again"
     return str(error)
 
