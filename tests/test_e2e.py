@@ -406,7 +406,7 @@ def test_the_picture_is_indexed_to_its_end_when_sound_goes_on(tmp_path, name, se
 @pytest.mark.parametrize("name", ["a.mp4", "a.mkv", "a.ts"])
 def test_a_picture_that_starts_after_the_sound_is_indexed_to_its_end(tmp_path, name):
     # With a single keyframe, which a seek in a TS file can miss.
-    whole = _video(tmp_path / "whole.mp4", 9, "-g", "250", sound=20)
+    whole = _video(tmp_path / "whole.mp4", 9, "-g", "250", sound=22)
     late = tmp_path / "archive" / name
     late.parent.mkdir()
     subprocess.run(

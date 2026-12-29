@@ -356,12 +356,12 @@ def test_timecode_moves_on_by_the_cut_start(tc, fps, seconds, want):
 @pytest.mark.parametrize("encode, want", [(None, "10:00:02:00"), (Encode(), "10:00:02:10")])
 def test_the_timecode_of_a_clip_is_that_of_its_first_picture(tmp_path, stamped_video, encode, want):
     """The MKV names the timecode of its start on the video track, and its sound
-    begins one AAC frame before the picture, which is one picture here."""
+    begins one AAC frame before the picture, which is one picture here. FFmpeg 9 lets both begin at once."""
     video = tmp_path / "stamped.mkv"
     subprocess.run([ffmpeg_exe(), "-v", "error", "-i", str(stamped_video), "-map", "0:v", "-map", "0:a",
                     "-c", "copy", str(video)], check=True, capture_output=True)
     source = probe(str(video))
-    assert source["timecode"] == "10:00:00:00" and source["video_start"] > source["start_time"]
+    assert source["timecode"] == "10:00:00:00" and source["video_start"] >= source["start_time"]
     start = 2.2 + source["video_start"] - source["start_time"]
     out, _, _ = export_clip(str(video), start, start + 1, str(tmp_path / "clip.mkv"),
                             smart=False, encode=encode)
