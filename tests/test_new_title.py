@@ -109,6 +109,39 @@ def test_a_title_written_into_a_video_that_waits_for_its_index_is_no_other_video
     assert "'indexed': 1" in world.index()
 
 
+def test_what_is_noted_between_the_title_and_the_next_index_is_kept(world):
+    vid = fingerprint(str(world.video))
+    world.rewrite("-c", "copy", "-metadata", "title=one")
+    manifest = world.manifest()
+    manifest.set_rotation(str(world.video), 90)
+    assert manifest.id_of(world.video) == vid
+    world.index()
+    assert manifest.rotation(str(world.video)) == 90
+
+
+@pytest.mark.parametrize("ended", ["hung", "killed"])
+def test_a_video_is_left_as_it_is_when_its_picture_could_not_be_read(world, monkeypatch, ended):
+    from moment_miner import probe as module
+
+    vid, run = fingerprint(str(world.video)), module.ffbin.run
+    world.rewrite("-c", "copy", "-metadata", "title=one")
+
+    def stopped(cmd, *args, **kwargs):
+        if "-show_data_hash" not in cmd:
+            return run(cmd, *args, **kwargs)
+        if ended == "hung":
+            raise module.ffbin.FFmpegTimeout("ffprobe gave no result in 300 s")
+        return subprocess.CompletedProcess(cmd, -9, "", "")
+
+    monkeypatch.setattr(module.ffbin, "run", stopped)
+    manifest = world.manifest()
+    counts = manifest.scan(world.folder)
+    assert "ffprobe" in counts["unreadable"][str(world.video)]
+    monkeypatch.undo()
+    assert manifest.video(str(world.video))["id"] == vid
+    assert "'indexed': 0" in world.index() and manifest.id_of(world.video) == vid
+
+
 def test_a_cover_picture_is_no_change_of_the_video(world):
     vid, cover = fingerprint(str(world.video)), world.folder.parent / "cover.png"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:size=64x64",
@@ -149,6 +182,17 @@ def test_a_change_in_the_middle_alone_is_seen(tmp_path):
     whole, same, other = joined("whole"), joined("same"), joined("other", "-vf", "negate")
     assert whole == same and whole[1]
     assert whole[0] == other[0] and whole[1] != other[1]
+
+
+def test_a_video_that_would_hide_a_change_in_the_middle_has_no_picture_id(tmp_path, synthetic_video):
+    """PCM sound and a picture whose frames all have one size keep the number of bytes."""
+    pcm, even = tmp_path / "pcm.mov", tmp_path / "even.mov"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(synthetic_video), "-c:v", "copy", "-c:a", "pcm_s16le",
+                    str(pcm)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:size=64x64:duration=3", "-c:v",
+                    "mjpeg", str(even)], check=True)
+    assert picture_id(str(synthetic_video), 10)
+    assert picture_id(str(pcm), 10) is None and picture_id(str(even), 3) is None
 
 
 def test_a_container_that_does_not_say_enough_has_no_picture_id(tmp_path, synthetic_video):

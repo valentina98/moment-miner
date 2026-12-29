@@ -315,12 +315,18 @@ class Manifest:
         except OSError:
             return False
 
-    def content_id(self, path: str | Path) -> str:
-        """The id of a file by its content, which for one into which a program wrote a
-        title is the id that the video had before."""
-        own = fingerprint(str(path))
+    def content_id(self, path: str | Path, known_ids: set[str] | None = None) -> str:
+        """The id of a file by its content, which for one into which a program wrote a title
+        is the id that the video at its path has. Not where the index, or `known_ids`, holds
+        the file as another video."""
+        path, own = Path(path), fingerprint(str(path))
         row = self.conn.execute("SELECT video_id FROM pictures WHERE content_id = ?", (own,)).fetchone()
-        return row["video_id"] if row else own
+        vid, video = row["video_id"] if row else own, self.video(str(path.parent.resolve() / path.name))
+        if not video or vid == video["id"]:
+            return vid
+        known = vid in known_ids if known_ids is not None else self.conn.execute(
+            "SELECT 1 FROM videos WHERE id = ?", (vid,)).fetchone()
+        return video["id"] if not known and self._is_still_seen(video) else vid
 
     def is_another_file(self, video: sqlite3.Row) -> bool:
         """Whether the file at a video's path is not the one the index knows, by its
@@ -330,7 +336,7 @@ class Manifest:
             st = os.stat(path)
             return st.st_size != video["size"] or (
                 st.st_mtime != video["mtime"] and self.content_id(path) != video["id"])
-        except OSError:
+        except (OSError, RuntimeError):
             return False
 
     def _is_still(self, row: sqlite3.Row) -> bool:
@@ -343,23 +349,17 @@ class Manifest:
     def add_picture(self, path: str, video_id: str, length: float) -> None:
         """Remember the picture and the sound of an indexed video, so that `scan` knows them
         again when its file changes. Not of another file that has taken its name meanwhile."""
-        with suppress(OSError):
+        with suppress(OSError, RuntimeError):
             if (picture := picture_id(path, length)) and self.content_id(path) == video_id:
                 with self.conn:
                     self.conn.execute("INSERT OR REPLACE INTO pictures VALUES (?, ?, ?, ?)",
                                       (fingerprint(path), video_id, picture, length))
 
     def _is_still_seen(self, video: sqlite3.Row) -> bool:
-        """Whether the changed file at a video's path has its picture and its sound; from
-        then on that file is known as the video, wherever it is."""
-        path, vid = video["path"], video["id"]
-        known = self.conn.execute("SELECT picture, length FROM pictures WHERE video_id = ?", (vid,)).fetchone()
-        if not known or picture_id(path, known["length"]) != known["picture"]:
-            return False
-        with self.conn:
-            self.conn.execute("INSERT OR REPLACE INTO pictures VALUES (?, ?, ?, ?)",
-                              (fingerprint(path), vid, known["picture"], known["length"]))
-        return True
+        """Whether the changed file at a video's path has its picture and its sound."""
+        known = self.conn.execute("SELECT picture, length FROM pictures WHERE video_id = ?",
+                                  (video["id"],)).fetchone()
+        return bool(known) and picture_id(video["path"], known["length"]) == known["picture"]
 
     def _ids(self, video: str) -> set[str]:
         # By host path: a container can see one folder under two mounts.
@@ -519,7 +519,7 @@ class Manifest:
                 unreadable[printable] = "its name is not valid UTF-8: rename it"
                 continue
             row = self.conn.execute(
-                "SELECT path, id, size, mtime, unreadable_from IS NOT NULL OR"
+                "SELECT id, size, mtime, unreadable_from IS NOT NULL OR"
                 " path IN (SELECT path FROM partly_read) AS partly FROM videos WHERE path = ?",
                 (str(p),)
             ).fetchone()
@@ -531,19 +531,17 @@ class Manifest:
                 if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
                     counts["unchanged"] += 1
                     continue
-                vid = self.content_id(p)
-                if row and not row["partly"] and vid not in known_ids and self._is_still_seen(row):
-                    vid = row["id"]
+                vid = self.content_id(p, known_ids)
                 if not row and self.is_own(vid):
                     folders = folders or _MovedFolders(self)
                     if folders.brought(p):
                         self.add_export(p)
                         continue
-            except OSError as e:
+            except (OSError, RuntimeError) as e:  # The second when ffprobe hung or was killed.
                 # A file listed a moment ago and gone now is no deletion yet: a
                 # drive that drops out looks the same. Only a link to nothing is.
                 if not (isinstance(e, FileNotFoundError) and p.is_symlink()):
-                    unreadable[str(p)] = e.strerror
+                    unreadable[str(p)] = getattr(e, "strerror", None) or str(e)
                 continue
             # A new time alone, as every file of a restored backup can have, or a new
             # title. Not for a video read in part: the new file may be the whole one.
@@ -551,6 +549,10 @@ class Manifest:
                 with self.conn:
                     self.conn.execute("UPDATE videos SET size = ?, mtime = ? WHERE path = ?",
                                       (st.st_size, st.st_mtime, str(p)))
+                    # Then the file is known as this video wherever it is.
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO pictures SELECT ?, video_id, picture, length FROM pictures"
+                        " WHERE video_id = ? LIMIT 1", (fingerprint(str(p)), vid))
                 counts["unchanged"] += 1
                 continue
             # A file with the size and time of a known video is that one, renamed or
