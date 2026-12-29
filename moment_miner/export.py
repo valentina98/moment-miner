@@ -706,7 +706,8 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
         _check_picture(out, begins, end - start, encode.fps or source["fps"],
                        encode.audio and source["has_audio"])
     except RuntimeError:
-        _refuse_damage(path, start, end)  # which says why, and what to do
+        with suppress(subprocess.CalledProcessError):
+            _refuse_damage(path, start, end)  # which says why, and what to do
         raise
     return result.stderr
 
