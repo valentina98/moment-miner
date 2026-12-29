@@ -803,7 +803,7 @@ def caption_indexed(
                 except Exception as e:
                     # The first answer of one in `again` stays.
                     counts["reused" if r["id"] in again else "errors"] += 1
-                    log(f"    {fmt_ts(t0)}: ERROR: {e}")
+                    log(f"    {fmt_ts(t0)}: ERROR: {_why(e, path)}")
                     if r["id"] in again and isinstance(e, (ModelRefused, CutOff)):  # paid for
                         cache.asked_again(r["id"])
                     if isinstance(e, ModelRefused):
@@ -869,6 +869,12 @@ def caption_indexed(
             log(f"{n} segment(s) have no caption yet: the same command without --force buys them")
         raise refused
     return counts
+
+
+def _why(error: Exception, path: str) -> str:
+    if isinstance(error, FileNotFoundError) and error.filename == path:
+        return "its file is gone; if it was renamed or moved, `mm index` its folder and run this again"
+    return str(error)
 
 
 def mark_indexed(
@@ -975,7 +981,7 @@ def mark_indexed(
                                "what was marked before is kept") from e
         except Exception as e:
             counts["errors"] += 1
-            log(f"    ERROR: {e}")
+            log(f"    ERROR: {_why(e, path)}")
             if isinstance(e, ModelRefused):
                 failed_requests = 0
             if failed_requests >= STOP_AFTER:

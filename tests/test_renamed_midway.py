@@ -63,6 +63,22 @@ def test_nothing_is_asked_about_a_file_that_took_the_name(
     assert seen == [] and result.exit_code == 1 and WHY in result.output
 
 
+@pytest.mark.parametrize("command", ["caption", "mark"])
+def test_a_video_renamed_during_the_run_is_named_as_gone(tmp_path, synthetic_video, monkeypatch, command):
+    _indexed(tmp_path, synthetic_video)
+    read = indexer.extract_stills
+
+    def renamed(path, *args, **kwargs):
+        synthetic_video.rename(tmp_path / "renamed.mp4")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(indexer, "extract_stills", renamed)
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent)
+    assert seen == [] and result.exit_code == 1
+    assert "ERROR: its file is gone; if it was renamed or moved, `mm index` its folder" in result.output
+
+
 @pytest.mark.parametrize("command, reply", [("caption", CAPTION), ("mark", "best 1-10")])
 def test_a_video_put_right_in_place_is_still_the_same(
         tmp_path, synthetic_video, monkeypatch, command, reply):
