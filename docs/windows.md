@@ -75,7 +75,7 @@ The first run also downloads the models, the files that let it recognise picture
 mm search "children on the beach"
 ```
 
-After about 40 seconds it prints the best moments, the best first, and one `project:` line for each video:
+After about 40 seconds it prints the moments that fit your words, the best fit first, and one `project:` line for each video:
 
 ```
 C:\Users\Anna\My Videos\rome-day2.mp4
