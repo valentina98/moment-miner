@@ -18,7 +18,7 @@ from moment_miner.cli import main
 from moment_miner.guard import Lock
 from moment_miner.store import SegmentStore
 
-from .conftest import requires_ffmpeg
+from .conftest import requires_ffmpeg, requires_unix
 from .test_captions import (CAPTION, _add_first_video, _api, _bought, _error, _five_segments,
                             _fts, _indexed, _mm)
 
@@ -1131,6 +1131,7 @@ def test_a_batch_is_noted_although_nobody_reads_the_output_any_more(
 
 
 @requires_ffmpeg
+@requires_unix  # Windows renames no folder with an open file in it.
 def test_a_batch_is_named_when_the_data_folder_went_away_while_it_was_sent(
         tmp_path, synthetic_video, monkeypatch, api):
     _indexed(tmp_path, synthetic_video)

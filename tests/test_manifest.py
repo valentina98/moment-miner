@@ -96,7 +96,7 @@ def test_a_copied_folder_that_is_new_with_its_original_keeps_its_clips_out(tmp_p
     shutil.copytree(original, tmp_path / "c")
     shutil.copy(original / "one.mp4", lone)
     manifest.scan(tmp_path)
-    assert [str(Path(p).relative_to(tmp_path)) for p in manifest.paths()] == [
+    assert [Path(p).relative_to(tmp_path).as_posix() for p in manifest.paths()] == [
         "a/one.mp4", "b/video.mp4", "c/video.mp4"]
 
 

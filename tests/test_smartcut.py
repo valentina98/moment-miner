@@ -667,8 +667,8 @@ def test_a_failed_join_is_reported_and_leaves_no_file(tmp_path, monkeypatch):
 
 @requires_ffmpeg
 def test_all_frames_of_an_av1_clip_have_the_colors_of_the_source(tmp_path):
-    video = _made(tmp_path, "a.mp4", "-c:v", "libsvtav1", "-preset", "10", "-g", "50", "-pix_fmt", "yuv420p10le",
-                  "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc")
+    video = _made(tmp_path, "a.mp4", "-c:v", "libsvtav1", "-preset", "10", "-g", "50", "-vf",
+                  "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc")
     out, _, _ = export_clip(str(video), 1.6, 4.4, str(tmp_path / "clip.mp4"))
     frames = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-of", "csv=p=0", "-show_entries",
@@ -1000,7 +1000,8 @@ def test_a_video_trimmed_near_an_open_gop_is_cut_as_it_plays(tmp_path, start):
     subprocess.run(["ffmpeg", "-v", "error", "-ss", str(start / 25), "-i", str(camera), "-c", "copy",
                     str(video)], check=True, capture_output=True)
     out, _, _ = export_clip(str(video), 0, 2, str(tmp_path / "clip.mp4"))
-    assert _closest(_frames(out), _frames(video)) == list(range(50))
+    hidden = start == 29 and _edits(video.read_bytes())[1] == 1  # FFmpeg 9 writes it as below.
+    assert _closest(_frames(out), _frames(video)) == list(range(49 if hidden else 50))
     if start == 29:
         _starts_with_the_hidden_frame(video)
         out, _, _ = export_clip(str(video), 0, 2, str(tmp_path / "other.mp4"))
@@ -1008,6 +1009,7 @@ def test_a_video_trimmed_near_an_open_gop_is_cut_as_it_plays(tmp_path, start):
 
 
 @requires_ffmpeg
+@requires_unix  # Windows takes no such bytes in a command.
 def test_a_trimmed_video_with_an_odd_title_and_a_damaged_start_is_cut_behind_it(tmp_path):
     camera = _made(tmp_path, "camera.mp4", "-c:v", "libx264", "-g", "30", "-bf", "3",
                    "-x264-params", "open-gop=1:b-adapt=0")
@@ -1027,12 +1029,19 @@ def test_a_trimmed_video_with_an_odd_title_and_a_damaged_start_is_cut_behind_it(
     assert _closest(_frames(out), source) == list(range(100, 150))
 
 
+def _edits(data):
+    """Where the first list of what an MP4 shows of a track begins, and how many parts it has."""
+    at = data.index(b"elst") + 8
+    return at, struct.unpack_from(">I", data, at)[0]
+
+
 def _starts_with_the_hidden_frame(video):
     """As FFmpeg 9 writes it: without a mark that the second packet is not shown."""
     data = bytearray(video.read_bytes())
-    at = data.index(b"elst") + 8
-    parts, wait, _, _, length, media = struct.unpack_from(">IIiIIi", data, at)
-    assert parts == 2
+    at, parts = _edits(data)
+    if parts == 1:
+        return
+    _, wait, _, _, length, media = struct.unpack_from(">IIiIIi", data, at)
     struct.pack_into(">IIi", data, at, 1, wait + length, media - 512)
     video.write_bytes(data)
 
