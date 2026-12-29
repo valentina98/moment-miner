@@ -238,20 +238,24 @@ def stands(window: np.ndarray) -> bool:
     return len(window) > 1 and bool((window == window[0]).all())
 
 
-def damage_under(path: str, first: float, last: float) -> tuple[float, float] | None:
-    """The damaged place that lies behind a picture that stands from `first` to `last`, or
-    None when the picture is held."""
+def damage_under(path: str, first: float, last: float, beyond: float = 1.0) -> list[tuple[float, float]]:
+    """The damaged places behind a picture that stands from `first` to `last`, none when the
+    picture is held. `beyond` is how far past `last` such a place can end."""
+    places, start = [], max(0.0, first - 1)
     try:
-        return damaged(path, max(0.0, first - 1), last + 1)
+        while start < last and (place := damaged(path, start, last + beyond)):
+            places.append(place)
+            start = place[1]
     except subprocess.CalledProcessError:
-        return first, last
+        places.append((max(first, start), last))
+    return places
 
 
 def _check_undamaged(path: str, first: float, last: float) -> None:
     """Refuse a video whose picture stands in all stills from `first` to `last` because it
     is damaged there."""
-    if place := damage_under(path, first, last):
-        raise RuntimeError(f"the picture at {place[0]:.1f} s cannot be decoded, so the file is damaged there")
+    if places := damage_under(path, first, last):
+        raise RuntimeError(f"the picture at {places[0][0]:.1f} s cannot be decoded, so the file is damaged there")
 
 
 def extract_stills(path: str, times, max_side: int, rotation: int | None = None,

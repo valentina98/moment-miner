@@ -5,7 +5,6 @@ import sqlite3
 import subprocess
 import time
 from collections import Counter, defaultdict
-from contextlib import suppress
 from pathlib import Path
 
 from .batches import Batches
@@ -145,12 +144,11 @@ def _in_damage(path: str, standing: list[tuple[float, float]], frames_per_window
             rows.append([(t0, t1)])
     found = {}
     for row in rows:
-        t0, t1 = row[-1]
-        with suppress(FFmpegTimeout):
-            # A span further, because the place ends in the one after the last.
-            if place := damage_under(path, row[0][0], min(2 * t1 - t0, duration)):
-                found |= {t0: place for t0, t1 in row if place[0] <= t0 + (t1 - t0) / frames_per_window
-                          and t1 - (t1 - t0) / frames_per_window <= place[1]}
+        first, (t0, last) = row[0][0], row[-1]
+        # A span further, because the place ends in the one after the last.
+        for place in damage_under(path, first, last, min(last - t0, duration - last)):
+            found |= {t0: place for t0, t1 in row if place[0] <= t0 + (t1 - t0) / frames_per_window
+                      and t1 - (t1 - t0) / frames_per_window <= place[1]}
     return found
 
 
@@ -291,7 +289,8 @@ def index_pending(
             manifest.forget_settings(path, backend.name)
             store.delete_path(path)
             store.add(rows)
-            store.delete_copies(vid, path)
+            if not in_damage:  # what a whole copy shows there stays
+                store.delete_copies(vid, path)
             damage = sorted(set(in_damage.values()))
             manifest.mark_done(path, duration, settings, broken_at, whole=not unreadable, damage=damage)
             if broken_at is None and not unreadable:
