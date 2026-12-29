@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
-from moment_miner import frames, manifest
+from moment_miner import frames, manifest, probe
 from moment_miner.cli import main
 
 from .conftest import requires_ffmpeg
@@ -74,6 +74,13 @@ def test_what_comes_after_the_damaged_place_is_read_at_its_own_time(video):
     assert np.array_equal(whole[4.0], damaged[4.0])
     # The picture is back at the first keyframe after the place, which can be the one at 32 s.
     assert np.array_equal(whole[32.0][3:], damaged[32.0][3:])
+
+
+def test_the_end_of_the_picture_is_found_behind_a_damaged_place(tmp_path):
+    video = tmp_path / "a.ts"
+    _make(video)
+    _damage(video, 0.5, 0.93)
+    assert probe.last_frame_end(str(video), 32, 41, probe.probe(str(video))["start_time"]) == pytest.approx(40, abs=0.1)
 
 
 def test_a_picture_that_is_held_is_indexed_and_captioned(video, tmp_path, monkeypatch):

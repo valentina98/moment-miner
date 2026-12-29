@@ -110,7 +110,8 @@ def time_jumps(path: str, source: dict) -> tuple[float | None, bool]:
     whole file than after a seek: the second at which another recording begins, None when
     none does, and whether a picture is held for so long that it needs KEEP_JUMPS, as over a
     damaged place. `source` is what `probe` says of the file. Reads the file once without
-    decoding it."""
+    decoding it. RuntimeError when a time is wrong as well, because with KEEP_JUMPS ffmpeg
+    then moves all that follows it."""
     listed = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-show_entries",
          "packet=codec_type,stream_index,dts_time,size,pos", "-of", "csv=p=0:nk=1",
@@ -119,15 +120,16 @@ def time_jumps(path: str, source: dict) -> tuple[float | None, bool]:
     ffbin.check_not_killed(listed.args[0], listed.returncode)
     times: dict[str, dict[int, list[float]]] = {"video": {}, "audio": {}}
     # Where the packet with each time lies, less the bytes of all packets before it: from one
-    # to the next this grows by what belongs to no packet.
-    unread: dict[float, float] = {}
-    passed = 0
+    # to the next this grows by what belongs to no packet. Many small frames have no place of
+    # their own, because they begin in the middle of a packet of the file.
+    unread: dict[float, int] = {}
+    passed = last = 0
     for line in listed.stdout.splitlines():
         kind, stream, time, size, pos = line.split(",")[:5]
         if kind in times and time != "N/A":
             times[kind].setdefault(int(stream), []).append(float(time))
             if kind == "video":
-                unread[float(time)] = math.nan if pos == "N/A" else int(pos) - passed
+                unread[float(time)] = last = last if pos == "N/A" else int(pos) - passed
         passed += int(size)
     # The first stream of each kind, as everywhere else.
     picture, sound = (min(streams.items(), default=(0, []))[1] for streams in times.values())
@@ -145,17 +147,24 @@ def time_jumps(path: str, source: dict) -> tuple[float | None, bool]:
             or any(abs(t - middle) < 1 for t in sound))
 
     # A single wrong time is damage.
+    wrong = None
     while len(picture) > 1 and not goes_on(*picture[:2]):
-        picture.pop(0)
+        if picture.pop(0) > picture[0]:
+            wrong = 0.0
     before, holds = picture[0] if picture else 0.0, False
     for now, after in zip(picture, picture[1:]):
         if not goes_on(before, now):
             if not goes_on(now, after):
+                if not before < now < after:  # as the pictures of a slide show do
+                    wrong = before - picture[0]
                 continue
             if not held(before, now):
                 return before - picture[0], holds
             holds = True
         before = now
+    if holds and wrong is not None:
+        raise RuntimeError(f"one of its times is wrong at about {wrong:.1f} s, and elsewhere it has no "
+                           f"new picture for over {CLOSED_S:.0f} s, so what follows cannot be read at its own time")
     return None, holds
 
 
@@ -280,7 +289,7 @@ def _last_frame_end(path: str, start: float, end: float, offset: float) -> float
         [ffprobe_exe(), "-v", "error", "-select_streams", "V:0",
          # pkt_duration_time is the older ffprobe's name for duration_time.
          "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
-         "-of", "json", "-read_intervals", _interval(start, end, offset), path],
+         "-of", "json", "-read_intervals", _interval(start, end, offset), *past_damage(path), path],
         capture_output=True, text=True,
     )
     ffbin.check_not_killed(done.args[0], done.returncode)
