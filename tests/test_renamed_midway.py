@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 from click.testing import CliRunner
 
-from moment_miner import alongside, asr, batches, indexer
+from moment_miner import alongside, asr, batches, frames, indexer
 from moment_miner.captions import CaptionCache
 from moment_miner.cli import main
 from moment_miner.manifest import Manifest
@@ -61,6 +61,27 @@ def test_nothing_is_asked_about_a_file_that_took_the_name(
     with _api(monkeypatch, _bought(reply)) as seen:
         result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent)
     assert seen == [] and result.exit_code == 1 and WHY in result.output
+
+
+@pytest.mark.parametrize("command", ["caption", "mark"])
+@pytest.mark.parametrize("module, step", [(indexer, "extract_stills"), (frames, "_still")])
+def test_a_video_renamed_during_the_run_is_named_as_gone(
+        tmp_path, synthetic_video, monkeypatch, command, module, step):
+    """Before its first still, and before the second."""
+    _indexed(tmp_path, synthetic_video)
+    read, calls = getattr(module, step), []
+
+    def renamed(path, *args, **kwargs):
+        calls.append(path)
+        if len(calls) == (2 if step == "_still" else 1):
+            synthetic_video.rename(tmp_path / "renamed.mp4")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(module, step, renamed)
+    with _api(monkeypatch, _bought(CAPTION)) as seen:
+        result = _mm(monkeypatch, tmp_path, command, synthetic_video.parent)
+    assert seen == [] and result.exit_code == 1
+    assert "ERROR: its file is gone; if it was renamed or moved, `mm index` its folder" in result.output
 
 
 @pytest.mark.parametrize("command, reply", [("caption", CAPTION), ("mark", "best 1-10")])
