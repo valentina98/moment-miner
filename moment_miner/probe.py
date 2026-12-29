@@ -535,12 +535,12 @@ def picture_id(path: str, length: float) -> str | None:
     when its picture, its sound or how players turn it changed: a hash of what the header
     says of both, with their number of bytes, and of the packets at both ends. None where
     that does not show a change in the middle, as in an MKV, an MPEG-TS or with PCM sound,
-    and for a file that cannot be read. `length` is how long the video is, or was before its
+    where one of them starts late, and for a file that cannot be read. `length` is how long the video is, or was before its
     file changed."""
     done = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-show_data_hash", "sha256", "-show_entries",
          "packet=stream_index,size,data_hash:stream=index,codec_type,codec_name,width,height,start_time,"
-         "duration,nb_frames,bit_rate:stream_disposition=attached_pic:stream_side_data=displaymatrix",
+         "duration,nb_frames,bit_rate,extradata_hash:stream_disposition=attached_pic:stream_side_data=displaymatrix",
          # The first second, by time: a count of packets would count a cover too. An end
          # for the second part as well: see `picture_span`.
          "-read_intervals", f"%1,{max(0.0, length - 1):.6f}%+3600", "-of", "json", path],
@@ -553,6 +553,7 @@ def picture_id(path: str, length: float) -> str | None:
     sizes = {i: {p["size"] for p in info["packets"] if p["stream_index"] == i} for i in streams}
     if not streams or not all(
             s.get("nb_frames") and s.get("bit_rate") and s.get("codec_name") in _VARYING
+            and float(s.get("start_time", "inf")) < 0.5  # else its first second is not read
             # Some cameras give each picture as many bytes.
             and (s["codec_type"] == "audio" or len(sizes[i]) > 1) for i, s in streams.items()):
         return None

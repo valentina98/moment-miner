@@ -156,6 +156,7 @@ def test_a_cover_picture_is_no_change_of_the_video(world):
     ["-c:v", "copy", "-af", "volume=0.5"],
     ["-c:a", "copy", "-vf", "drawbox=100:100:50:50:red:fill:enable='between(t,4,6)'"],
     ["-c:v", "copy", "-an"],
+    ["-c", "copy", "-bsf:v", "h264_metadata=video_full_range_flag=1"],  # only the codec's header
 ])
 def test_a_video_with_another_picture_or_sound_is_another(world, change):
     vid = fingerprint(str(world.video))
@@ -196,7 +197,11 @@ def test_a_video_that_would_hide_a_change_in_the_middle_has_no_picture_id(tmp_pa
 
 
 def test_a_container_that_does_not_say_enough_has_no_picture_id(tmp_path, synthetic_video):
-    mkv, text = tmp_path / "a.mkv", tmp_path / "text.mp4"
-    subprocess.run(["ffmpeg", "-v", "error", "-i", str(synthetic_video), "-c", "copy", str(mkv)], check=True)
+    """Nor one whose times start late: then its first second is not read."""
+    text = tmp_path / "text.mp4"
     text.write_text("no video")
-    assert picture_id(str(mkv), 10) is None and picture_id(str(text), 10) is None
+    assert picture_id(str(text), 10) is None
+    for name, *options in (("a.mkv",), ("late.mp4", "-output_ts_offset", "5")):
+        out = str(tmp_path / name)
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(synthetic_video), "-c", "copy", *options, out], check=True)
+        assert picture_id(out, 10) is None
