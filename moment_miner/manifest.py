@@ -119,7 +119,8 @@ CREATE TABLE IF NOT EXISTS earlier_ids (
 CREATE TABLE IF NOT EXISTS pictures (
     content_id TEXT PRIMARY KEY,
     video_id TEXT NOT NULL,
-    picture TEXT NOT NULL
+    picture TEXT NOT NULL,
+    length REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS exported_videos (
     video_id TEXT PRIMARY KEY
@@ -172,18 +173,6 @@ def fingerprint(path: str, chunk: int = 1 << 20) -> str:
     return h.hexdigest()[:16]
 
 
-def is_another_file(video: sqlite3.Row) -> bool:
-    """Whether the file at a video's path is not the one the index knows, by its
-    content: a copy can have another time. Not known of one that cannot be read."""
-    path = video["path"]
-    try:
-        st = os.stat(path)
-        return st.st_size != video["size"] or (
-            st.st_mtime != video["mtime"] and fingerprint(path) != video["id"])
-    except OSError:
-        return False
-
-
 def checksum(path: str) -> str:
     """Of the whole file, unlike `fingerprint`: damage anywhere changes it."""
     with open(path, "rb") as f:
@@ -196,14 +185,6 @@ def spans_text(spans: list[tuple[float, float]]) -> str:
 
 def spans_from(text: str) -> list[tuple[float, float]]:
     return [tuple(float(t) for t in s.split("-")) for s in text.split(", ") if s]
-
-
-def _is_still(row: sqlite3.Row) -> bool:
-    """Whether a video's path still holds the file of its row, put right itself or
-    not, and no other one that has taken the name since its folder was scanned."""
-    st = os.stat(row["path"])
-    return ((st.st_size, st.st_mtime) == (row["size"], row["mtime"])
-            or fingerprint(row["path"]) == row["id"])
 
 
 class _MovedFolders:
@@ -341,25 +322,43 @@ class Manifest:
         row = self.conn.execute("SELECT video_id FROM pictures WHERE content_id = ?", (own,)).fetchone()
         return row["video_id"] if row else own
 
+    def is_another_file(self, video: sqlite3.Row) -> bool:
+        """Whether the file at a video's path is not the one the index knows, by its
+        content: a copy can have another time. Not known of one that cannot be read."""
+        path = video["path"]
+        try:
+            st = os.stat(path)
+            return st.st_size != video["size"] or (
+                st.st_mtime != video["mtime"] and self.content_id(path) != video["id"])
+        except OSError:
+            return False
+
+    def _is_still(self, row: sqlite3.Row) -> bool:
+        """Whether a video's path still holds the file of its row, put right itself or
+        not, and no other one that has taken the name since its folder was scanned."""
+        st = os.stat(row["path"])
+        return ((st.st_size, st.st_mtime) == (row["size"], row["mtime"])
+                or self.content_id(row["path"]) == row["id"])
+
     def add_picture(self, path: str, video_id: str, length: float) -> None:
         """Remember the picture and the sound of an indexed video, so that `scan` knows them
         again when its file changes. Not of another file that has taken its name meanwhile."""
         with suppress(OSError):
             if (picture := picture_id(path, length)) and self.content_id(path) == video_id:
                 with self.conn:
-                    self.conn.execute("INSERT OR REPLACE INTO pictures VALUES (?, ?, ?)",
-                                      (fingerprint(path), video_id, picture))
+                    self.conn.execute("INSERT OR REPLACE INTO pictures VALUES (?, ?, ?, ?)",
+                                      (fingerprint(path), video_id, picture, length))
 
-    def _is_still_seen(self, video: sqlite3.Row, content_id: str) -> bool:
+    def _is_still_seen(self, video: sqlite3.Row) -> bool:
         """Whether the changed file at a video's path has its picture and its sound; from
-        then on `content_id`, the one of that file, is known as the video."""
-        known = self.conn.execute("SELECT picture FROM pictures WHERE video_id = ?",
-                                  (video["id"],)).fetchone()
-        if not known or picture_id(video["path"], video["duration"]) != known["picture"]:
+        then on that file is known as the video, wherever it is."""
+        path, vid = video["path"], video["id"]
+        known = self.conn.execute("SELECT picture, length FROM pictures WHERE video_id = ?", (vid,)).fetchone()
+        if not known or picture_id(path, known["length"]) != known["picture"]:
             return False
         with self.conn:
-            self.conn.execute("INSERT OR REPLACE INTO pictures VALUES (?, ?, ?)",
-                              (content_id, video["id"], known["picture"]))
+            self.conn.execute("INSERT OR REPLACE INTO pictures VALUES (?, ?, ?, ?)",
+                              (fingerprint(path), vid, known["picture"], known["length"]))
         return True
 
     def _ids(self, video: str) -> set[str]:
@@ -520,7 +519,7 @@ class Manifest:
                 unreadable[printable] = "its name is not valid UTF-8: rename it"
                 continue
             row = self.conn.execute(
-                "SELECT path, id, size, mtime, duration, unreadable_from IS NOT NULL OR"
+                "SELECT path, id, size, mtime, unreadable_from IS NOT NULL OR"
                 " path IN (SELECT path FROM partly_read) AS partly FROM videos WHERE path = ?",
                 (str(p),)
             ).fetchone()
@@ -533,7 +532,7 @@ class Manifest:
                     counts["unchanged"] += 1
                     continue
                 vid = self.content_id(p)
-                if row and not row["partly"] and vid not in known_ids and self._is_still_seen(row, vid):
+                if row and not row["partly"] and vid not in known_ids and self._is_still_seen(row):
                     vid = row["id"]
                 if not row and self.is_own(vid):
                     folders = folders or _MovedFolders(self)
@@ -803,7 +802,7 @@ class Manifest:
         another, which `mm index` can have noted since. Asked after reading the
         file, and before the result is used."""
         video = self.video(path)
-        if video is None or video["id"] != video_id or is_another_file(video):
+        if video is None or video["id"] != video_id or self.is_another_file(video):
             raise RuntimeError("another file has this name since the run began: `mm index` its "
                                "folder and run this again")
 
@@ -855,7 +854,7 @@ class Manifest:
         for vid, own, shown in self.conn.execute("SELECT * FROM rotations").fetchall():
             copies = self.conn.execute("SELECT * FROM videos WHERE id = ?", (vid,)).fetchall()
             try:
-                now = {c["path"]: probe(c["path"])["rotation"] for c in copies if _is_still(c)}
+                now = {c["path"]: probe(c["path"])["rotation"] for c in copies if self._is_still(c)}
             except (OSError, RuntimeError, ValueError):  # the drive of one is away, for one
                 continue
             if not now or own in now.values():

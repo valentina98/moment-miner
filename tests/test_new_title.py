@@ -1,4 +1,5 @@
 """A program that writes a title or a date into a video changes the file, not the video."""
+import os
 import shutil
 import subprocess
 
@@ -9,7 +10,7 @@ from moment_miner.cli import main
 from moment_miner.manifest import Manifest, fingerprint
 from moment_miner.probe import picture_id, probe
 
-from .conftest import requires_ffmpeg
+from .conftest import record_again, requires_ffmpeg
 
 pytestmark = requires_ffmpeg
 
@@ -65,6 +66,54 @@ def test_a_titled_copy_that_takes_the_place_of_the_video_is_the_video(world):
     copy.unlink()
     world.index()
     shutil.move(world.folder.parent / "aside.mp4", world.video)
+    assert "'indexed': 0" in world.index()
+    assert world.manifest().id_of(world.video) == vid
+
+
+def test_a_video_keeps_its_id_where_its_file_was_known_as_another(world):
+    copy, aside = world.folder / "copy.mp4", world.folder.parent / "aside.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(world.video), "-c", "copy",
+                    "-metadata", "title=copy", str(copy)], check=True)
+    world.index()
+    vid = world.manifest().id_of(copy)
+    world.rewrite("-c", "copy", "-metadata", "title=one")
+    world.index()
+    shutil.move(world.video, aside)
+    world.index()
+    shutil.move(aside, copy)
+    world.index()
+    copy = copy.rename(world.folder / "renamed.mp4")
+    assert "'indexed': 0" in world.index()
+    assert world.manifest().id_of(copy) == vid
+
+
+def test_a_titled_video_with_a_new_time_is_no_other_file(world):
+    world.rewrite("-c", "copy", "-metadata", "title=one")
+    world.index()
+    os.utime(world.video, (1, 1))
+    manifest = world.manifest()
+    video = manifest.video(str(world.video))
+    assert not manifest.is_another_file(video) and manifest._is_still(video)
+    record_again(world.video)
+    assert manifest.is_another_file(video) and not manifest._is_still(video)
+
+
+def test_a_title_written_into_a_video_that_waits_for_its_index_is_no_other_video(world):
+    manifest, vid = world.manifest(), fingerprint(str(world.video))
+    manifest.forget(str(world.video))
+    manifest.scan(world.folder)
+    assert manifest.video(str(world.video))["duration"] is None
+    world.rewrite("-c", "copy", "-metadata", "title=one")
+    manifest.scan(world.folder)
+    assert manifest.id_of(world.video) == vid
+    assert "'indexed': 1" in world.index()
+
+
+def test_a_cover_picture_is_no_change_of_the_video(world):
+    vid, cover = fingerprint(str(world.video)), world.folder.parent / "cover.png"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:size=64x64",
+                    "-frames:v", "1", str(cover)], check=True)
+    world.rewrite("-i", str(cover), "-map", "0", "-map", "1", "-c", "copy", "-disposition:v:1", "attached_pic")
     assert "'indexed': 0" in world.index()
     assert world.manifest().id_of(world.video) == vid
 

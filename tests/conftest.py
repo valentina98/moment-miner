@@ -58,6 +58,16 @@ def fast_video(tmp_path):
         "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-c:a", "aac", "-shortest")
 
 
+def record_again(video):
+    """Put another video in its place, which is as long and has the same picture, but
+    other sound: `mm` takes a file with both the same for the video it was."""
+    made = video.with_suffix(".new.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-c:v", "copy", "-af", "volume=0.5",
+                    str(made)], check=True)
+    video.write_bytes(made.read_bytes())
+    made.unlink()
+
+
 def with_unreadable_sound(video, track, codec=b"apac"):
     """`video` with a second sound track, and `track` (0 or 1) in the format of
     an iPhone's spatial sound or in another that has no decoder."""

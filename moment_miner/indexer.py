@@ -27,7 +27,7 @@ from .ffbin import FFmpegTimeout
 from .frames import FRAME_H, FRAME_W, extract_stills, extract_windows
 from .guard import WriteRefused
 from .hostpaths import on_host
-from .manifest import Manifest, is_another_file
+from .manifest import Manifest
 from .marks import (COLS, DULL_S, MAX_GRIDS, NOTHING_PROMPT, PROMPT, TILE_W, Mark, MarkStore,
                     ask, kept_numbers, read_parts, spans_of)
 from .marks import still_times as mark_times
@@ -425,7 +425,7 @@ def _indexed_videos(manifest: Manifest, store: SegmentStore, folder, log,
     fits, changed = {}, set()
     for path in manifest.paths(folder):
         video = manifest.video(path)
-        if is_another_file(video):
+        if manifest.is_another_file(video):
             changed.add(path)
         elif video["status"] == "done" and os.path.exists(path):
             fits[path] = video["id"]

@@ -537,8 +537,9 @@ def picture_id(path: str, length: float) -> str | None:
             [ffprobe_exe(), "-v", "error", "-show_data_hash", "sha256", "-show_entries",
              "packet=stream_index,data_hash:stream=index,codec_type,codec_name,width,height,start_time,"
              "duration,nb_frames,bit_rate:stream_disposition=attached_pic:stream_side_data=displaymatrix",
-             # An end for the second one too: see `picture_span`.
-             "-read_intervals", f"%+#20,{max(0.0, length - 1):.6f}%+3600", "-of", "json", path],
+             # The first second, by time: a count of packets would count a cover too. An end
+             # for the second part as well: see `picture_span`.
+             "-read_intervals", f"%1,{max(0.0, length - 1):.6f}%+3600", "-of", "json", path],
             capture_output=True, text=True)
     except ffbin.FFmpegTimeout:
         return None

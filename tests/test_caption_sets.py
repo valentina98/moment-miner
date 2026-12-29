@@ -14,7 +14,7 @@ from moment_miner.guard import Lock
 from moment_miner.manifest import Manifest
 from moment_miner.store import SegmentStore
 
-from .conftest import requires_ffmpeg, requires_unix
+from .conftest import record_again, requires_ffmpeg, requires_unix
 from .test_batches import _stopped, api  # noqa: F401
 from .test_captions import _fts, _indexed, _read_only
 from .test_captions import _mm as _paid
@@ -167,7 +167,7 @@ def test_a_changed_video_keeps_its_speech_until_it_is_indexed_again(tmp_path, sy
                "--no-estimate").exit_code == 0
     before = _search_state(data_dir)
     _add_set(data_dir, "sonnet", "kong vault", "m")
-    synthetic_video.write_bytes(synthetic_video.read_bytes() + b"changed")
+    record_again(synthetic_video)
     manifest.scan(synthetic_video.parent)
     assert "2 of changed videos keep their old text" in _mm(data_dir, "caption-use", "sonnet").output
     assert _search_state(data_dir) == before

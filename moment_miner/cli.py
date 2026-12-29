@@ -21,7 +21,7 @@ import click
 from . import ffbin, guard, home
 from .locate import LOCATORS
 from .hostpaths import UserPath, on_host
-from .manifest import Manifest, is_another_file
+from .manifest import Manifest
 from .motion import STATIC_MAX
 from .store import SegmentStore
 from .timefmt import fmt_ts, parse_ts
@@ -1436,7 +1436,7 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         row = manifest.video(path)
         if _is_gone(path) and _is_mounted(path):
             gone.append(on_host(path))
-        elif row and (row["id"] != video_id or is_another_file(row)):
+        elif row and (row["id"] != video_id or manifest.is_another_file(row)):
             replaced.append(on_host(path))
     if gone:
         click.echo(f"not there: {', '.join(gone)}: plug in the drive, or `mm index` the folder if "

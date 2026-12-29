@@ -11,7 +11,7 @@ from moment_miner.captions import CaptionCache
 from moment_miner.cli import main
 from moment_miner.manifest import Manifest
 
-from .conftest import requires_ffmpeg, requires_unix
+from .conftest import record_again, requires_ffmpeg, requires_unix
 from .test_alongside import _both, _with, archive  # noqa: F401
 from .test_batches import api  # noqa: F401
 from .test_captions import CAPTION, Recording, _api, _bought, _indexed, _mm
@@ -21,11 +21,12 @@ WHY = "another file has this name since the run began"
 
 
 def _give_name_away(video):
-    """Its name goes to a file that is longer and plays the same."""
+    """Its name goes to another video."""
     if not (moved := video.with_suffix(".moved")).exists():
         content = video.read_bytes()
         os.rename(video, moved)
-        video.write_bytes(content + b"more")
+        video.write_bytes(content)
+        record_again(video)
 
 
 def _renamed_before(monkeypatch, module, name, video):
