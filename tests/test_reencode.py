@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -363,6 +364,14 @@ def test_timecode_moves_on_by_the_cut_start(tc, fps, seconds, want):
 ])
 def test_a_part_right_after_a_damaged_place_of_a_ts_is_cut(tmp_path, fps, gop, damage, start, end, encoder):
     """The part and its keyframe are whole, what comes before them is not."""
+    video, whole = _damaged_ts(tmp_path, fps, gop, damage, encoder)
+    out, _, _ = export_clip(str(video), start, end, str(tmp_path / "clip.ts"), encode=Encode(codec="h264"))
+    clip, first, n = _frames(out), round(start * fps), round((end - start) * fps)
+    assert (len(clip), _closest(clip[0], whole), _closest(clip[-1], whole)) == (n, first, first + n - 1)
+
+
+def _damaged_ts(tmp_path, fps, gop, damage, encoder):
+    """A video of 12 s in which a part is zeros, and the frames that it had."""
     video = tmp_path / "a.ts"
     subprocess.run(
         [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s=320x240:r={fps}:d=12", "-f", "lavfi",
@@ -372,9 +381,22 @@ def test_a_part_right_after_a_damaged_place_of_a_ts_is_cut(tmp_path, fps, gop, d
     at, long = int(len(data) * .4), int(len(data) * damage)
     data[at:at + long] = bytes(long)
     video.write_bytes(data)
-    out, _, _ = export_clip(str(video), start, end, str(tmp_path / "clip.ts"), encode=Encode(codec="h264"))
-    clip, first, n = _frames(out), round(start * fps), round((end - start) * fps)
-    assert (len(clip), _closest(clip[0], whole), _closest(clip[-1], whole)) == (n, first, first + n - 1)
+    return video, whole
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("encode", [Encode(codec="h264"), None])
+@pytest.mark.parametrize("fps, encoder, next_keyframe", [
+    (25, ["libx264"], 175), (25, ["mpeg2video", "-b:v", "1M", "-bf", "2"], 171), (10, ["libx264"], 70)])
+def test_a_part_whose_keyframe_is_lost_in_a_damaged_place_is_refused(tmp_path, fps, encoder, next_keyframe, encode):
+    """The error names a time from which the part can be cut."""
+    video, whole = _damaged_ts(tmp_path, fps, fps, .16, encoder)
+    for start in (6, 6.6, 6.8):  # in the damage, and before the next keyframe
+        with pytest.raises(RuntimeError, match="is damaged between") as said:
+            export_clip(str(video), start, 9, str(tmp_path / "clip.ts"), smart=False, encode=encode)
+    start = float(re.search(r"and ([\d.]+) s,", str(said.value))[1])
+    out, _, _ = export_clip(str(video), start, start + 1, str(tmp_path / "clip.ts"), smart=False, encode=encode)
+    assert _closest(_frames(out)[0], whole) == next_keyframe
 
 
 @requires_ffmpeg

@@ -497,6 +497,29 @@ def frames_around(path: str, t: float, seek: float, offset: float = 0.0
         ahead = 30 * ahead if no_later else ahead
 
 
+def gap_since_keyframe(path: str, t: float, until: float, offset: float = 0.0) -> float | None:
+    """The last frame ahead of the first gap of more than BREAK_S between the keyframe that
+    the frame at `t` needs and `until`. When that gap is a damaged place, the frame at `t` is
+    made from pictures that are lost."""
+    keyframe = keyframe_before(path, t, offset)
+    pts = _packet_pts(path, _interval(max(0.0, keyframe - 1), until, offset))
+    times = sorted(p - offset for p in pts if keyframe - 1e-3 <= p - offset < until)
+    return next((a for a, b in zip(times, [*times[1:], until]) if b - a > BREAK_S), None)
+
+
+def whole_from(path: str, t: float) -> float:
+    """From when on the picture is whole again after a damaged place that ends at `t`: in an
+    MPEG-TS from the next keyframe on."""
+    if not past_damage(path):
+        return t
+    offset = known(path)["start_time"]
+    try:
+        keyframes = _packet_pts(path, _interval(max(0.0, t - 1), t + 30, offset), True)
+    except subprocess.CalledProcessError:  # there is more damage than is read through
+        return t
+    return min((k - offset for k in keyframes if k - offset >= t - 1e-3), default=t)
+
+
 def interlaced(path: str, start: float, end: float, frames_only: bool = False) -> bool:
     """Whether the file, or a frame between the two times, the file's own, says
     that it is interlaced. Not every file does: some have it on the frames only.
@@ -635,7 +658,7 @@ def seek_delay(path: str, t: float) -> float:
     out = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-select_streams", "V:0",
          "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0",
-         "-read_intervals", f"%+#1,{t - 2:.6f}%{t + 0.5:.6f}", path],
+         "-read_intervals", f"%+#1,{t - 2:.6f}%{t + 0.5:.6f}", *past_damage(path), path],
         capture_output=True, text=True, check=True,
     ).stdout
     frames = [(float(shown), float(shown) - float(decoded))
