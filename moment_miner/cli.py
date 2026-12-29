@@ -1921,8 +1921,9 @@ def status(data_dir, show_errors):
     for row in stats:
         click.echo(f"{row['status']:>8}: {row['n']} videos, {row['dur'] / 3600:.1f} h")
     partly = manifest.partly_unreadable()
-    if partly:
-        click.echo(f"partly unreadable: {len(partly)} of the done videos")
+    damage = manifest.damaged_places()
+    if partly or damage:
+        click.echo(f"partly unreadable: {len({r['path'] for r in [*partly, *damage]})} of the done videos")
     speechless = manifest.not_transcribed()
     if speechless:
         click.echo(f"indexed without speech: {len(speechless)} of the done videos")
@@ -1957,6 +1958,9 @@ def status(data_dir, show_errors):
         for row in partly:
             click.echo(f"  {on_host(row['path'])}: cannot be read from {row['unreadable_from']:.1f} s "
                        f"({fmt_ts(row['unreadable_from'])}) on, of {row['duration']:.1f} s")
+        for row in damage:
+            click.echo(f"  {on_host(row['path'])}: damaged from {row['start']:.1f} s "
+                       f"({fmt_ts(row['start'])}) to {row['end']:.1f} s, so search finds nothing there")
 
 
 @main.command()

@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .batches import Batches
 from .captions import (MAX_STILL_SIDE, STOP_AFTER, CaptionBackend, CaptionCache, MayBePaidTwice,
                        MissingCaptionCredentials, ModelRefused, SecondRequestFailed, still_times)
-from .frames import extract_windows, windows_and_stills
+from .frames import extract_windows, stands, windows_and_stills
 from .indexer import segment_id
 from .manifest import Manifest
 from .timefmt import fmt_ts
@@ -78,8 +78,9 @@ class CaptionsAlongside:
                 path, spans, self.times, MAX_STILL_SIDE, n=n, win=win, rotation=rotation,
                 w=w, h=h):
             # One that gave fewer frames is left for later: the file may break
-            # off there, or the drive may be about to go.
-            if (t0 in lacking and frames is not None and len(frames) == n
+            # off there, or the drive may be about to go. So is one whose picture
+            # stands: the indexer leaves it out if the file is damaged there.
+            if (t0 in lacking and frames is not None and len(frames) == n and not stands(frames)
                     and stills is not None and len(stills) and not self.stopped):
                 started = time.monotonic()
                 self._on_its_own(self._buy, lacking[t0], stills)

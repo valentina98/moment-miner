@@ -705,7 +705,8 @@ def indexable(tmp_path, monkeypatch):
     monkeypatch.setattr(
         idx, "extract_windows",
         lambda path, spans, n, win, **_: (
-            (t0, t1, np.full((n, 8, 8, 3), int(t0) % 256, dtype=np.uint8))
+            # Each frame another one, because a picture that stands is looked up in the file.
+            (t0, t1, np.stack([np.full((8, 8, 3), int(t0) + i, dtype=np.uint8) for i in range(n)]))
             for t0, t1 in spans
         ),
     )
