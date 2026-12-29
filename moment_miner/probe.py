@@ -286,11 +286,17 @@ def known(path: str) -> dict:
     return _known(path, os.stat(path).st_mtime_ns)
 
 
+# How much damage in an MPEG-TS is read through, 9 s of a camera's.
+# shortcut: a part right after a longer place cannot be cut, until one turns up; each
+# call takes about 0.2 s longer for every MB.
+DAMAGE_BYTES = 32 << 20
+
+
 def past_damage(path: str) -> list[str]:
     """The option, in front of the input, with which ffmpeg and ffprobe find what comes after
-    a damaged place of an MPEG-TS, however long it is. They give up after 64 KB of it, and as
-    they look for a time all over the file, also on the way to a part far from that place."""
-    return ["-resync_size", str(2**31 - 1)] if known(path)["container"] == "mpegts" else []
+    a damaged place of an MPEG-TS. They give up after 64 KB of it without, and as they look
+    for a time all over the file, also on the way to a part far from that place."""
+    return ["-resync_size", str(DAMAGE_BYTES)] if known(path)["container"] == "mpegts" else []
 
 
 def longest_gap(times: list[float]) -> tuple[float, float]:
