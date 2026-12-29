@@ -353,22 +353,28 @@ def test_timecode_moves_on_by_the_cut_start(tc, fps, seconds, want):
 
 
 @requires_ffmpeg
-@pytest.mark.parametrize("encoder, end", [
-    (["libx264"], 10), (["mpeg2video", "-b:v", "1M", "-bf", "2"], 10), (["mpeg2video", "-b:v", "1M", "-bf", "2"], 8.6)])
-def test_a_part_right_behind_a_damaged_place_of_a_ts_is_cut(tmp_path, encoder, end):
-    """The part and its keyframe are whole, the second or two before are not."""
+@pytest.mark.parametrize("fps, gop, damage, start, end, encoder", [
+    (25, 25, .16, 8, 10, ["libx264"]),
+    (25, 25, .16, 8, 10, ["mpeg2video", "-b:v", "1M", "-bf", "2"]),
+    (25, 25, .16, 8, 8.6, ["mpeg2video", "-b:v", "1M", "-bf", "2"]),
+    (25, 25, .16, 7.88, 9.4, ["libx264"]),  # its keyframe is the first behind the damage
+    (25, 75, .34, 11.4, 12, ["libx264"]),  # with a keyframe every three seconds
+    (10, 10, .16, 7.2, 9, ["libx264"]),
+])
+def test_a_part_right_after_a_damaged_place_of_a_ts_is_cut(tmp_path, fps, gop, damage, start, end, encoder):
+    """The part and its keyframe are whole, what comes before them is not."""
     video = tmp_path / "a.ts"
     subprocess.run(
-        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=12", "-f", "lavfi",
-         "-i", "sine=440:d=12", "-c:v", *encoder, "-pix_fmt", "yuv420p", "-g", "25", "-c:a", "aac", str(video)],
+        [ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s=320x240:r={fps}:d=12", "-f", "lavfi",
+         "-i", "sine=440:d=12", "-c:v", *encoder, "-pix_fmt", "yuv420p", "-g", str(gop), "-c:a", "aac", str(video)],
         check=True, capture_output=True)
     whole, data = _frames(video), bytearray(video.read_bytes())
-    at, long = int(len(data) * .4), int(len(data) * .16)
+    at, long = int(len(data) * .4), int(len(data) * damage)
     data[at:at + long] = bytes(long)
     video.write_bytes(data)
-    out, _, _ = export_clip(str(video), 8, end, str(tmp_path / "clip.ts"), encode=Encode(codec="h264"))
-    clip, n = _frames(out), round((end - 8) * 25)
-    assert (len(clip), _closest(clip[0], whole), _closest(clip[-1], whole)) == (n, 200, 199 + n)
+    out, _, _ = export_clip(str(video), start, end, str(tmp_path / "clip.ts"), encode=Encode(codec="h264"))
+    clip, first, n = _frames(out), round(start * fps), round((end - start) * fps)
+    assert (len(clip), _closest(clip[0], whole), _closest(clip[-1], whole)) == (n, first, first + n - 1)
 
 
 @requires_ffmpeg
