@@ -38,6 +38,7 @@ def test_a_call_that_decodes_a_long_part_gets_longer(monkeypatch):
     monkeypatch.setattr(ffbin.subprocess, "run", lambda cmd, timeout, **_: limits.append(timeout) or
                         types.SimpleNamespace(stdout="0\n"))
     monkeypatch.setattr(probe, "ffprobe_exe", lambda: "ffprobe")
+    monkeypatch.setattr(probe, "known", lambda path: {"container": "mov,mp4"})
     assert not probe.interlaced("long.mov", 10, 100) and not probe.interlaced("day.mov", 0, 90000)
     assert limits == [0.5 + 90 * ffbin.DECODE_RATE, ffbin.DECODE_LIMIT_S]
 
