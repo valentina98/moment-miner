@@ -23,7 +23,7 @@ from .ffbin import ffmpeg_exe
 from .frames import extract_stills
 from .guard import output_folder, writable, write_text
 from .hostpaths import gitignore, in_container, on_host
-from .manifest import VIDEO_EXTS, Manifest, checksum, is_another_file
+from .manifest import VIDEO_EXTS, Manifest, checksum
 from .marks import TAIL_MIN_S, MarkStore, best_part, worth_keeping
 from .probe import frames_around, last_frame_end, picture_end, probe
 from .timefmt import fmt_ts
@@ -410,7 +410,7 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             # answers about one video can differ.
             itself = {p for p in manifest.all_paths(video["id"])
                       if (row := manifest.video(p)) and row["id"] == video["id"]
-                      and not is_another_file(row)}
+                      and not manifest.is_another_file(row)}
             if (not listable or names.keys() & labelled.keys() or manifest.was_worked_on(video["id"])
                     or any(cut_by_hand(p, itself, exported, projects) for p in known_as)):
                 log(f"not listed: {host}: nothing worth keeping found, but it is "
@@ -449,7 +449,7 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
     strips = {v["path"]: _strip(v, manifest.rotation(v["path"])) for v in nothing}
     # A long run can meet a camera's next recording under a name it has looked at.
     changed = {v["path"] for v in (*nothing, *(v for v, *_ in replaced))
-               if not os.path.isfile(v["path"]) or is_another_file(v)}
+               if not os.path.isfile(v["path"]) or manifest.is_another_file(v)}
     for path in sorted(changed):
         log(f"not listed: {on_host(path)}: changed during this run, `mm index` its folder again")
     result["whole"] += len(changed)

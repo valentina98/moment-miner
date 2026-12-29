@@ -258,7 +258,7 @@ def test_a_changed_table_has_a_new_format_number():
             return zlib.crc32(repr([(t, db.execute(f"PRAGMA table_info({t})").fetchall()) for (t,) in db.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").fetchall()]).encode())
 
-    assert (manifest.FORMAT, tables(manifest._SCHEMA)) == (1, 3231638778)
+    assert (manifest.FORMAT, tables(manifest._SCHEMA)) == (1, 3694741393)
     assert (captions.FORMAT, tables(
         captions._SCHEMA, captions._SEARCH_SET, marks._SCHEMA, batches._SCHEMA)) == (1, 4196701002)
 
@@ -335,6 +335,7 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
         def forget_settings(self, *a): pass
         def rotation(self, path): return None
         def mark_done(self, *a, **k): pass
+        def add_picture(self, *a): pass
         def mark_error(self, *a): raise AssertionError("indexing failed")
 
     class S:

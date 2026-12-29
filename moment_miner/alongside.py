@@ -15,7 +15,7 @@ from .captions import (MAX_STILL_SIDE, STOP_AFTER, CaptionBackend, CaptionCache,
                        MissingCaptionCredentials, ModelRefused, SecondRequestFailed, still_times)
 from .frames import extract_windows, windows_and_stills
 from .indexer import segment_id
-from .manifest import Manifest, is_another_file
+from .manifest import Manifest
 from .timefmt import fmt_ts
 
 
@@ -108,7 +108,7 @@ class CaptionsAlongside:
         if not self.started or self.stopped:
             return {}
         known = self.manifest.video(path)
-        if is_another_file(known):  # Changed since the scan, so the next run indexes it.
+        if self.manifest.is_another_file(known):  # Changed since the scan, so the next run indexes it.
             return {}
         video = known["id"]
         segments = [{"id": segment_id(video, t0), "video_id": video, "path": path,

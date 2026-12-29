@@ -21,7 +21,7 @@ import click
 from . import ffbin, guard, home
 from .locate import LOCATORS
 from .hostpaths import UserPath, on_host
-from .manifest import Manifest, is_another_file
+from .manifest import Manifest
 from .motion import STATIC_MAX
 from .store import SegmentStore
 from .timefmt import fmt_ts, parse_ts
@@ -1370,7 +1370,10 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         for project in examples:
             video, segments = open_project(project, manifest.find_video)
             # By content, because cameras use the same file names again.
-            vid = manifest.id_of(video)
+            try:
+                vid = manifest.id_of(video)
+            except OSError as e:
+                raise click.ClickException(f"{on_host(video)} cannot be read: {e}") from e
             if not store.table.count_rows(f"video_id = '{vid}'"):
                 raise click.ClickException(
                     f"{on_host(project)}: its video {on_host(video)} is not indexed with the model "
@@ -1436,7 +1439,7 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         row = manifest.video(path)
         if _is_gone(path) and _is_mounted(path):
             gone.append(on_host(path))
-        elif row and (row["id"] != video_id or is_another_file(row)):
+        elif row and (row["id"] != video_id or manifest.is_another_file(row)):
             replaced.append(on_host(path))
     if gone:
         click.echo(f"not there: {', '.join(gone)}: plug in the drive, or `mm index` the folder if "
@@ -1549,6 +1552,13 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             click.echo(f"{on_host(project)}: for `mm shorten`, cut it into another folder (`-o`); a "
                        "shorter version counts only when one run wrote all of it")
 
+    def note_shorter(project, video, files):
+        try:
+            manifest.add_shorter_files(project, video, files)
+        except OSError as e:
+            failed.append(f"{on_host(project)}: it is cut, but not noted for `mm shorten`, because a "
+                          f"file cannot be read: {e}; cut it again into another folder (`-o`)")
+
     taken, failed = [], []
     for project in projects:
         out_dir = output or _cut_dir(data_dir, Path(project).stem)
@@ -1557,7 +1567,7 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
                 out, video, parts = join_project(project, out_dir, manifest.find_video, note,
                                                  manifest.rotation)
                 manifest.add_cut(video)
-                manifest.add_shorter_files(project, video, [(out, parts)])
+                note_shorter(project, video, [(out, parts)])
                 click.echo(f"{on_host(out)}  <- {on_host(video)} {len(parts)} part(s), "
                            f"{fmt_ts(sum(b - a for a, b in parts))}")
                 _say_lost_sound(video)
@@ -1583,8 +1593,7 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             _say_lost_subtitles(written[0][1])
         # Only the default cut holds the project's exact parts in full quality.
         if written and smart and not (encode or project_taken or project_failed):
-            manifest.add_shorter_files(project, written[0][1],
-                                       [(out, [(a0, a1)]) for out, _, a0, a1 in written])
+            note_shorter(project, written[0][1], [(out, [(a0, a1)]) for out, _, a0, a1 in written])
         if project_taken:
             say_how_to_shorten(project)
         taken += project_taken

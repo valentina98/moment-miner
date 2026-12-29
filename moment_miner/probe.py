@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 import os
@@ -523,6 +524,41 @@ def picture_span(path: str, length: float) -> tuple[float, float, float] | None:
         return math.nan, math.nan, math.nan
     last, lasts = max(frames)
     return min(frames)[0], last, last + lasts
+
+
+# Of a video in one of these, any change makes the number of bytes another, unlike of PCM sound.
+_VARYING = {"h264", "hevc", "av1", "vp9", "mpeg4", "prores", "mjpeg", "aac", "opus", "alac", "flac"}
+
+
+def picture_id(path: str, length: float) -> str | None:
+    """The same for a file into which a program wrote a title, a date or keywords, and another
+    when its picture, its sound or how players turn it changed: a hash of what the header
+    says of both, with their number of bytes, and of the packets at both ends. None where
+    that does not show a change in the middle, as in an MKV, an MPEG-TS or with PCM sound,
+    where one of them starts late, and for a file that cannot be read. `length` is how long the video is, or was before its
+    file changed."""
+    done = ffbin.run(
+        [ffprobe_exe(), "-v", "error", "-show_data_hash", "sha256", "-show_entries",
+         "packet=stream_index,size,data_hash:stream=index,codec_type,codec_name,width,height,start_time,"
+         "duration,nb_frames,bit_rate,extradata_hash:stream_disposition=attached_pic:stream_side_data=displaymatrix",
+         # The first second, by time: a count of packets would count a cover too. An end
+         # for the second part as well: see `picture_span`.
+         "-read_intervals", f"%1,{max(0.0, length - 1):.6f}%+3600", "-of", "json", path],
+        capture_output=True, text=True)
+    ffbin.check_not_killed(done.args[0], done.returncode)
+    info = json.loads(done.stdout or "{}") if not done.returncode else {}
+    # Not a cover, which such a program can add.
+    streams = {s["index"]: s for s in info.get("streams", ()) if s["codec_type"] in ("video", "audio")
+               and not s["disposition"]["attached_pic"]}
+    sizes = {i: {p["size"] for p in info["packets"] if p["stream_index"] == i} for i in streams}
+    if not streams or not all(
+            s.get("nb_frames") and s.get("bit_rate") and s.get("codec_name") in _VARYING
+            and float(s.get("start_time", "inf")) < 0.5  # else its first second is not read
+            # Some cameras give each picture as many bytes, some encoders each piece of sound.
+            and len(sizes[i]) > 1 for i, s in streams.items()):
+        return None
+    packets = [(p["stream_index"], p["data_hash"]) for p in info["packets"] if p["stream_index"] in streams]
+    return hashlib.sha256(json.dumps([streams, packets]).encode()).hexdigest()
 
 
 def _keyframe_sizes(path: str, intervals: str, seconds: float) -> list[tuple[float, int, int]]:

@@ -16,7 +16,7 @@ from moment_miner.cli import _confirm, main
 from moment_miner.evaluate import load_labels
 from moment_miner.manifest import Manifest
 
-from .conftest import requires_ffmpeg, requires_permissions, requires_unix
+from .conftest import record_again, requires_ffmpeg, requires_permissions, requires_unix
 
 
 def test_annotate_from_template_and_append(tmp_path):
@@ -625,8 +625,7 @@ def test_a_search_says_which_files_are_not_those_it_knows(tmp_path, synthetic_vi
     away = synthetic_video.parent.rename(tmp_path / "unplugged")
     assert f"not there: {synthetic_video}: plug in the drive, or `mm index`" in search("two")
     away.rename(synthetic_video.parent)
-    with synthetic_video.open("ab") as f:
-        f.write(b"more")
+    record_again(synthetic_video)
     replaced = f"replaced by another file since the index was made: {synthetic_video}: "
     assert replaced in search("three")
     index("--max-duration", "5")
@@ -981,8 +980,7 @@ def test_index_asks_before_it_indexes_videos_again_for_another_model(tmp_path, s
             in index("", "--window", "4").output)
 
     # The first model's segments are of the file as it was before this change.
-    with open(synthetic_video, "ab") as f:
-        f.write(b"changed")
+    record_again(synthetic_video)
     assert "'indexed': 1" in index("").output
     monkeypatch.setattr(MockBackend, "name", "mock")
     shutil.move(folder / "new.mp4", tmp_path / "new.mp4")
@@ -1886,8 +1884,7 @@ def test_a_changed_video_left_out_by_max_duration_is_searched_but_not_captioned(
 
     folder = str(synthetic_video.parent)
     assert mm("index", folder, "--backend", "mock", "--no-asr").exit_code == 0
-    with synthetic_video.open("ab") as f:
-        f.write(b"\0")
+    record_again(synthetic_video)
     r = mm("index", folder, "--backend", "mock", "--no-asr", "--max-duration", "5")
     assert r.exit_code == 0 and "'too_long': 1" in r.output, r.output
     r = mm("search", "anything", "--backend", "mock", "--json")

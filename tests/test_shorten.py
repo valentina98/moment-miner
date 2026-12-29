@@ -146,6 +146,20 @@ def test_a_whole_shorter_version_lists_its_original_and_is_checked_once(world, m
 
 
 @requires_ffmpeg
+def test_a_cut_that_cannot_be_noted_says_so_and_goes_on(world, monkeypatch):
+    def unreadable(*args):
+        raise OSError("ffprobe gave no result in 300 s")
+
+    world.mark((2, 3), (7, 8))
+    world.shorten()
+    first, second = world.out / "test_video-short.llc", world.out / "other.llc"
+    _llc(second, world.video, (4.5, 5.5))
+    monkeypatch.setattr(Manifest, "add_shorter_files", unreadable)
+    output = world.mm("cut", first, second, "-o", world.out / "clips", code=1)
+    assert output.count("  <- ") == 3 and output.count("cut it again into another folder") == 2
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("damage, reason", [
     (lambda f: f.unlink(), "is not found"),
     (lambda f: f.write_bytes(f.read_bytes()[:20_000]), "is not the file that `mm cut` wrote"),

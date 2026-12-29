@@ -18,7 +18,7 @@ from moment_miner.cli import main
 from moment_miner.guard import Lock
 from moment_miner.store import SegmentStore
 
-from .conftest import requires_ffmpeg, requires_unix
+from .conftest import record_again, requires_ffmpeg, requires_unix
 from .test_captions import (CAPTION, _add_first_video, _api, _bought, _error, _five_segments,
                             _fts, _indexed, _mm)
 
@@ -1291,7 +1291,7 @@ def test_captions_of_a_video_that_was_replaced_meanwhile_send_nobody_elsewhere_o
     api.ended = False
     _left_on_the_way(monkeypatch, tmp_path, synthetic_video)
     api.ended = True
-    synthetic_video.write_bytes(synthetic_video.read_bytes() + b"more")
+    record_again(synthetic_video)
     result = _mm(monkeypatch, tmp_path, "caption", synthetic_video.parent, "--batch")
     assert "or to segments that have changed since they were sent" in result.output, result.output
 
