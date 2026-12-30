@@ -932,5 +932,5 @@ class CaptionCache:
         rows = self.rows()
         columns = ["id", "video_id", "t0", "t1", *self.axes.defined, "caption", "model", "written"]
         unused = sorted({k for r in rows for k in r} - set(columns))
-        write_csv(path, [*columns, *unused], rows)
+        write_csv(path, [*columns, *unused], rows, new=True)
         return len(rows)

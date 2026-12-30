@@ -21,7 +21,7 @@ import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe
-from .guard import WriteRefused, output_folder, writable, write_text
+from .guard import WriteRefused, name_new, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
 from .probe import (BREAK_S, H265_FIELDS, HELD_S, ROUNDED_S, damaged, frames_around, has_picture,
@@ -270,15 +270,9 @@ def _new_clip(out: str, note: Callable | None = None):
         yield part
         with note(part, out) if note else nullcontext():
             try:
-                # Neither replaces a clip that got this name just now, as a rename does
-                # outside Windows.
-                (os.rename if os.name == "nt" else os.link)(part, out)
+                name_new(part, out)
             except FileExistsError:
                 raise NameTaken(out) from None
-            except OSError:  # a drive without hard links, such as one with exFAT
-                if Path(out).exists():
-                    raise NameTaken(out) from None
-                os.rename(part, out)
     finally:
         if os.path.exists(part):
             os.remove(part)
