@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from moment_miner import export
 from moment_miner.cli import main
 from moment_miner.export import preview_clip
 from moment_miner.manifest import Manifest
@@ -73,6 +74,38 @@ def test_a_clip_that_fails_does_not_stop_the_others(tmp_path, archive):
     assert [c.name[:3] for c in (tmp_path / "found").glob("*.mp4")] == ["02_"]
 
 
+def test_a_video_that_cannot_be_read_does_not_stop_the_others(tmp_path, archive, monkeypatch):
+    made, real = [], export.preview_clip
+
+    def first_fails(*args):
+        made.append(args)
+        if len(made) == 1:
+            raise ValueError("no video stream")
+        real(*args)
+
+    monkeypatch.setattr(export, "preview_clip", first_fails)
+    done = _search(tmp_path, "--clips", "-o", tmp_path / "found")
+    assert done.exit_code == 1 and "no video stream" in done.output
+    assert [c.name[:3] for c in (tmp_path / "found").glob("*.mp4")] == ["02_"]
+
+
+def test_a_video_that_was_replaced_gives_no_clip_of_other_footage(tmp_path, archive):
+    hits = json.loads(_search(tmp_path, "--json").stdout)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:duration=10:size=320x240:rate=15",
+                    hits[0]["path"]], check=True)
+    done = _search(tmp_path, "--clips", "-o", tmp_path / "found")
+    assert done.exit_code == 1 and "its video was replaced by another file" in done.output
+    assert [c.name[:3] for c in (tmp_path / "found").glob("*.mp4")] == ["02_"]
+
+
+def test_the_projects_can_still_be_cut_into_the_same_folder(tmp_path, archive):
+    out = tmp_path / "found"
+    _search(tmp_path, "--clips", "-o", out)
+    done = _mm(tmp_path, "cut", *out.glob("*.llc"), "--re-encode", "-o", out)
+    assert done.exit_code == 0, done.output
+    assert len(list(out.glob("*.mp4"))) == 4
+
+
 def test_previews_are_no_footage_and_do_not_count_as_a_cut(tmp_path, archive):
     assert _search(tmp_path, "--clips", "-o", archive / "found").exit_code == 0
     _index(tmp_path)
@@ -92,7 +125,21 @@ def test_a_preview_is_small_and_plays_everywhere(tmp_path, rotation, size):
     assert (made["width"], made["height"], made["codec"], made["pix_fmt"]) == (*size, "h264", "yuv420p")
 
 
-def test_a_stopped_or_failed_preview_leaves_nothing_behind(tmp_path, synthetic_video):
+@pytest.mark.parametrize("start, end", [(6, 10), (6, 17), (1, 3)])
+def test_a_picture_that_stands_still_is_there_from_the_start(tmp_path, start, end):
+    """Gray until 4 s, then white until 16 s in a single frame, as in a screen recording."""
+    video, out = tmp_path / "held.mp4", tmp_path / "small.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=gray:duration=20:size=320x240:rate=10",
+                    "-vf", "drawbox=color=white:t=fill:enable='between(t,3.99,16)',select='not(between(t,4.05,15.95))'",
+                    "-fps_mode", "vfr", str(video)], check=True)
+    preview_clip(str(video), start, end, str(out))
+    shown = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-vf", "scale=1:1", "-pix_fmt", "gray",
+                            "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+    assert len(shown) == pytest.approx((end - start) * 10, abs=1)
+    assert (shown[0] > 200) == (start > 4)
+
+
+def test_a_failed_preview_leaves_nothing_behind(tmp_path, synthetic_video):
     with pytest.raises(RuntimeError, match="no picture"):
         preview_clip(str(synthetic_video), 60, 61, str(tmp_path / "late.mp4"))
     assert not list(tmp_path.glob("*late*")) and not [p for p in tmp_path.iterdir() if p.is_file()]

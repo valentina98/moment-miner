@@ -21,7 +21,7 @@ import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe
-from .frames import fitted
+from .frames import fitted, last_keyframe
 from .guard import WriteRefused, name_new, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
@@ -166,14 +166,22 @@ def preview_clip(path: str, start: float, end: float, out: str, rotation: int | 
     `export_clip` is exact and checks what it wrote, which takes most of its time for a
     clip from 4K. Here an end can be a frame off, and a damaged place shows as ffmpeg
     guesses it. `rotation` and `note` are as there."""
+    source = probe(path)
+    fps = min(max(source["fps"] or 25, 10), 60)  # a slide show says less than one
+    # From the keyframe ahead, because a picture that is held at `start` began before it,
+    # and `fps` then shows it from there on. A second of room and -copyts as in `_reencode`.
+    seek, at = max(0.0, last_keyframe(path, start) - 1), start + source["start_time"]
     with _new_clip(out, note) as part:
         # The deblocking that is left out is not seen at this size.
         done = ffbin.run_while_growing(
             [ffmpeg_exe(), "-y", "-v", "error", *past_damage(path),
              "-skip_loop_filter", "all", "-flags2", "fast", *ffbin.turn(rotation),
-             "-ss", f"{start:.3f}", "-i", path, "-t", f"{end - start:.3f}",
+             "-copyts", "-noaccurate_seek", *(["-ss", f"{seek:.6f}"] if seek else []),
+             "-i", path, "-t", f"{end - start:.3f}",
              "-map", "0:V:0", "-map", "0:a?", *_without(unreadable_sound(path)),
-             "-vf", f"{fitted(PREVIEW_SIDE)}:force_divisible_by=2",
+             "-vf", f"fps={fps:g}:start_time={at:.6f},setpts=PTS-{at:.6f}/TB,"
+                    f"{fitted(PREVIEW_SIDE)}:force_divisible_by=2",
+             "-af", f"asetpts=PTS-{at:.6f}/TB,aresample=async=1:first_pts=0",
              "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p",
              "-c:a", "aac", "-b:a", "96k", part], part, encoding=ffbin.ENCODING)
         if done.returncode or not has_picture(part):

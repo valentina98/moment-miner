@@ -1467,17 +1467,23 @@ def search(data_dir, query, examples, k, backend, as_json, output, clips, pad, b
         click.echo(f"project: {on_host(f)}", err=as_json)
     note = _noting(manifest, data_dir)
     for rank, h in enumerate(hits if clips else (), 1):
-        name = clip_name(h["path"], h["t0"], h["t1"], prefix=f"{rank:02d}_")
-        clip = str((out_dir / name).with_suffix(".mp4"))
+        name = Path(clip_name(h["path"], h["t0"], h["t1"], prefix=f"{rank:02d}_"))
+        # Not the name that `mm cut` gives the clip of the same hit.
+        clip = str(out_dir / f"{name.stem}-preview.mp4")
         if not os.path.exists(h["path"]):
             failed.append(f"{on_host(clip)}: its video is not there"
                           + ("" if _is_mounted(h["path"]) else ", name its footage folder with VIDEOS"))
+            continue
+        if on_host(h["path"]) in replaced:
+            failed.append(f"{on_host(clip)}: its video was replaced by another file")
             continue
         try:
             preview_clip(h["path"], h["t0"], h["t1"], clip, manifest.rotation(h["path"]), note)
         except NameTaken:
             taken.append(clip)
-        except (OSError, RuntimeError, subprocess.CalledProcessError) as e:
+        except guard.WriteRefused:
+            raise
+        except Exception as e:  # whatever is wrong with one video, the others get theirs
             failed.append(f"{on_host(clip)}: {e}")
         else:
             click.echo(f"clip {rank}/{len(hits)}: {on_host(clip)}", err=as_json)

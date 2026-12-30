@@ -83,7 +83,7 @@ def _start(path: str) -> float:
     return known(path)["start_time"]
 
 
-def _keyframe(path: str, t: float) -> float:
+def last_keyframe(path: str, t: float) -> float:
     """The last keyframe before `t`, or a time from which it is likely to be found."""
     try:
         # Far back when the sound goes on for minutes after the last picture.
@@ -106,7 +106,7 @@ def _from(path: str, t: float, seconds: float | None = None) -> tuple[list[str],
     # A second of room makes it the keyframe before `t` at the latest, and the filter
     # drops what comes too early. Without -copyts ffmpeg shifts the times of a file
     # whose sound is left out. They count from the file's start, but the seek from 0.
-    seek = max(0.0, _keyframe(path, t) - 1)
+    seek = max(0.0, last_keyframe(path, t) - 1)
     at = t + _start(path) - 0.001
     end = f":end={at + seconds:.6f}" if seconds else ""
     return (["-copyts", *(["-ss", f"{seek:.3f}"] if seek else [])],
