@@ -1314,7 +1314,7 @@ class _WithParts(click.Command):
 @click.option("--clips/--no-clips", is_flag=True,
               help="Also write a small clip of each hit beside the projects, best hit first, "
                    "to look through in a player: 640 pixels on the longer side, not for "
-                   "editing. Of 4K footage this takes about twice as long as the clips play.")
+                   "editing. Of 4K footage this takes two to three times as long as the clips play.")
 @click.option("--pad", default=1.0, show_default=True, type=click.FloatRange(min=0),
               callback=_finite,
               help="Seconds added before and after each hit, in what is "

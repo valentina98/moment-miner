@@ -125,6 +125,18 @@ def test_a_preview_is_small_and_plays_everywhere(tmp_path, rotation, size):
     assert (made["width"], made["height"], made["codec"], made["pix_fmt"]) == (*size, "h264", "yuv420p")
 
 
+def test_a_recorder_with_many_channels_and_a_timecode(tmp_path):
+    """AAC takes no 10 channels, and the timecode is that of the start of the video, not of the hit."""
+    video, out = tmp_path / "recorder.mov", tmp_path / "small.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=25",
+                    "-f", "lavfi", "-i", "sine=duration=2", "-ac", "10", "-c:a", "pcm_s16le",
+                    "-timecode", "10:00:00:00", str(video)], check=True)
+    preview_clip(str(video), .5, 1.5, str(out))
+    said = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,channels:stream_tags=timecode",
+                           "-of", "csv=p=0", str(out)], capture_output=True, text=True, check=True).stdout
+    assert said.split() == ["h264", "aac,2"]
+
+
 @pytest.mark.parametrize("start, end", [(6, 10), (6, 17), (1, 3)])
 def test_a_picture_that_stands_still_is_there_from_the_start(tmp_path, start, end):
     """Gray until 4 s, then white until 16 s in a single frame, as in a screen recording."""

@@ -183,7 +183,9 @@ def preview_clip(path: str, start: float, end: float, out: str, rotation: int | 
                     f"{fitted(PREVIEW_SIDE)}:force_divisible_by=2",
              "-af", f"asetpts=PTS-{at:.6f}/TB,aresample=async=1:first_pts=0",
              "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p",
-             "-c:a", "aac", "-b:a", "96k", part], part, encoding=ffbin.ENCODING)
+             "-c:a", "aac", "-ac", "2", "-b:a", "96k",
+             # The timecode of the source is that of its own start.
+             "-map_metadata", "-1", "-write_tmcd", "0", part], part, encoding=ffbin.ENCODING)
         if done.returncode or not has_picture(part):
             raise RuntimeError(done.stderr.strip() or f"no picture between {start:.3f} and {end:.3f} s")
 
