@@ -2001,6 +2001,71 @@ def models(data_dir):
                    f"  runs here: {'no, ' + '; '.join(lacks) if lacks else runs}")
 
 
+@main.command("overview")
+@click.argument("folder", type=UserPath(exists=True))
+@click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
+              help="Folder for the page [default: DATA_DIR/cuts/overview_<time>/].")
+@click.option("--backend", default="siglip", show_default=True)
+@click.pass_obj
+def show_overview(data_dir, folder, output, backend):
+    """Show on one page what the indexed videos of FOLDER hold.
+
+    For footage that nobody has watched yet, when it is not known what to
+    search for. `overview.html` has up to eight pictures for each day, each of
+    another scene, with its caption if there is one. The pictures are read from
+    the videos, everything else from the index. Changes nothing.
+    """
+    from tqdm import tqdm
+
+    from .captions import _encode
+    from .embeddings import backend_class
+    from .frames import extract_stills
+    from .overview import PICTURE_SIDE, build, days, middle, shot
+
+    if output:
+        guard.output(output)
+    manifest = Manifest(data_dir / "manifest.db")
+    videos = {v["id"]: v for v in map(manifest.video, manifest.paths(folder))}
+    if not videos:
+        raise click.ClickException(f"no indexed video under {on_host(folder)}: `mm index` it first")
+    rows, vectors = SegmentStore(data_dir, backend_class(backend).name).pictures()
+    here = [i for i, vid in enumerate(rows["video_id"].to_pylist()) if vid in videos]
+    segments = [dict(s, path=videos[s["video_id"]]["path"]) for s in rows.take(here).to_pylist()]
+    if not segments:
+        raise click.ClickException(f"the index holds no picture of {on_host(folder)}")
+    page = _new_file(Path(output) if output else _cut_dir(data_dir, "overview"), "overview.html")
+    unread, failed, dated = (OSError, RuntimeError, ValueError, subprocess.CalledProcessError), {}, {}
+    for vid in tqdm({s["video_id"] for s in segments}, desc="reading when each video was filmed",
+                    unit="video", delay=3):
+        try:
+            dated[vid] = dict(videos[vid], shot=shot(videos[vid]))
+        except unread as e:
+            failed[videos[vid]["path"]] = e
+    kept = [i for i, s in enumerate(segments) if s["video_id"] in dated]
+    found = days([segments[i] for i in kept], vectors[here][kept], dated)
+    bar = tqdm(total=sum(len(day["scenes"]) for day in found), desc="reading the pictures",
+               unit="picture", delay=3)
+
+    def picture(segment):
+        path = segment["path"]
+        bar.update()
+        try:
+            stills = extract_stills(path, [middle(segment)], PICTURE_SIDE, manifest.rotation(path))
+        except unread as e:
+            failed[path] = e
+            return None
+        return _encode(stills[0]) if stills else None
+
+    with bar:
+        text = build(Path(folder).resolve().name, found, picture)
+    guard.write_text(page, text)
+    click.echo(f"{len(dated)} video(s) of {len(found)} day(s): wrote {on_host(page)} "
+               f"({page.stat().st_size / 1e6:.1f} MB)")
+    if failed:
+        raise click.ClickException("\n  ".join([f"{len(failed)} video(s) could not be read:",
+                                                *(f"{on_host(p)}: {e}" for p, e in failed.items())]))
+
+
 @main.command("rotate-suggest")
 @click.argument("folder", type=UserPath(exists=True))
 @click.option("-o", "--output", default=None, type=UserPath(file_okay=False),

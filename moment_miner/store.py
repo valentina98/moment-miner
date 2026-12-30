@@ -189,6 +189,15 @@ class SegmentStore:
             .limit(max(self.count(), 1)).to_list()
         )
 
+    def pictures(self) -> tuple[pa.Table, np.ndarray]:
+        """Every row without its vector, and beside them the vectors."""
+        # shortcut: every vector is read into memory, about 6 MB for an hour of
+        # footage; read them in parts beyond 500 hours.
+        rows = (self.table.search().select([*COLUMNS, *self._axis_columns(), "vector"])
+                .limit(max(self.count(), 1)).to_arrow())
+        vectors = rows["vector"].combine_chunks().flatten().to_numpy().reshape(len(rows), -1)
+        return rows.drop_columns("vector"), vectors
+
     def set_texts(self, rows: list[dict]):
         """The searched text and the axes of `rows`, in one write: a
         write takes about as long for a whole video as for one segment."""
@@ -281,9 +290,7 @@ class SegmentStore:
 
         The stored segments and not the span read again: on the vaults of two
         videos that found more, though they hold the seconds around it too."""
-        # shortcut: every vector is read into memory, about 6 MB for an hour of
-        # footage; store the segments without their video's look beyond 500 hours.
-        rows = self.table.search().select([*COLUMNS, "vector"]).limit(max(self.count(), 1)).to_arrow()
+        rows, vectors = self.pictures()
         name = rows["video_id"].to_numpy().astype(str)
         t0, t1 = rows["t0"].to_numpy(), rows["t1"].to_numpy()
         shown, keep = [], np.ones(len(rows), bool)
@@ -298,7 +305,6 @@ class SegmentStore:
             keep &= ~own
         if not keep.any():
             raise ValueError("the index holds no video besides those of the examples")
-        vectors = rows["vector"].combine_chunks().flatten().to_numpy().reshape(len(rows), -1)
         ids, video = np.unique(name, return_inverse=True)
         look = np.repeat(SHARED_LOOK * vectors.mean(axis=0)[None], len(ids), axis=0)
         np.add.at(look, video, vectors)
@@ -317,7 +323,7 @@ class SegmentStore:
             held = self.table.search().where(where).select(["id"]).limit(len(rows)).to_arrow()["id"]
             keep &= np.isin(rows["id"].to_numpy().astype(str), held.to_numpy().astype(str))
         order = np.lexsort((t0, video, -score))
-        return (rows.drop_columns("vector").append_column("score", pa.array(score))
+        return (rows.select(COLUMNS).append_column("score", pa.array(score))
                 .take(order[keep[order]]))
 
     def count(self, where: str | None = None) -> int:
