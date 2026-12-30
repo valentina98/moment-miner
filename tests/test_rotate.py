@@ -441,6 +441,22 @@ def test_a_picture_that_cannot_be_written_does_not_cost_the_list(tmp_path, video
     assert (tmp_path / "list" / "002.jpg").read_bytes() == b"of the user"
 
 
+@pytest.mark.parametrize("why", [OSError("no space left"), KeyboardInterrupt()])
+def test_without_a_picture_no_empty_list_stands_in_the_way_of_the_next_try(tmp_path, video, monkeypatch, why):
+    assert mm(tmp_path, "index", video.parent, "--backend", "mock", "--no-asr", "--no-estimate").exit_code == 0
+    monkeypatch.setattr("moment_miner.embeddings.get_backend", lambda name: Sees())
+
+    def fails(*_):
+        raise why
+
+    with monkeypatch.context() as patch:
+        patch.setattr("moment_miner.rotate.save_picture", fails)
+        assert mm(tmp_path, "rotate-suggest", video.parent, "-o", tmp_path / "list").exit_code == 1
+    assert not list((tmp_path / "list").iterdir())
+    assert mm(tmp_path, "rotate-suggest", video.parent, "-o", tmp_path / "list").exit_code == 0
+    assert sorted(p.name for p in (tmp_path / "list").iterdir()) == ["001.jpg", "rotate.csv"]
+
+
 def test_mm_cut_turns_the_clips_of_a_turned_video(tmp_path, video):
     write_project(tmp_path / "in" / "p.llc", str(video), [{"start": 1.0, "end": 2.0, "name": ""}])
     assert mm(tmp_path, "rotate", video, "--by", 90).exit_code == 0

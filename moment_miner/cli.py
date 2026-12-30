@@ -2130,6 +2130,8 @@ def rotate_suggest(data_dir, folder, output, backend):
             if not begun:  # before the first picture, so that a second run into this folder replaces none
                 guard.write_csv(page, COLUMNS, [], new=True)
                 begun = True
+                # An empty one would stand in the way of the next try.
+                click.get_current_context().call_on_close(lambda: rows or page.unlink())
             save_picture(stills, by, picture)
         except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as e:
             failed.append(f"{on_host(path)}: {e}")
