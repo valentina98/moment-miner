@@ -95,6 +95,7 @@ def probe(path: str) -> dict:
         "timecode_tracks": [s["index"] for s in info["streams"] if s.get("codec_tag_string") == "tmcd"],
         "picture_tracks": len(pictures),
         "has_audio": a is not None,
+        "audio_start": float((a or {}).get("start_time") or info["format"].get("start_time") or 0),
         "subtitles": any(s["codec_type"] == "subtitle" for s in info["streams"]),
         "pix_fmt": v.get("pix_fmt"),
         "fps": _ratio(v.get("r_frame_rate")),
@@ -108,10 +109,10 @@ def probe(path: str) -> dict:
 def time_jumps(path: str, source: dict) -> tuple[float | None, bool]:
     """Where the times of an MPEG file jump, so that ffmpeg gives others when it reads the
     whole file than after a seek: the second at which another recording begins, None when
-    none does, and whether a picture is held for so long that it needs KEEP_JUMPS, as over a
-    damaged place. `source` is what `probe` says of the file. Reads the file once without
-    decoding it. RuntimeError when a time is wrong as well, because with KEEP_JUMPS ffmpeg
-    then moves all that follows it."""
+    none does, and whether a picture is held, or the sound stops, for so long that it needs
+    KEEP_JUMPS, as over a damaged place. `source` is what `probe` says of the file. Reads the
+    file once without decoding it. RuntimeError when a time is wrong as well, because with
+    KEEP_JUMPS ffmpeg then moves all that follows it."""
     listed = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-show_entries",
          "packet=codec_type,stream_index,dts_time,size,pos", "-of", "csv=p=0:nk=1",
@@ -165,7 +166,10 @@ def time_jumps(path: str, source: dict) -> tuple[float | None, bool]:
     if holds and wrong is not None:
         raise RuntimeError(f"one of its times is wrong at about {wrong:.1f} s, and elsewhere it has no "
                            f"new picture for over {CLOSED_S:.0f} s, so what follows cannot be read at its own time")
-    return None, holds
+    # The sound alone can stop too. A wrong time in it leaves a jump back.
+    pauses = [now - before for before, now in zip(sound, sound[1:]) if not goes_on(before, now)]
+    pauses_only = bool(pauses) and all(0 < p < HELD_AT_MOST_S for p in pauses)
+    return None, holds or (pauses_only and wrong is None)
 
 
 def picture_end(source: dict) -> float:

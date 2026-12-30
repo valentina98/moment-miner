@@ -119,6 +119,15 @@ def test_only_times_that_stay_elsewhere_are_a_jump(monkeypatch, times, second, h
     assert time_jumps("a.ts", {"duration": 5}) == (second, held)
 
 
+@pytest.mark.parametrize("times, held", [
+    ([0, 1, 50, 51], True), ([0, 1, 50, 2, 3], False), ([0, 1, 9000, 9001], False), ([0, 5, 14], False)])
+def test_a_pause_in_the_sound_alone_is_kept_unless_a_time_in_it_is_wrong(monkeypatch, times, held):
+    listed = "".join(f"video,0,{t},9,N/A\n" for t in range(60)) + "".join(f"audio,1,{t},9,N/A\n" for t in times)
+    monkeypatch.setattr(ffbin, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, 0, listed, ""))
+    monkeypatch.setattr(probing, "past_damage", lambda _: [])
+    assert time_jumps("a.ts", {"duration": 60}) == (None, held)
+
+
 @pytest.mark.parametrize("times, second", [
     ([0, 1, 500, 2, 50, 51], 1), ([0, 1, 50, 51, 7, 52, 53], 51), ([500, 0, 1, 50, 51], 0)])
 def test_a_wrong_time_beside_a_picture_that_stands_is_refused(monkeypatch, times, second):

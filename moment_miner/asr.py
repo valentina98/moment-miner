@@ -25,10 +25,15 @@ def _sound(path: str) -> np.ndarray:
     that all of it lies at its own time. Whisper's own reader joins what it can read: what is
     said after a damaged place would come too early, or not at all."""
     source = probe(path)
-    keep = KEEP_JUMPS if source["container"] in ("mpegts", "mpeg") and time_jumps(path, source)[1] else []
+    keep, late = [], 0.0
+    if source["container"] in ("mpegts", "mpeg"):
+        keep = KEEP_JUMPS if time_jumps(path, source)[1] else []
+        # When only the sound is read, ffmpeg counts such a file from where the sound starts.
+        late = source["audio_start"] - source["start_time"]
     read = ffbin.run(
         [ffbin.ffmpeg_exe(), "-v", "error", *keep, *past_damage(path), "-i", path, "-map", "0:a:0",
-         "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+         "-af", f"asetpts=PTS+{late:.6f}/TB,aresample=async=1:first_pts=0",
+         "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
         decodes_s=source["duration"], capture_output=True)
     ffbin.check_not_killed(read.args[0], read.returncode)
     if not read.stdout:

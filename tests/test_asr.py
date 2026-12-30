@@ -48,3 +48,19 @@ def test_what_is_said_behind_a_damaged_place_keeps_its_time(tmp_path, suffix, da
     loud = np.flatnonzero(np.abs(sound) > 0.3) / 16000
     assert len(sound) / 16000 == pytest.approx(40, abs=0.2)
     assert (loud[0], loud[-1]) == pytest.approx((35, 36), abs=0.1)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("late, heard", [(5, "1"), (0, "not(between(t,8,28))")], ids=["starts late", "pauses"])
+@pytest.mark.parametrize("suffix", [".mp4", ".mkv", ".ts", ".mpg"])
+def test_what_is_said_after_silence_that_the_file_leaves_out_keeps_its_time(tmp_path, suffix, late, heard):
+    video = tmp_path / f"a{suffix}"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=40:size=160x120:rate=25",
+                    "-itsoffset", str(late), "-f", "lavfi", "-i",
+                    f"aevalsrc=sin(5000*t)*between(t\\,{35 - late}\\,{36 - late}):duration={40 - late}",
+                    "-af", f"aselect='{heard}'", "-c:v", "mpeg2video", "-q:v", "4", "-c:a", "mp2", str(video)],
+                   check=True)
+    sound = asr._sound(str(video))
+    loud = np.flatnonzero(np.abs(sound) > 0.3) / 16000
+    assert len(sound) / 16000 == pytest.approx(40, abs=0.2)
+    assert (loud[0], loud[-1]) == pytest.approx((35, 36), abs=0.1)
