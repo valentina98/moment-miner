@@ -220,11 +220,12 @@ def _check_undamaged(path: str, spans: list[tuple[float, float]], out: str,
     before, after = longest_gap([*times, min(times, default=0.0) + length])
     source = probe(path)
     lost, offset = lost_after(source), source["start_time"]
-    # The picture at `start` is made from all since its keyframe. An MP4 lists what it lost
-    # there, and ffmpeg complains of it.
-    ahead = lost_silently(source) or "mp4" not in source["container"] and any(
-        gap_since_keyframe(path, _first(start, source), start, offset, lost) is not None for start, _ in spans)
-    if not (complaints.strip() or after - before > lost or ahead or malformed(out, length, len(times))):
+    # Also in the file itself: the picture at `start` is made from all since its keyframe, and a
+    # clip with another frame rate shows copies over a gap. An MP4 lists what it lost, and ffmpeg
+    # complains of it.
+    gap = lost_silently(source) or "mp4" not in source["container"] and any(
+        gap_since_keyframe(path, _first(start, source), end, offset, lost) is not None for start, end in spans)
+    if not (complaints.strip() or after - before > lost or gap or malformed(out, length, len(times))):
         return
     for start, end in spans:
         _refuse_damage(path, start, end)
@@ -232,16 +233,19 @@ def _check_undamaged(path: str, spans: list[tuple[float, float]], out: str,
 
 def _first(start: float, source: dict) -> float:
     """The latest time that the first picture from `start` on can have."""
-    return start + 1 / (source["fps"] or 25) - 0.002
+    return start + max(0.0, 1 / (source["fps"] or 25) - 0.002)
 
 
 def _refuse_damage(path: str, start: float, end: float) -> None:
     source = probe(path)
     keyframe = keyframe_before(path, _first(start, source), source["start_time"], missing=start)
     if place := damaged(path, min(keyframe, start), end, lost_after(source)):
-        raise RuntimeError(f"the video is damaged between {place[0]:.3f} and "
-                           f"{whole_from(path, place[1]):.3f} s, and the clip would lack that; "
-                           "cut the parts before and after it")
+        whole = whole_from(path, place[1])
+        if whole is None:
+            raise RuntimeError(f"the video is damaged from {place[0]:.3f} s on, and no picture after "
+                               "that is whole; cut the part before it")
+        raise RuntimeError(f"the video is damaged between {place[0]:.3f} and {whole:.3f} s, and the "
+                           "clip would lack that; cut the parts before and after it")
 
 
 @contextmanager

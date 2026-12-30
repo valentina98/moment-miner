@@ -369,17 +369,31 @@ def _decode(path: str, start: float, end: float, *options: str) -> list[float | 
     return said
 
 
+def _goes_on(path: str, t: float, end: float, source: dict) -> bool:
+    """Whether the frame at `t` is not the last one: by the length that the file names, or
+    because it lists another, up to 30 s past `end`."""
+    if BREAK_S < picture_end(source) - t < math.inf:
+        return True
+    offset = source["start_time"]
+    try:
+        return any(p - offset > t + 1e-3 for p in _packet_pts(path, _interval(t, end + 30, offset)))
+    except subprocess.CalledProcessError:  # it does, behind a damaged place
+        return True
+
+
 def damaged(path: str, start: float, end: float, longer: float = BREAK_S) -> tuple[float, float] | None:
     """The times between which the picture of [start, end] is damaged for longer
     than `longer`. Decodes that part. A picture that is held leaves the same gap."""
     source = probe(path)
     offset, lists_all = source["start_time"], "mp4" in source["container"]
-    # A trimmed file can begin with frames that refer to one it lacks, and the last frame of a
-    # whole one can end early, so no gap of up to BREAK_S counts there.
-    last = min(picture_end(source), source["duration"] or 0) - BREAK_S
     # Of an MPEG-TS a seek can land behind the keyframe that `start` needs, which
     # leaves a gap in a whole file.
     first = max(0.0, keyframe_before(path, start, offset) - 1)
+
+    def allowed(before, after, begins):
+        """How long a gap can be. A trimmed file can begin with frames that refer to one it lacks,
+        and the last frame of a whole one can end early."""
+        return BREAK_S if before < begins or after == end and not _goes_on(path, before, end, source) else longer
 
     def decode(*options):
         said = _decode(path, first, end + offset, *options)
@@ -388,11 +402,11 @@ def damaged(path: str, start: float, end: float, longer: float = BREAK_S) -> tup
         # the middle of a GOP, which has no picture.
         begin = max((t for t in shown if t <= start), default=start if first or lists_all
                     else min(shown, default=start))
-        nothing_yet = min(shown, default=end)
+        begins = min(shown, default=end)
         shown = [begin, *sorted(t for t in shown if begin < t < end), end]
         return said, [(before, after) for before, after in zip(shown, shown[1:])
-                      if after - max(before, start) > (
-                          BREAK_S if before < nothing_yet or after == end > last else longer)]
+                      if after - max(before, start) > longer
+                      and after - max(before, start) > allowed(before, after, begins)]
 
     said, places = decode()
     if not places or not (lost_silently(source) or any(isinstance(line, str) for line in said)):
@@ -557,15 +571,19 @@ def gap_since_keyframe(path: str, t: float, until: float, offset: float = 0.0,
     return next((a for a, b in zip(times, [*times[1:], until]) if b - a > longer), None)
 
 
-def whole_from(path: str, t: float) -> float:
+def whole_from(path: str, t: float) -> float | None:
     """From when on the picture is whole again after a damaged place that ends at `t`: from
-    the next keyframe on, because what comes before it refers to the pictures that are lost."""
+    the next keyframe on, because what comes before it refers to the pictures that are lost.
+    None without one."""
     offset = known(path)["start_time"]
-    try:
-        keyframes = _packet_pts(path, _interval(max(0.0, t - 1), t + 30, offset), True)
-    except subprocess.CalledProcessError:  # there is more damage than is read through
-        return t
-    return min((k - offset for k in keyframes if k - offset >= t - 1e-3), default=t)
+    for ahead in (30, 600):
+        try:
+            keyframes = _packet_pts(path, _interval(max(0.0, t - 1), t + ahead, offset), True)
+        except subprocess.CalledProcessError:  # there is more damage than is read through
+            return t
+        if after := [k - offset for k in keyframes if k - offset >= t - 1e-3]:
+            return min(after)
+    return None
 
 
 def interlaced(path: str, start: float, end: float, frames_only: bool = False) -> bool:

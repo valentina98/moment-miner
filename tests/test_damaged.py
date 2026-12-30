@@ -146,25 +146,35 @@ def test_a_joined_video_is_refused_as_well(videos, tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+def _lose(video, since, until):
+    """Zeros where the pictures between two times were."""
+    listed = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,pos",
+                             "-of", "csv=p=0", str(video)], check=True, capture_output=True, text=True).stdout.split()
+    began, data = probe.probe(str(video))["start_time"], bytearray(video.read_bytes())
+    packets = [(float(line.split(",")[0]) - began, int(line.split(",")[1])) for line in listed]
+    at, to = (min(pos for t, pos in packets if t >= second) for second in (since, until))
+    data[at:to] = bytes(to - at)
+    video.write_bytes(data)
+
+
+def _video(path, *options, seconds=12):
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=duration={seconds}:size=320x240:rate=25",
+                    "-pix_fmt", "yuv420p", *options, str(path)], check=True)
+    return path
+
+
+H264 = ["-c:v", "libx264", "-preset", "veryfast", "-g", "25"]
+MPEG2 = ["-c:v", "mpeg2video", "-b:v", "3M", "-bf", "2", "-g", "25"]
+
+
 @pytest.fixture(scope="module")
 def short(tmp_path_factory):
-    """12 s with a keyframe a second as H.264 and as MPEG-2, in three kinds of file; beside each
-    the same with zeros where the pictures from 6.2 to 6.5 s were."""
+    """12 s with a keyframe a second as H.264 and as MPEG-2, in three kinds of file, without the
+    pictures from 6.2 to 6.5 s."""
     folder = tmp_path_factory.mktemp("short")
-    for codec, options in (("h264", ["libx264", "-preset", "veryfast"]), ("mpeg2", ["mpeg2video", "-b:v", "3M", "-bf", "2"])):
-        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=12:size=320x240:rate=25", "-c:v",
-                        *options, "-pix_fmt", "yuv420p", "-g", "25", f"{codec}.mp4"], check=True, cwd=folder)
+    for codec, options in (("h264", H264), ("mpeg2", MPEG2)):
         for suffix in (".mp4", ".mkv", ".ts"):
-            whole = folder / (codec + suffix)
-            if suffix != ".mp4":
-                subprocess.run(["ffmpeg", "-v", "error", "-i", f"{codec}.mp4", "-c", "copy", whole.name], check=True, cwd=folder)
-            listed = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,pos",
-                                     "-of", "csv=p=0", str(whole)], check=True, capture_output=True, text=True).stdout.split()
-            began, data = probe.probe(str(whole))["start_time"], bytearray(whole.read_bytes())
-            packets = [(float(line.split(",")[0]) - began, int(line.split(",")[1])) for line in listed]
-            at, to = (min(pos for t, pos in packets if t >= second) for second in (6.2, 6.5))
-            data[at:to] = bytes(to - at)
-            (folder / f"{codec}_damaged{suffix}").write_bytes(data)
+            _lose(_video(folder / f"{codec}_damaged{suffix}", *options), 6.2, 6.5)
     return folder
 
 
@@ -200,3 +210,44 @@ def test_a_part_that_begins_right_before_a_keyframe_needs_nothing_from_before_it
             export_clip(video, keyframe - 0.02, 8.0, str(tmp_path / "clip.ts"), **WAYS[way])
     else:
         export_clip(video, keyframe - 0.02, 8.0, str(tmp_path / "clip.ts"), **WAYS[way])
+
+
+@pytest.mark.parametrize("start, end", [(5.4, 7.6), (5.4, 6.4)])
+def test_another_frame_rate_does_not_hide_what_is_lost(short, tmp_path, start, end):
+    """It shows the last picture again and again over the gap."""
+    with pytest.raises(RuntimeError, match="is damaged between"):
+        export_clip(str(short / "mpeg2_damaged.ts"), start, end, str(tmp_path / "clip.mp4"), encode=Encode(codec="h264", fps=30))
+
+
+def test_without_a_keyframe_after_the_damage_only_the_part_before_it_is_named(tmp_path):
+    video = _video(tmp_path / "a.mp4", "-c:v", "libx264", "-preset", "veryfast", "-g", "9999")
+    _lose(video, 6.2, 6.5)
+    for start, end in ((5, 8), (9, 10)):
+        with pytest.raises(RuntimeError, match=r"damaged from [\d.]+ s on, and no picture after that is whole") as said:
+            export_clip(str(video), start, end, str(tmp_path / "clip.mp4"), encode=Encode())
+    before = float(re.search(r"from ([\d.]+) s", str(said.value))[1])
+    export_clip(str(video), 5, before, str(tmp_path / "clip.mp4"), encode=Encode())
+
+
+@pytest.mark.parametrize("suffix", [".mp4", ".ts"])
+def test_with_uneven_frame_times_a_part_from_the_named_time_on_is_cut(tmp_path, suffix):
+    video = _video(tmp_path / f"a{suffix}", *H264, "-vf", "settb=1/90000,setpts=PTS+2300*random(1)", "-fps_mode", "passthrough",
+                   "-enc_time_base", "1:90000")
+    assert probe.probe(str(video))["fps"] > 500
+    _lose(video, 6.2, 6.5)
+    with pytest.raises(RuntimeError, match="is damaged between") as said:
+        export_clip(str(video), 5.4, 7.6, str(tmp_path / f"clip{suffix}"), encode=Encode())
+    start = float(re.search(r"and ([\d.]+) s,", str(said.value))[1])
+    export_clip(str(video), start, start + 1.5, str(tmp_path / f"clip{suffix}"), encode=Encode())
+
+
+@pytest.mark.parametrize("name, options, lost, end", [
+    ("live.webm", ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-g", "25", "-live", "1"], (6.2, 6.6), 6.5),
+    ("a.mkv", H264, (11.5, 11.9), 11.8)])
+def test_a_part_that_ends_in_a_damaged_place_is_refused(tmp_path, name, options, lost, end):
+    """Also in a file that does not say how long it is, and shortly before the end of one."""
+    video = _video(tmp_path / name, *options)
+    _lose(video, *lost)
+    for how in ({"encode": Encode(codec="h264")}, {"smart": False}):
+        with pytest.raises(RuntimeError, match="is damaged"):
+            export_clip(str(video), end - 1.2, end, str(tmp_path / "clip.mkv"), **how)
