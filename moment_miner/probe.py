@@ -377,6 +377,12 @@ def damaged(path: str, start: float, end: float) -> tuple[float, float] | None:
     said, places = decode()
     if not places or not any(isinstance(line, str) for line in said):
         return None
+    # Without a picture ahead of the place, what ffmpeg says first could as well be about
+    # where the seek landed: it says all of a damaged keyframe before it gives out any.
+    while first and not lists_all and places and not any(
+            t - offset < places[0][0] - .001 for t in said if not isinstance(t, str)):
+        first = max(0.0, keyframe_before(path, first, offset) - 1)
+        said, places = decode()
     if lists_all:  # the frames of a damaged place too, so it holds a picture where it lists none
         listed = [t - offset for t in _packet_pts(path, _interval(start, end, offset))]
         return next((place for place in places

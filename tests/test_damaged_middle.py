@@ -76,6 +76,22 @@ def test_what_comes_after_the_damaged_place_is_read_at_its_own_time(video):
     assert np.array_equal(whole[32.0][3:], damaged[32.0][3:])
 
 
+def test_a_place_that_begins_inside_a_keyframe_is_found(video):
+    _make(video)
+    listed = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                             "packet=pts_time,size,pos,flags", "-of", "csv=p=0:nk=1", str(video)],
+                            check=True, capture_output=True, text=True).stdout
+    keyframes = [li.split(",") for li in listed.splitlines() if ",K" in li and "N/A" not in li]
+    # One every two seconds, so the seventh is at 12 s and the sixteenth at 30 s.
+    (_, size, pos, *_), (_, _, end, *_) = keyframes[6], keyframes[15]
+    data = bytearray(video.read_bytes())
+    begin = int(pos) + int(size) // 2
+    data[begin:int(end)] = bytes(int(end) - begin)
+    video.write_bytes(data)
+    [place] = frames.damage_under(str(video), 14, 30)
+    assert place[0] == pytest.approx(12, abs=0.1) and place[1] >= 29.9
+
+
 def test_the_end_of_the_picture_is_found_behind_a_damaged_place(tmp_path):
     video = tmp_path / "a.ts"
     _make(video)

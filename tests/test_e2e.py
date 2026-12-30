@@ -353,6 +353,7 @@ def test_a_killed_ffmpeg_does_not_pass_for_the_end_of_the_file(tmp_path, monkeyp
 
 def test_a_killed_ffprobe_does_not_pass_for_a_break(monkeypatch):
     monkeypatch.setattr(ffbin, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, -9, "", ""))
+    monkeypatch.setattr("moment_miner.probe.past_damage", lambda _: [])
     with pytest.raises(ffbin.FFmpegKilled):
         last_frame_end("a.mp4", 0.0, 6.0)
 
