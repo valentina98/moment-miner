@@ -2025,7 +2025,9 @@ def show_overview(data_dir, folder, output, backend):
     if output:
         guard.output(output)
     manifest = Manifest(data_dir / "manifest.db")
-    videos = {v["id"]: v for v in map(manifest.video, manifest.paths(folder))}
+    # A copy that was deleted is known until `mm prune`; the file that is there wins.
+    videos = {v["id"]: v for v in sorted(map(manifest.video, manifest.paths(folder)),
+                                         key=lambda v: os.path.exists(v["path"]))}
     if not videos:
         raise click.ClickException(f"no indexed video under {on_host(folder)}: `mm index` it first")
     rows, vectors = SegmentStore(data_dir, backend_class(backend).name).pictures()
@@ -2038,6 +2040,7 @@ def show_overview(data_dir, folder, output, backend):
     for vid in tqdm({s["video_id"] for s in segments}, desc="reading when each video was filmed",
                     unit="video", delay=3):
         try:
+            manifest.check_still(videos[vid]["path"], vid)
             dated[vid] = dict(videos[vid], shot=shot(videos[vid]))
         except unread as e:
             failed[videos[vid]["path"]] = e

@@ -2,7 +2,6 @@
 another scene. Made from the stored picture vectors, so no model runs."""
 
 import html
-import textwrap
 from collections import defaultdict
 from contextlib import suppress
 from datetime import date, datetime
@@ -15,7 +14,7 @@ from .probe import probe
 from .timefmt import fmt_ts
 
 SCENES_A_DAY = 8
-# A day of little footage gets fewer: more pictures would show the same scene again.
+# A single short video gets fewer: more pictures would show the same scene again.
 SECONDS_A_SCENE = 30
 PICTURE_SIDE = 480
 TEXT_CHARS = 90
@@ -50,12 +49,13 @@ def days(segments: list[dict], vectors: np.ndarray, videos: dict) -> list[dict]:
     page = []
     for day, rows in sorted(by_day.items()):
         seconds = sum(videos[v]["duration"] or 0 for v in {segments[i]["video_id"] for i in rows})
-        k = min(SCENES_A_DAY, 1 + int(seconds // SECONDS_A_SCENE))
+        filmed = len({segments[i]["video_id"] for i in rows})
+        # Short videos of one day can each show something else.
+        k = min(SCENES_A_DAY, max(filmed, 1 + int(seconds // SECONDS_A_SCENE)))
         shown = [(segments[rows[i]], len({segments[rows[j]]["video_id"] for j in alike}))
                  for i, alike in scenes(vectors[rows], k)]
         shown.sort(key=lambda s: (videos[s[0]["video_id"]]["shot"], s[0]["video_id"], s[0]["t0"]))
-        page.append({"day": day, "seconds": seconds, "scenes": shown,
-                     "videos": len({segments[i]["video_id"] for i in rows})})
+        page.append({"day": day, "seconds": seconds, "videos": filmed, "scenes": shown})
     return page
 
 
@@ -84,11 +84,12 @@ def build(title: str, page: list[dict], picture) -> str:
                      f'{count(max(1, round(day["seconds"] / 60)), "minute")}</p>\n<div class="scenes">')
         for segment, alike in day["scenes"]:
             jpeg = picture(segment)
-            said = segment.get("action") or textwrap.shorten(segment["text"], TEXT_CHARS, placeholder=" …")
+            said = segment.get("action") or segment["text"]
+            said = said if len(said) <= TEXT_CHARS else said[:TEXT_CHARS].rstrip() + " …"
             where = f"{Path(segment['path']).name}, {fmt_ts(middle(segment))}"
             shown = f'<img src="data:image/jpeg;base64,{jpeg}" alt="">' if jpeg else '<div class="none">no picture</div>'
             parts.append(f'<figure>{shown}<figcaption>{html.escape(said)}<div class="meta">{html.escape(where)}'
-                         + (f"<br>{count(alike - 1, 'more video')} like this" if alike > 1 else "")
+                         + (f"<br>stands for {alike} videos" if alike > 1 else "")
                          + "</div></figcaption></figure>")
         parts.append("</div>")
     template = (pkg_files("moment_miner") / "templates" / "overview.html").read_text(encoding="utf-8")

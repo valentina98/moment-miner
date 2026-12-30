@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+from datetime import date
 
 import numpy as np
 import pytest
@@ -11,7 +12,7 @@ from click.testing import CliRunner
 from PIL import Image
 
 from moment_miner.cli import main
-from moment_miner.overview import days, scenes, shot
+from moment_miner.overview import build, days, scenes, shot
 
 from .conftest import requires_ffmpeg
 
@@ -34,7 +35,19 @@ def test_pictures_that_are_all_the_same_make_one_scene():
     assert len(scenes(looks(1), 8)) == 1
 
 
-def test_a_day_gets_a_picture_for_each_half_minute_and_at_most_eight():
+def test_short_videos_of_one_day_that_show_different_things_each_get_a_picture():
+    [day] = days([{"video_id": v, "t0": 0.0} for v in "abc"], looks(0, 1, 2),
+                 {v: {"duration": 8, "shot": "2026-05-09T11:08:33"} for v in "abc"})
+    assert [(s["video_id"], alike) for s, alike in day["scenes"]] == [("a", 1), ("b", 1), ("c", 1)]
+
+
+def test_a_long_text_without_spaces_is_shown_from_its_start():
+    segment = {"video_id": "v", "path": "/f/a.mp4", "t0": 0.0, "t1": 8.0, "text": "木" * 500}
+    page = [{"day": date(2026, 5, 9), "seconds": 8, "videos": 1, "scenes": [(segment, 1)]}]
+    assert "木" * 90 + " …<" in build("f", page, lambda segment: None)
+
+
+def test_one_video_gets_a_picture_for_each_half_minute_and_at_most_eight():
     def shown(seconds):
         n = seconds // 4
         [day] = days([{"video_id": "v", "t0": i * 4.0} for i in range(n)], looks(*np.linspace(0, 3, n)),
@@ -98,6 +111,26 @@ def test_a_video_that_is_gone_is_named_and_the_others_are_shown(tmp_path, folder
     assert result.exit_code == 1 and "1 video(s) could not be read" in result.output, result.output
     assert "blue.mp4: " in result.output
     assert (tmp_path / "out" / "overview.html").read_text(encoding="utf-8").count("<figure>") == 2
+
+
+@requires_ffmpeg
+def test_a_video_whose_copy_is_gone_is_read_from_where_it_is(tmp_path, folder):
+    for copy in ("a copy.mp4", "z copy.mp4"):
+        shutil.copy2(folder / "blue.mp4", folder / copy)
+    assert mm(tmp_path, "index", folder, "--backend", "mock", "--no-asr", "--no-estimate").exit_code == 0
+    for copy in ("a copy.mp4", "z copy.mp4"):
+        (folder / copy).unlink()
+    result = mm(tmp_path, "overview", folder, "--backend", "mock", "-o", tmp_path / "out")
+    assert result.exit_code == 0 and "3 video(s) of 3 day(s)" in result.output, result.output
+
+
+@requires_ffmpeg
+def test_another_file_under_the_name_of_a_video_is_not_shown_for_it(tmp_path, folder):
+    film(folder / "blue.mp4", "yellow", "2026-05-20T12:00:00Z")
+    os.utime(folder / "blue.mp4", (1_100_000_000,) * 2)
+    result = mm(tmp_path, "overview", folder, "--backend", "mock", "-o", tmp_path / "out")
+    assert result.exit_code == 1 and "blue.mp4: another file has this name" in result.output, result.output
+    assert "20 May" not in (tmp_path / "out" / "overview.html").read_text(encoding="utf-8")
 
 
 @requires_ffmpeg

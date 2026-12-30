@@ -71,12 +71,12 @@ if not exist "%OUT%\" echo Cannot make the folder "%OUT%" of $env:OUT.& exit /b 
 for %%D in (A B C D E F G H I J K L M N O P Q R S T U V W X Y Z) do if /i "%OUT:~0,2%"=="%%D:" set "OUT=%%D%OUT:~1%"
 set OPEN=%OPEN% -v "%OUT%:/out"
 set "HOSTS=/out=%OUT:\=/%;%HOSTS%"
-for %%C in (search cut shorten best rotate-suggest) do if "%~1"=="%%C" set "TO=-o /out"
+for %%C in (search cut shorten best overview rotate-suggest) do if "%~1"=="%%C" set "TO=-o /out"
 :noout
 
 rem These work on a folder: the open one, or prune would offer to remove all others.
 set "FOLDER="
-for %%C in (index caption process mark shorten rotate-suggest annotate prune) do if "%~1"=="%%C" set FOLDER="%INSIDE%"
+for %%C in (index caption process mark shorten overview rotate-suggest annotate prune) do if "%~1"=="%%C" set FOLDER="%INSIDE%"
 rem Only these can use a key.
 set "KEYS="
 for %%C in (search caption process mark probe models) do if "%~1"=="%%C" if exist "%~dp0.env" set KEYS=--env-file "%~dp0.env"

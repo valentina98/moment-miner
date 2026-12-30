@@ -59,8 +59,8 @@ A `.ts` or `.mpg` file is refused as well when one of its times is wrong and it 
 
 To search, you have to know what to look for. `mm overview FOLDER` (`make overview`) shows it: one page, `overview.html`, with a few pictures for each day, each with its caption, the name of its video and the second.
 
-- **Each picture stands for a scene.** The segments of a day are put into groups that look alike, up to eight and at most one for every 30 seconds of footage, and each group shows its most typical picture. A scene of a few seconds gets its picture beside one that was filmed for an hour. In a video from one camera position the pictures look nearly the same.
-- **The days are those of the camera's clock**, which can be wrong, and those of the file when the camera wrote no time.
+- **Each picture stands for a scene.** The segments of a day are put into up to eight groups that look alike, fewer when there is little footage, and each group shows its most typical picture. A scene of a few seconds gets its picture beside one that was filmed for an hour. In a video from one camera position the pictures look nearly the same.
+- **The days are those of the camera's clock**, which can be wrong, and those of the file when the camera wrote no time. Phones usually write it in UTC, so a video from around midnight can be under the day before or after.
 - **The pictures are read from the videos,** so their drive has to be connected. Everything else comes from the index: no model runs, and nothing is sent or paid for.
 
 ## More like these
