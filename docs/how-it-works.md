@@ -43,13 +43,13 @@ Hidden files and folders, whose names start with a dot, are left out without a w
 ffmpeg -i joined.ts -vf setpts=N/FR/TB -af asetpts=N/SR/TB repaired.mp4
 ```
 
-Two cases are not noticed: recordings without sound of which the later one starts less than an hour after the first ends, because that looks like one picture held for long, and a later recording in another video format, of which nothing is indexed.
+A `.ts` or `.mpg` file is refused as well when one of its times is wrong and it also has no new picture for over 10 seconds, because what follows would be read at the wrong second. Two cases are not noticed: recordings without sound of which the later one starts less than an hour after the first ends, because that looks like one picture held for long, and a later recording in another video format, of which nothing is indexed.
 
 **Of two picture tracks in one file, only the first counts.** The index, the captions, `mm mark` and the clips all take the first track, and no clip holds the other.
 
 **A damaged video is indexed up to the break.** `mm status --errors` lists it with the time from which it cannot be read. This works for MP4, MOV and MKV, which record how long the picture is. A cut-off AVI, FLV, MPG, TS or WMV file is not noticed, nor is a loss of less than a second at the very end.
 
-**A damaged place in the middle of a video is left out.** `mm index` names it ("damaged from 12.0 s to 48.1 s"), and `mm status --errors` lists the video. A segment that lies wholly in such a place is not indexed and gets no caption, because the video only shows the last good picture there. A picture that is held on purpose, such as a slide, is indexed like any other. This works for MP4, MOV, MKV, TS and MPG.
+**A damaged place in the middle of a video is left out.** `mm index` names it ("damaged from 12.0 s to 48.1 s"), and `mm status --errors` lists the video. A segment that lies wholly in such a place is not indexed and gets no caption, because the video only shows the last good picture there. A picture that is held on purpose, such as a slide, is indexed like any other. A place too short to hold a whole segment is not named. This works for MP4, MOV, MKV, TS and MPG; of a TS file, what follows more than 32 MB of damage is not read.
 
 **Name the language that is spoken.** `--speech-language bg` tells Whisper that people speak Bulgarian; `en` is English. Without it, Whisper guesses one language for each video, and with short or noisy sound it often guesses wrong and writes nonsense. Put it into a [profile](../README.md#profiles) to have it on every run. Videos that already have speech keep it until they are indexed again, with `mm index --reindex` or another `--window`. Give the language then too.
 
