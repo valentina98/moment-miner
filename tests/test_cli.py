@@ -471,6 +471,10 @@ def test_search_widens_each_hit_by_pad_inside_the_video(tmp_path, synthetic_vide
     assert hits("--pad", "1") == hits() == widened(1, 1)
     assert hits("--after", "3") == widened(1, 3)
     assert hits("--before", "0", "--after", "0.5", "--pad", "2") == widened(0, 0.5)
+    (data_dir / "config.yaml").write_text("search:\n  after: 3\n")
+    assert hits("--json") == widened(1, 3)
+    assert hits("--pad", "0", "--json") == exact
+    assert hits("--pad", "0.5", "--after", "2") == widened(0.5, 2)
 
 
 @requires_ffmpeg

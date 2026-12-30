@@ -1419,7 +1419,9 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, before, 
         if n := store.lacking(part):
             click.echo(f"left out: {n} segment(s) indexed before the index held {part!r}; "
                        "`mm index` on their footage adds it from the stored captions", err=True)
-    before, after = pad if before is None else before, pad if after is None else after
+    # A --pad that is typed also wins over a profile's --before or --after.
+    before, after = (pad if side is None or _typed("pad") and not _typed(name) else side
+                     for name, side in (("before", before), ("after", after)))
     for h in hits:
         row = manifest.video(h["path"])
         h["t0"] = max(0.0, h["t0"] - before)
