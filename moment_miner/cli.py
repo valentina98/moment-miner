@@ -1316,6 +1316,11 @@ class _WithParts(click.Command):
               help="Seconds added before and after each hit, in what is "
                    "printed and in the projects, so `mm cut` cuts what "
                    "LosslessCut shows.")
+@click.option("--before", default=None, type=click.FloatRange(min=0), callback=_finite,
+              help="Seconds added before each hit, instead of --pad.")
+@click.option("--after", default=None, type=click.FloatRange(min=0), callback=_finite,
+              help="Seconds added after each hit, instead of --pad: --after 5 also shows how the "
+                   "others react to a jump.")
 @click.option("--static/--moving", "static", default=None,
               help="Keep only locked-off shots, or only shots where most of "
                    "the frame changes. A filter, not a search term. Segments "
@@ -1335,7 +1340,7 @@ class _WithParts(click.Command):
               help="The most --rerank may spend, which it needs. Nothing is sent when one "
                    "answer of the model can cost more.")
 @click.pass_obj
-def search(data_dir, query, examples, k, backend, as_json, output, pad, static, static_max,
+def search(data_dir, query, examples, k, backend, as_json, output, pad, before, after, static, static_max,
            reranks, rerank_model, paid_budget_usd, **parts):
     """Rank the moments matching QUERY, print them, and write one LosslessCut
     project per video with the hits as segments. Cuts nothing: `mm cut`
@@ -1414,13 +1419,16 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, static, 
         if n := store.lacking(part):
             click.echo(f"left out: {n} segment(s) indexed before the index held {part!r}; "
                        "`mm index` on their footage adds it from the stored captions", err=True)
+    # A --pad that is typed also wins over a profile's --before or --after.
+    before, after = (pad if side is None or _typed("pad") and not _typed(name) else side
+                     for name, side in (("before", before), ("after", after)))
     for h in hits:
         row = manifest.video(h["path"])
-        h["t0"] = max(0.0, h["t0"] - pad)
+        h["t0"] = max(0.0, h["t0"] - before)
         # A changed video keeps its rows until `mm index`: its length can be
         # unknown, or that of a file which now ends before the hit does.
-        h["t1"] = h["t1"] + pad if row is None or row["duration"] is None \
-            else max(h["t1"], min(row["duration"], h["t1"] + pad))
+        h["t1"] = h["t1"] + after if row is None or row["duration"] is None \
+            else max(h["t1"], min(row["duration"], h["t1"] + after))
     if as_json:
         click.echo(jsonlib.dumps(
             [{**{k_: h[k_] for k_ in ("t0", "t1", "score", "captions")}, "path": on_host(h["path"])}
