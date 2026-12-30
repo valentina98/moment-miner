@@ -1,5 +1,10 @@
 import functools
 
+import numpy as np
+
+from . import ffbin
+from .probe import KEEP_JUMPS, past_damage, probe, time_jumps
+
 
 @functools.lru_cache(maxsize=1)
 def _model(model_size: str, device: str):
@@ -15,6 +20,22 @@ def languages() -> tuple[str, ...]:
     return _LANGUAGE_CODES
 
 
+def _sound(path: str) -> np.ndarray:
+    """The first sound track as Whisper takes it, with silence where the file has no sound, so
+    that all of it lies at its own time. Whisper's own reader joins what it can read: what is
+    said after a damaged place would come too early, or not at all."""
+    source = probe(path)
+    keep = KEEP_JUMPS if source["container"] in ("mpegts", "mpeg") and time_jumps(path, source)[1] else []
+    read = ffbin.run(
+        [ffbin.ffmpeg_exe(), "-v", "error", *keep, *past_damage(path), "-i", path, "-map", "0:a:0",
+         "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+        decodes_s=source["duration"], capture_output=True)
+    ffbin.check_not_killed(read.args[0], read.returncode)
+    if not read.stdout:
+        raise RuntimeError("its sound cannot be read")
+    return np.frombuffer(read.stdout, np.int16).astype(np.float32) / 32768
+
+
 def transcribe(
     path: str, model_size: str = "small", device: str = "auto", language: str | None = None
 ) -> list[tuple[float, float, str]]:
@@ -24,7 +45,7 @@ def transcribe(
     # temperature: a second try at 0.2 can find words where the first only repeats
     # itself. Whisper's own four further tries take minutes on noise and found none.
     segments, _info = _model(model_size, device).transcribe(
-        path, vad_filter=True, condition_on_previous_text=False, language=language,
+        _sound(path), vad_filter=True, condition_on_previous_text=False, language=language,
         temperature=[0.0, 0.2],
     )
     # Whisper hallucinates captions on music/ambient sound; keep them out
