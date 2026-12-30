@@ -105,7 +105,7 @@ def test_the_repair_the_docs_name_gives_a_file_with_times_that_go_on(tmp_path, j
 
 def test_a_gap_that_ffmpeg_keeps_is_no_other_recording(joined):
     video = str(joined(11))  # 5 s without a picture
-    assert time_jumps(video, probe(video)) == (None, False)
+    assert time_jumps(video, probe(video)) == (None, False, False)
 
 
 @pytest.mark.parametrize("times, second, held", [
@@ -116,16 +116,21 @@ def test_only_times_that_stay_elsewhere_are_a_jump(monkeypatch, times, second, h
     listed = "".join(f"video,1,{t},9,N/A\n" for t in range(5)) + "".join(f"video,0,{t},9,N/A\n" for t in times)
     monkeypatch.setattr(ffbin, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, 0, listed, ""))
     monkeypatch.setattr(probing, "past_damage", lambda _: [])
-    assert time_jumps("a.ts", {"duration": 5}) == (second, held)
+    assert time_jumps("a.ts", {"duration": 5}) == (second, held, False)
 
 
-@pytest.mark.parametrize("times, held", [
-    ([0, 1, 50, 51], True), ([0, 1, 50, 2, 3], False), ([0, 1, 9000, 9001], False), ([0, 5, 14], False)])
-def test_a_pause_in_the_sound_alone_is_kept_unless_a_time_in_it_is_wrong(monkeypatch, times, held):
-    listed = "".join(f"video,0,{t},9,N/A\n" for t in range(60)) + "".join(f"audio,1,{t},9,N/A\n" for t in times)
+WHOLE, WRONG = [*range(60)], [0, 1, 500, *range(2, 60)]
+
+
+@pytest.mark.parametrize("picture, sound, held, silent", [
+    (WHOLE, [0, 1, 50, 51], False, True), (WRONG, [0, 1, 50, 51], False, True),
+    (WHOLE, [0, 1, 50, 2, 3], False, False), (WHOLE, [0, 1, 9000, 9001], False, False),
+    (WHOLE, [0, 5, 14], False, False), ([0, 1, 50, 51], [0, 1, 25, 500, 50, 51], True, False)])
+def test_a_pause_in_the_sound_is_told_apart_from_a_wrong_time_in_it(monkeypatch, picture, sound, held, silent):
+    listed = "".join(f"video,0,{t},9,N/A\n" for t in picture) + "".join(f"audio,1,{t},9,N/A\n" for t in sound)
     monkeypatch.setattr(ffbin, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, 0, listed, ""))
     monkeypatch.setattr(probing, "past_damage", lambda _: [])
-    assert time_jumps("a.ts", {"duration": 60}) == (None, held)
+    assert time_jumps("a.ts", {"duration": 60}) == (None, held, silent)
 
 
 @pytest.mark.parametrize("times, second", [
@@ -145,4 +150,4 @@ def test_a_jump_over_bytes_that_hold_no_packet_is_damage_and_no_recording(monkey
               f"video,0,51,500,{302_600 + unread}\n")
     monkeypatch.setattr(ffbin, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, 0, listed, ""))
     monkeypatch.setattr(probing, "past_damage", lambda _: [])
-    assert time_jumps("a.ts", {"duration": 60}) == (second, held)
+    assert time_jumps("a.ts", {"duration": 60}) == (second, held, True)

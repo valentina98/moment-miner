@@ -31,6 +31,16 @@ def test_uncertain_and_endlessly_repeated_lines_are_dropped(monkeypatch, languag
     assert model.options["language"] == language
 
 
+def test_sound_that_a_failing_drive_cuts_short_is_not_taken_for_all_of_it(monkeypatch):
+    monkeypatch.setattr(asr, "probe", lambda path: {"container": "mov,mp4", "duration": 60.0})
+    monkeypatch.setattr(asr, "past_damage", lambda path: [])
+    # What ffmpeg says, and that it calls this a success, was seen with a connection that broke.
+    monkeypatch.setattr(asr.ffbin, "run", lambda cmd, **_: subprocess.CompletedProcess(
+        cmd, 0, bytes(32000), b"[in#0/mov,mp4] Error during demuxing: Input/output error\n"))
+    with pytest.raises(RuntimeError, match="not to the end"):
+        asr._sound("a.mp4")
+
+
 @requires_ffmpeg
 @pytest.mark.parametrize("damaged", [False, True])
 @pytest.mark.parametrize("suffix", [".mp4", ".mkv", ".ts", ".mpg"])

@@ -106,13 +106,13 @@ def probe(path: str) -> dict:
     }
 
 
-def time_jumps(path: str, source: dict) -> tuple[float | None, bool]:
+def time_jumps(path: str, source: dict) -> tuple[float | None, bool, bool]:
     """Where the times of an MPEG file jump, so that ffmpeg gives others when it reads the
     whole file than after a seek: the second at which another recording begins, None when
-    none does, and whether a picture is held, or the sound stops, for so long that it needs
-    KEEP_JUMPS, as over a damaged place. `source` is what `probe` says of the file. Reads the
-    file once without decoding it. RuntimeError when a time is wrong as well, because with
-    KEEP_JUMPS ffmpeg then moves all that follows it."""
+    none does, whether a picture is held for so long that it needs KEEP_JUMPS, as over a
+    damaged place, and whether the sound stops for so long. `source` is what `probe` says of
+    the file. Reads the file once without decoding it. RuntimeError when a time of the picture
+    is wrong as well, because with KEEP_JUMPS ffmpeg then moves all that follows it."""
     listed = ffbin.run(
         [ffprobe_exe(), "-v", "error", "-show_entries",
          "packet=codec_type,stream_index,dts_time,size,pos", "-of", "csv=p=0:nk=1",
@@ -152,6 +152,9 @@ def time_jumps(path: str, source: dict) -> tuple[float | None, bool]:
     while len(picture) > 1 and not goes_on(*picture[:2]):
         if picture.pop(0) > picture[0]:
             wrong = 0.0
+    # A wrong time in the sound leaves a jump back.
+    pauses = [now - before for before, now in zip(sound, sound[1:]) if not goes_on(before, now)]
+    silent = bool(pauses) and all(0 < pause < HELD_AT_MOST_S for pause in pauses)
     before, holds = picture[0] if picture else 0.0, False
     for now, after in zip(picture, picture[1:]):
         if not goes_on(before, now):
@@ -160,16 +163,13 @@ def time_jumps(path: str, source: dict) -> tuple[float | None, bool]:
                     wrong = before - picture[0]
                 continue
             if not held(before, now):
-                return before - picture[0], holds
+                return before - picture[0], holds, silent
             holds = True
         before = now
     if holds and wrong is not None:
         raise RuntimeError(f"one of its times is wrong at about {wrong:.1f} s, and elsewhere it has no "
                            f"new picture for over {CLOSED_S:.0f} s, so what follows cannot be read at its own time")
-    # The sound alone can stop too. A wrong time in it leaves a jump back.
-    pauses = [now - before for before, now in zip(sound, sound[1:]) if not goes_on(before, now)]
-    pauses_only = bool(pauses) and all(0 < p < HELD_AT_MOST_S for p in pauses)
-    return None, holds or (pauses_only and wrong is None)
+    return None, holds, silent
 
 
 def picture_end(source: dict) -> float:

@@ -27,17 +27,19 @@ def _sound(path: str) -> np.ndarray:
     source = probe(path)
     keep, late = [], 0.0
     if source["container"] in ("mpegts", "mpeg"):
-        keep = KEEP_JUMPS if time_jumps(path, source)[1] else []
+        keep = KEEP_JUMPS if time_jumps(path, source)[2] else []
         # When only the sound is read, ffmpeg counts such a file from where the sound starts.
         late = source["audio_start"] - source["start_time"]
     read = ffbin.run(
         [ffbin.ffmpeg_exe(), "-v", "error", *keep, *past_damage(path), "-i", path, "-map", "0:a:0",
          "-af", f"asetpts=PTS+{late:.6f}/TB,aresample=async=1:first_pts=0",
-         "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+         # shortcut: what is said after a wrong time in an MP4 or MKV is lost, until one turns up.
+         "-t", str(source["duration"]), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
         decodes_s=source["duration"], capture_output=True)
     ffbin.check_not_killed(read.args[0], read.returncode)
-    if not read.stdout:
-        raise RuntimeError("its sound cannot be read")
+    # ffmpeg calls it a success when a drive fails in the middle of the file.
+    if not read.stdout or b"Error during demuxing" in read.stderr:
+        raise RuntimeError("its sound cannot be read, or not to the end")
     return np.frombuffer(read.stdout, np.int16).astype(np.float32) / 32768
 
 
