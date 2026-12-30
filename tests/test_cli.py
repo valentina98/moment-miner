@@ -453,18 +453,24 @@ def test_a_file_that_takes_the_name_while_a_clip_is_noted_stays_and_is_footage(
 def test_search_widens_each_hit_by_pad_inside_the_video(tmp_path, synthetic_video):
     data_dir = _indexed(tmp_path, synthetic_video)
 
-    def hits(pad):
+    def hits(*options):
         result = _mm(data_dir, "search", "test pattern", "-k", "5", "--backend", "mock",
-                     "--json", "--pad", str(pad), "-o", str(tmp_path / f"pad{pad}"))
+                     "--json", *options, "-o", str(tmp_path / f"pad{''.join(options)}"))
         assert result.exit_code == 0, result.output
         return sorted((h["t0"], h["t1"]) for h in json.loads(result.stdout))
 
     from moment_miner.probe import probe
 
     duration = probe(str(synthetic_video))["duration"]
-    exact, padded = hits(0), hits(1)
+    exact = hits("--pad", "0")
     assert any(t0 < 1 or t1 + 1 > duration for t0, t1 in exact), "no end to clamp"
-    assert padded == [(max(0.0, t0 - 1), min(duration, t1 + 1)) for t0, t1 in exact]
+
+    def widened(before, after):
+        return [(max(0.0, t0 - before), min(duration, t1 + after)) for t0, t1 in exact]
+
+    assert hits("--pad", "1") == hits() == widened(1, 1)
+    assert hits("--after", "3") == widened(1, 3)
+    assert hits("--before", "0", "--after", "0.5", "--pad", "2") == widened(0, 0.5)
 
 
 @requires_ffmpeg
@@ -536,6 +542,7 @@ def test_a_search_with_a_backend_never_indexed_names_the_one_that_was(tmp_path, 
     ("index", ".", "--stride", "0"), ("index", ".", "--stride", "nan"),
     ("index", ".", "--window", "0"), ("index", ".", "--window", "inf"),
     ("search", "vault", "-k", "0"), ("search", "vault", "--pad", "-20"), ("search", "vault", "--pad", "nan"),
+    ("search", "vault", "--after", "-1"),
     ("eval", "-k", "-1"), ("probe", "-k", "0"), ("cut", "--fps", "inf"),
     ("locate", "-q", "vault", "--fps", "0"), ("locate", "-q", "vault", "--duration", "0"),
     ("locate", "-q", "vault", "-k", "0")])
