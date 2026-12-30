@@ -26,8 +26,8 @@ from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
 from .probe import (BREAK_S, H265_FIELDS, HELD_S, ROUNDED_S, damaged, frames_around, has_picture,
                     interlaced, keyframe_before, last_frame_end, last_packet, longest_gap,
-                    gap_since_keyframe, malformed, may_lack_its_end, packet_times, past_damage,
-                    picture_end, picture_sizes, picture_span, probe, seek_delay, unreadable_sound,
+                    gap_since_keyframe, lost_after, lost_silently, malformed, may_lack_its_end, packet_times,
+                    past_damage, picture_end, picture_sizes, picture_span, probe, seek_delay, unreadable_sound,
                     whole_from)
 from .smartcut import PYAV
 
@@ -218,14 +218,27 @@ def _check_undamaged(path: str, spans: list[tuple[float, float]], out: str,
     length = sum(end - start for start, end in spans)
     times = packet_times(out, length)
     before, after = longest_gap([*times, min(times, default=0.0) + length])
-    if not (complaints.strip() or after - before > BREAK_S or malformed(out, length, len(times))):
+    source = probe(path)
+    lost, offset = lost_after(source), source["start_time"]
+    # The picture at `start` is made from all since its keyframe. An MP4 lists what it lost
+    # there, and ffmpeg complains of it.
+    ahead = lost_silently(source) or "mp4" not in source["container"] and any(
+        gap_since_keyframe(path, _first(start, source), start, offset, lost) is not None for start, _ in spans)
+    if not (complaints.strip() or after - before > lost or ahead or malformed(out, length, len(times))):
         return
     for start, end in spans:
         _refuse_damage(path, start, end)
 
 
+def _first(start: float, source: dict) -> float:
+    """The latest time that the first picture from `start` on can have."""
+    return start + 1 / (source["fps"] or 25) - 0.002
+
+
 def _refuse_damage(path: str, start: float, end: float) -> None:
-    if place := damaged(path, start, end):
+    source = probe(path)
+    keyframe = keyframe_before(path, _first(start, source), source["start_time"], missing=start)
+    if place := damaged(path, min(keyframe, start), end, lost_after(source)):
         raise RuntimeError(f"the video is damaged between {place[0]:.3f} and "
                            f"{whole_from(path, place[1]):.3f} s, and the clip would lack that; "
                            "cut the parts before and after it")
@@ -628,7 +641,7 @@ def _reencode(path: str, start: float, end: float, out: str, encode: Encode,
     held_start = held is not None and (length if following is None else following) - start > HELD_S
     if past_damage(path):
         later = length if following is None else following
-        gap = gap_since_keyframe(path, held if held_start else later, later, offset)
+        gap = gap_since_keyframe(path, held if held_start else later, later, offset, lost_after(source))
         if gap is not None:  # a picture that is held, or a damaged place
             _refuse_damage(path, gap, max(end, later))
     if held_start:

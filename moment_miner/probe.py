@@ -326,6 +326,17 @@ def past_damage(path: str) -> list[str]:
     return ["-resync_size", str(DAMAGE_BYTES)] if known(path)["container"] == "mpegts" else []
 
 
+def lost_after(source: dict) -> float:
+    """So long can two frames of `source` be apart in a clip before it is looked at whether
+    pictures are lost between them. One that stands for HELD_S longer is not noticed."""
+    return min(BREAK_S, HELD_S + 1 / (source["fps"] or 25))
+
+
+def lost_silently(source: dict) -> bool:
+    """Whether ffmpeg says nothing of pictures that are lost, as of MPEG-2 in an MP4."""
+    return source["codec"] == "mpeg2video" and "mp4" in source["container"]
+
+
 def longest_gap(times: list[float]) -> tuple[float, float]:
     """The two frames next to each other, in the order they are shown, that are
     furthest apart; (0, 0) for fewer than two."""
@@ -358,11 +369,14 @@ def _decode(path: str, start: float, end: float, *options: str) -> list[float | 
     return said
 
 
-def damaged(path: str, start: float, end: float) -> tuple[float, float] | None:
+def damaged(path: str, start: float, end: float, longer: float = BREAK_S) -> tuple[float, float] | None:
     """The times between which the picture of [start, end] is damaged for longer
-    than BREAK_S. Decodes that part. A picture that is held leaves the same gap."""
+    than `longer`. Decodes that part. A picture that is held leaves the same gap."""
     source = probe(path)
     offset, lists_all = source["start_time"], "mp4" in source["container"]
+    # A trimmed file can begin with frames that refer to one it lacks, and the last frame of a
+    # whole one can end early, so no gap of up to BREAK_S counts there.
+    last = min(picture_end(source), source["duration"] or 0) - BREAK_S
     # Of an MPEG-TS a seek can land behind the keyframe that `start` needs, which
     # leaves a gap in a whole file.
     first = max(0.0, keyframe_before(path, start, offset) - 1)
@@ -374,12 +388,14 @@ def damaged(path: str, start: float, end: float) -> tuple[float, float] | None:
         # the middle of a GOP, which has no picture.
         begin = max((t for t in shown if t <= start), default=start if first or lists_all
                     else min(shown, default=start))
+        nothing_yet = min(shown, default=end)
         shown = [begin, *sorted(t for t in shown if begin < t < end), end]
         return said, [(before, after) for before, after in zip(shown, shown[1:])
-                      if after - max(before, start) > BREAK_S]
+                      if after - max(before, start) > (
+                          BREAK_S if before < nothing_yet or after == end > last else longer)]
 
     said, places = decode()
-    if not places or not any(isinstance(line, str) for line in said):
+    if not places or not (lost_silently(source) or any(isinstance(line, str) for line in said)):
         return None
     # Without a picture ahead of the place, what ffmpeg says first could as well be about
     # where the seek landed: it says all of a damaged keyframe before it gives out any.
@@ -530,21 +546,20 @@ def frames_around(path: str, t: float, seek: float, offset: float = 0.0
         ahead = 30 * ahead if no_later else ahead
 
 
-def gap_since_keyframe(path: str, t: float, until: float, offset: float = 0.0) -> float | None:
-    """The last frame ahead of the first gap of more than BREAK_S between the keyframe that
+def gap_since_keyframe(path: str, t: float, until: float, offset: float = 0.0,
+                       longer: float = BREAK_S) -> float | None:
+    """The last frame ahead of the first gap of more than `longer` between the keyframe that
     the frame at `t` needs and `until`. When that gap is a damaged place, the frame at `t` is
     made from pictures that are lost."""
     keyframe = keyframe_before(path, t, offset)
     pts = _packet_pts(path, _interval(max(0.0, keyframe - 1), until, offset))
     times = sorted(p - offset for p in pts if keyframe - 1e-3 <= p - offset < until)
-    return next((a for a, b in zip(times, [*times[1:], until]) if b - a > BREAK_S), None)
+    return next((a for a, b in zip(times, [*times[1:], until]) if b - a > longer), None)
 
 
 def whole_from(path: str, t: float) -> float:
-    """From when on the picture is whole again after a damaged place that ends at `t`: in an
-    MPEG-TS from the next keyframe on."""
-    if not past_damage(path):
-        return t
+    """From when on the picture is whole again after a damaged place that ends at `t`: from
+    the next keyframe on, because what comes before it refers to the pictures that are lost."""
     offset = known(path)["start_time"]
     try:
         keyframes = _packet_pts(path, _interval(max(0.0, t - 1), t + 30, offset), True)

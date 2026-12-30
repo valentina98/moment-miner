@@ -1,4 +1,5 @@
 """Clips across a place in the middle of a video that cannot be decoded."""
+import re
 import subprocess
 
 import pytest
@@ -143,3 +144,59 @@ def test_a_joined_video_is_refused_as_well(videos, tmp_path):
     with pytest.raises(Exception, match="damaged between"):
         join_project(project, tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+@pytest.fixture(scope="module")
+def short(tmp_path_factory):
+    """12 s with a keyframe a second as H.264 and as MPEG-2, in three kinds of file; beside each
+    the same with zeros where the pictures from 6.2 to 6.5 s were."""
+    folder = tmp_path_factory.mktemp("short")
+    for codec, options in (("h264", ["libx264", "-preset", "veryfast"]), ("mpeg2", ["mpeg2video", "-b:v", "3M", "-bf", "2"])):
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=12:size=320x240:rate=25", "-c:v",
+                        *options, "-pix_fmt", "yuv420p", "-g", "25", f"{codec}.mp4"], check=True, cwd=folder)
+        for suffix in (".mp4", ".mkv", ".ts"):
+            whole = folder / (codec + suffix)
+            if suffix != ".mp4":
+                subprocess.run(["ffmpeg", "-v", "error", "-i", f"{codec}.mp4", "-c", "copy", whole.name], check=True, cwd=folder)
+            listed = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,pos",
+                                     "-of", "csv=p=0", str(whole)], check=True, capture_output=True, text=True).stdout.split()
+            began, data = probe.probe(str(whole))["start_time"], bytearray(whole.read_bytes())
+            packets = [(float(line.split(",")[0]) - began, int(line.split(",")[1])) for line in listed]
+            at, to = (min(pos for t, pos in packets if t >= second) for second in (6.2, 6.5))
+            data[at:to] = bytes(to - at)
+            (folder / f"{codec}_damaged{suffix}").write_bytes(data)
+    return folder
+
+
+@pytest.mark.parametrize("codec, suffix, way", [
+    *(("h264", suffix, way) for suffix in (".mp4", ".mkv", ".ts") for way in WAYS),
+    ("mpeg2", ".mp4", "re-encode"), ("mpeg2", ".mp4", "no-smart"), ("mpeg2", ".ts", "re-encode")])
+def test_a_third_of_a_second_that_is_lost_is_damage(short, tmp_path, codec, way, suffix):
+    if way == "default":
+        pytest.importorskip("av")
+    video, how = str(short / f"{codec}_damaged{suffix}"), {"encode": Encode(codec="h264")} if way == "re-encode" else WAYS[way]
+    # It ends in the damage, lies across it, or begins behind it and before the next keyframe.
+    for start, end in ((5.4, 6.4), (5.4, 7.6), (6.6, 7.6)):
+        with pytest.raises(RuntimeError) as said:
+            export_clip(video, start, end, str(tmp_path / f"{start}-{end}.mp4"), **how)
+    assert not list(tmp_path.iterdir())
+    if way == "default" and suffix == ".mp4":
+        return  # It names no place, and says to use --re-encode, which does.
+    before, after = map(float, re.search(r"damaged between ([\d.]+) and ([\d.]+) s", str(said.value)).groups())
+    assert 6.0 < before < 6.2 and 6.8 < after < 7.1
+    for start, end in ((4.4, before), (after, 8.0)):
+        export_clip(video, start, end, str(tmp_path / f"{start}.mp4"), **how)
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_part_that_begins_right_before_a_keyframe_needs_nothing_from_before_it(short, tmp_path, way):
+    """The part begins between the last picture that is smeared and the keyframe."""
+    if way == "default":
+        pytest.importorskip("av")
+    video = str(short / "h264_damaged.ts")
+    keyframe = probe.keyframe_before(video, 7.5, probe.probe(video)["start_time"])
+    if way == "no-smart":  # which begins at the keyframe before
+        with pytest.raises(RuntimeError, match="is damaged between"):
+            export_clip(video, keyframe - 0.02, 8.0, str(tmp_path / "clip.ts"), **WAYS[way])
+    else:
+        export_clip(video, keyframe - 0.02, 8.0, str(tmp_path / "clip.ts"), **WAYS[way])
