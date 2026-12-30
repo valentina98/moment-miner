@@ -429,6 +429,9 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str,
                           input=json.dumps([sys.path, path, spans, out]), text=True, errors="replace")
     ffbin.check_not_killed("the cut", done.returncode)
     if done.returncode:
+        for start, end in spans:
+            with suppress(subprocess.CalledProcessError):
+                _refuse_damage(path, start, end)  # which says why, and what to do
         raise RuntimeError(done.stderr.strip()
                            or f"smart cut failed: it ended with exit code {done.returncode}")
     if rotation is not None:

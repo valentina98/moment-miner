@@ -146,12 +146,17 @@ def test_a_joined_video_is_refused_as_well(videos, tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-def _lose(video, since, until):
-    """Zeros where the pictures between two times were."""
+def _packets(video):
+    """When each picture of a video is shown, and where in the file it is."""
     listed = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,pos",
                              "-of", "csv=p=0", str(video)], check=True, capture_output=True, text=True).stdout.split()
-    began, data = probe.probe(str(video))["start_time"], bytearray(video.read_bytes())
-    packets = [(float(line.split(",")[0]) - began, int(line.split(",")[1])) for line in listed]
+    began = probe.probe(str(video))["start_time"]
+    return [(float(line.split(",")[0]) - began, int(line.split(",")[1])) for line in listed]
+
+
+def _lose(video, since, until):
+    """Zeros where the pictures between two times were."""
+    data, packets = bytearray(video.read_bytes()), _packets(video)
     at, to = (min(pos for t, pos in packets if t >= second) for second in (since, until))
     data[at:to] = bytes(to - at)
     video.write_bytes(data)
@@ -190,10 +195,10 @@ def test_a_third_of_a_second_that_is_lost_is_damage(short, tmp_path, codec, way,
         with pytest.raises(RuntimeError) as said:
             export_clip(video, start, end, str(tmp_path / f"{start}-{end}.mp4"), **how)
     assert not list(tmp_path.iterdir())
-    if way == "default" and suffix == ".mp4":
-        return  # It names no place, and says to use --re-encode, which does.
     before, after = map(float, re.search(r"damaged between ([\d.]+) and ([\d.]+) s", str(said.value)).groups())
     assert 6.0 < before < 6.2 and 6.8 < after < 7.1
+    if way == "default" and suffix == ".mp4":  # cannot cut up to the damage, and says to use --re-encode
+        how = {"encode": Encode()}
     for start, end in ((4.4, before), (after, 8.0)):
         export_clip(video, start, end, str(tmp_path / f"{start}.mp4"), **how)
 
@@ -251,3 +256,37 @@ def test_a_part_that_ends_in_a_damaged_place_is_refused(tmp_path, name, options,
     for how in ({"encode": Encode(codec="h264")}, {"smart": False}):
         with pytest.raises(RuntimeError, match="is damaged"):
             export_clip(str(video), end - 1.2, end, str(tmp_path / "clip.mkv"), **how)
+
+
+@pytest.mark.parametrize("lost", [(0.07, 0.3), (0.18, 1.5)])
+@pytest.mark.parametrize("name, options", [("a.mkv", H264), ("a.ts", H264), ("slow.mkv", [*H264, "-bf", "0", "-r", "5"])])
+def test_damage_in_the_first_second_is_noticed(tmp_path, name, options, lost):
+    """ffmpeg complains of it before it gives out the first picture."""
+    video = _video(tmp_path / name, *options, seconds=5)
+    export_clip(str(video), 0.1, 2.2, str(tmp_path / f"whole-{name}"), smart=False)
+    _lose(video, lost[0], max(lost[1], lost[0] + 0.5 * name.startswith("slow")))
+    for how in ({"encode": Encode(codec="h264")}, {"smart": False}):
+        with pytest.raises(RuntimeError, match="is damaged between"):
+            export_clip(str(video), 0.1, 2.2, str(tmp_path / f"clip-{name}"), **how)
+
+
+def test_packets_that_are_lost_by_sixteens_are_noticed(tmp_path):
+    """Those of an MPEG-TS are counted to 16 and from 0 again, so that the count goes on as if none was lost."""
+    video = _video(tmp_path / "a.ts", *H264, "-bf", "0", seconds=5)
+    data, at = bytearray(video.read_bytes()), [pos for _, pos in _packets(video)]
+
+    def of_picture(begin, end):
+        return sum((data[p + 1] & 31) << 8 | data[p + 2] == 256 for p in range(begin, end, 188))
+
+    begin, end = next((at[i], at[j]) for i in range(30, 90) for j in range(i + 6, i + 15) if of_picture(at[i], at[j]) % 16 == 0)
+    data[begin:end] = bytes(end - begin)
+    video.write_bytes(data)
+    with pytest.raises(RuntimeError, match="is damaged between"):
+        export_clip(str(video), 0.6, 4.6, str(tmp_path / "clip.ts"), smart=False)
+
+
+def test_an_mpg_that_cannot_be_sought_in_is_refused_with_the_damaged_place(tmp_path):
+    video = _video(tmp_path / "a.mpg", *MPEG2, seconds=7)
+    _lose(video, 0.2, 1.5)
+    with pytest.raises(RuntimeError, match="is damaged between"):
+        export_clip(str(video), 0, 2.2, str(tmp_path / "clip.mp4"), encode=Encode(codec="h264"))

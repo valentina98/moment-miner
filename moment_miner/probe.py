@@ -348,8 +348,16 @@ def _decode(path: str, start: float, end: float, *options: str) -> list[float | 
     """What ffmpeg says while it decodes from `start`, which counts from 0, to
     `end`, one of the file's own: the time of each frame, and its complaints as
     text, in that order. Not with ffprobe, which stops at the first damage."""
+    container = known(path)["container"]
+    # Of packets that are missing in an MPEG-TS ffmpeg tells only at this level, unless the
+    # number of those of the picture tells it: they are counted to 16 and from 0 again.
+    level = "debug" if container == "mpegts" else "info"
+    # Everything it needs to know of an MKV is at its front. It looks at pictures too, and
+    # complains of damage there before it gives out the first one.
+    if "matroska" in container:
+        options = *options, "-analyzeduration", "0", "-probesize", "5000"
     done = ffbin.run(
-        [ffbin.ffmpeg_exe(), "-v", "repeat+level+info", "-nostats", "-copyts", *options, *past_damage(path),
+        [ffbin.ffmpeg_exe(), "-v", f"repeat+level+{level}", "-nostats", "-copyts", *options, *past_damage(path),
          *(["-ss", f"{start:.6f}"] if start else []), "-i", path, "-to", f"{end:.6f}",
          "-map", "0:V:0", "-vf", "showinfo=checksum=0", "-fps_mode", "passthrough",
          "-enc_time_base", "1:1000000", "-f", "null", "-"],
@@ -360,7 +368,7 @@ def _decode(path: str, start: float, end: float, *options: str) -> list[float | 
     said, base = [], 0.0
     for line in done.stderr.splitlines():
         # Of a damaged MPEG-TS packet it only warns.
-        if re.search(r"\[error\]|\[fatal\]|\[warning\] .*corrupt", line):
+        if re.search(r"\[error\]|\[fatal\]|\[warning\] .*corrupt|Continuity check failed", line):
             said.append(line)
         elif found := re.search(r"config in time_base: (\d+/\d+)", line):
             base = _ratio(found[1])
@@ -434,7 +442,10 @@ def damaged(path: str, start: float, end: float, longer: float = BREAK_S) -> tup
         for what in said:
             if not isinstance(what, str):
                 after = max(after, what - offset)
-            elif since < after < place[1]:
+            # Ahead of the first picture the decoder may only lack what was trimmed away. The
+            # file itself is damaged when its reader complains, which is some pictures ahead.
+            elif since <= (after if after > -math.inf or f"[{source['container']} @" not in what
+                          else min(shown, default=after)) < place[1]:
                 return place
     return None
 
@@ -548,7 +559,12 @@ def frames_around(path: str, t: float, seek: float, offset: float = 0.0
     back, ahead = 0, 1
     while True:
         start = max(0.0, seek - back)
-        pts = [p - offset for p in _packet_pts(path, _interval(start, t + ahead, offset))]
+        try:
+            pts = [p - offset for p in _packet_pts(path, _interval(start, t + ahead, offset))]
+        except subprocess.CalledProcessError:  # a seek into a damaged place
+            if not start:
+                raise
+            pts = []
         if any(map(math.isnan, pts)):
             return None, None
         before = max((p for p in pts if p < t - 1e-3), default=None)
