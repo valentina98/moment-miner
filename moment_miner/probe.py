@@ -435,17 +435,17 @@ def damaged(path: str, start: float, end: float, longer: float = BREAK_S) -> tup
     # shortcut: damage in the few frames behind a held picture counts as well,
     # until ffmpeg says in its complaints which frame they are about.
     said, places = decode("-threads", "1")
+    reader = f"[{source['container']} @"
     for place in places:
         shown = [t - offset for t in said if not isinstance(t, str) and t - offset <= place[0]]
         since = max(place[0] - 1, min([place[0] - 0.3, *shown[-8:]]))
-        after = -math.inf
+        first_shown, after = min(shown, default=math.inf), -math.inf
         for what in said:
             if not isinstance(what, str):
                 after = max(after, what - offset)
-            # Ahead of the first picture the decoder may only lack what was trimmed away. The
-            # file itself is damaged when its reader complains, which is some pictures ahead.
-            elif since <= (after if after > -math.inf or f"[{source['container']} @" not in what
-                          else min(shown, default=after)) < place[1]:
+            # What the decoder says ahead of the first picture may only be about what was trimmed
+            # away. What the reader of the file says there is about damage some pictures on.
+            elif since < (max(after, first_shown) + .001 if reader in what else after) < place[1]:
                 return place
     return None
 
