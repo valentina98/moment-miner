@@ -232,15 +232,30 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
     raise EOFError(f"no frame at {t} s")
 
 
+def stands(window: np.ndarray) -> bool:
+    """Whether all frames of a window are one picture: one that is held, as a slide is, or
+    the last good one, which ffmpeg shows on over a damaged place."""
+    return len(window) > 1 and bool((window == window[0]).all())
+
+
+def damage_under(path: str, first: float, last: float, beyond: float = 1.0) -> list[tuple[float, float]]:
+    """The damaged places behind a picture that stands from `first` to `last`, none when the
+    picture is held. `beyond` is how far past `last` such a place can end."""
+    places, start = [], max(0.0, first - 1)
+    try:
+        while start < last and (place := damaged(path, start, last + beyond)):
+            places.append(place)
+            start = place[1]
+    except subprocess.CalledProcessError:
+        places.append((max(first, start), last))
+    return places
+
+
 def _check_undamaged(path: str, first: float, last: float) -> None:
     """Refuse a video whose picture stands in all stills from `first` to `last` because it
     is damaged there."""
-    try:
-        place = damaged(path, max(0.0, first - 1), last + 1)
-    except subprocess.CalledProcessError:
-        place = first, last
-    if place:
-        raise RuntimeError(f"the picture at {place[0]:.1f} s cannot be decoded, so the file is damaged there")
+    if places := damage_under(path, first, last):
+        raise RuntimeError(f"the picture at {places[0][0]:.1f} s cannot be decoded, so the file is damaged there")
 
 
 def extract_stills(path: str, times, max_side: int, rotation: int | None = None,

@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS unfinished (
 CREATE TABLE IF NOT EXISTS partly_read (
     path TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS damaged_places (
+    path TEXT NOT NULL,
+    start REAL NOT NULL,
+    end REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS kept_missing (
     path TEXT PRIMARY KEY,
     since REAL NOT NULL
@@ -671,7 +676,7 @@ class Manifest:
             if row is None:
                 return
             self._drop_content(row["id"], path)
-            for table in ("model_settings", "unfinished", "partly_read", "kept_missing", "videos"):
+            for table in ("model_settings", "unfinished", "partly_read", "damaged_places", "kept_missing", "videos"):
                 self.conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
 
     def identical(self, folder: str | Path) -> dict[str, list[str]]:
@@ -736,6 +741,9 @@ class Manifest:
             self.conn.execute("DELETE FROM partly_read WHERE path = ?", (path,))
             self.conn.execute("INSERT INTO partly_read SELECT ? FROM partly_read WHERE path = ?",
                               (path, old))
+            self.conn.execute("DELETE FROM damaged_places WHERE path = ?", (path,))
+            self.conn.execute("INSERT INTO damaged_places SELECT ?, start, end FROM damaged_places"
+                              " WHERE path = ?", (path, old))
 
     def _drop_content(self, vid: str, path: str):
         """Forget what is stored of the content `path` held: its speech, unless
@@ -955,11 +963,12 @@ class Manifest:
         ).fetchone()
 
     def mark_done(self, path: str, duration: float, settings: dict,
-                  unreadable_from: float | None = None, whole: bool = True):
+                  unreadable_from: float | None = None, whole: bool = True,
+                  damage: Iterable[tuple[float, float]] = ()):
         """`unreadable_from` is the second at which the file breaks off, None
         when no such second is known. `whole` is False when segments are missing
-        all the same. All are done: reading an unchanged file again would find
-        the same.
+        all the same, and `damage` the places before that which cannot be read.
+        All are done: reading an unchanged file again would find the same.
 
         Identical files share one set of segments, so the settings count for
         each of them that is indexed."""
@@ -973,6 +982,9 @@ class Manifest:
             self.conn.execute(
                 "DELETE FROM partly_read WHERE path=?" if whole
                 else "INSERT OR IGNORE INTO partly_read VALUES (?)", (path,))
+            self.conn.execute("DELETE FROM damaged_places WHERE path=?", (path,))
+            self.conn.executemany("INSERT INTO damaged_places VALUES (?, ?, ?)",
+                                  [(path, *place) for place in damage])
             self.conn.execute(
                 "UPDATE videos SET duration=? WHERE id=(SELECT id FROM videos WHERE path=?)",
                 (duration, path))
@@ -1054,6 +1066,13 @@ class Manifest:
         return self.conn.execute(
             "SELECT path, duration, unreadable_from FROM videos"
             " WHERE status='done' AND unreadable_from IS NOT NULL ORDER BY path"
+        ).fetchall()
+
+    def damaged_places(self) -> list[sqlite3.Row]:
+        """The places in the middle of indexed videos that cannot be read."""
+        return self.conn.execute(
+            "SELECT path, start, damaged_places.end FROM damaged_places JOIN videos USING (path)"
+            " WHERE status='done' ORDER BY path, start"
         ).fetchall()
 
     def video(self, vid: str) -> sqlite3.Row | None:

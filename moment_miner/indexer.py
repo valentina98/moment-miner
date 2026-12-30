@@ -25,7 +25,7 @@ from .captions import (
 )
 from .embeddings.base import EmbeddingBackend
 from .ffbin import FFmpegTimeout
-from .frames import FRAME_H, FRAME_W, extract_stills, extract_windows
+from .frames import FRAME_H, FRAME_W, damage_under, extract_stills, extract_windows, stands
 from .guard import WriteRefused
 from .hostpaths import on_host
 from .manifest import Manifest
@@ -131,6 +131,27 @@ def _unreadable_from(path: str, info: dict, full: list[tuple[float, float]],
     return None
 
 
+def _in_damage(path: str, standing: list[tuple[float, float]], frames_per_window: int,
+               duration: float) -> dict[float, tuple[float, float]]:
+    """The spans of `standing`, by their start, that lie in a damaged place, with that
+    place. In each of `standing` one picture stands, so that nothing of a span is lost
+    when a place reaches from its first frame to its last."""
+    rows: list[list[tuple[float, float]]] = []
+    for t0, t1 in sorted(standing):
+        if rows and t0 <= rows[-1][-1][1]:
+            rows[-1].append((t0, t1))
+        else:
+            rows.append([(t0, t1)])
+    found = {}
+    for row in rows:
+        first, (t0, last) = row[0][0], row[-1]
+        # A span further, because the place ends in the one after the last.
+        for place in damage_under(path, first, last, min(last - t0, duration - last)):
+            found |= {t0: place for t0, t1 in row if place[0] <= t0 + (t1 - t0) / frames_per_window
+                      and t1 - (t1 - t0) / frames_per_window <= place[1]}
+    return found
+
+
 def index_pending(
     manifest: Manifest,
     store: SegmentStore,
@@ -219,7 +240,7 @@ def index_pending(
                     unheard = f"{type(e).__name__}: {e}"
                     log(f"    speech left out: {e}")
             t_picture = time.monotonic()
-            rows, full, short = [], [], []
+            rows, full, short, standing = [], [], [], []
             unreadable = 0
             spans = windows(duration, win, stride)
             for t0, t1, frames in (read or extract_windows)(
@@ -236,6 +257,8 @@ def index_pending(
                     # picture has ended, there is nothing to read.
                     unreadable += t0 + win / frames_per_window < picture_end(info)
                     continue
+                if stands(frames):
+                    standing.append((t0, t1))
                 text = manifest.transcript_between(vid, t0, t1)
                 rows.append({
                     "id": segment_id(vid, t0),
@@ -250,6 +273,9 @@ def index_pending(
                     # would pay it again. Only the raw value is kept.
                     "motion": moving_fraction(frames),
                 })
+            in_damage = _in_damage(path, standing, frames_per_window, duration)
+            unreadable += len(in_damage)
+            rows = [r for r in rows if r["t0"] not in in_damage]
             if not rows:
                 raise RuntimeError(f"no readable windows ({unreadable} failed)")
             broken_at = _unreadable_from(path, info, full, short)
@@ -263,8 +289,10 @@ def index_pending(
             manifest.forget_settings(path, backend.name)
             store.delete_path(path)
             store.add(rows)
-            store.delete_copies(vid, path)
-            manifest.mark_done(path, duration, settings, broken_at, whole=not unreadable)
+            if not in_damage:  # what a whole copy shows there stays
+                store.delete_copies(vid, path)
+            damage = sorted(set(in_damage.values()))
+            manifest.mark_done(path, duration, settings, broken_at, whole=not unreadable, damage=damage)
             if broken_at is None and not unreadable:
                 manifest.add_picture(path, vid, duration)
             if unheard:
@@ -272,12 +300,14 @@ def index_pending(
                 counts["speech_failed"] += 1
             counts["indexed"] += 1
             counts["segments"] += len(rows)
-            if timed and broken_at is None:
+            if timed and broken_at is None and not damage:
                 timed(len(rows), time.monotonic() - t_picture)
             note = f" ({unreadable} unreadable skipped)" if unreadable else ""
+            for start, end in damage:
+                note += f"; damaged from {start:.1f} s to {end:.1f} s"
             if broken_at is not None:
-                counts["partly_unreadable"] += 1
                 note += f"; cannot be read from {broken_at:.1f} s on"
+            counts["partly_unreadable"] += broken_at is not None or bool(damage)
             log(f"    {len(rows)} segments in {time.time() - t_start:.1f}s{note}")
             store.merge_small_files()
         except WriteRefused:

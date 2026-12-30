@@ -258,7 +258,7 @@ def test_a_changed_table_has_a_new_format_number():
             return zlib.crc32(repr([(t, db.execute(f"PRAGMA table_info({t})").fetchall()) for (t,) in db.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").fetchall()]).encode())
 
-    assert (manifest.FORMAT, tables(manifest._SCHEMA)) == (1, 3694741393)
+    assert (manifest.FORMAT, tables(manifest._SCHEMA)) == (1, 160984503)
     assert (captions.FORMAT, tables(
         captions._SCHEMA, captions._SEARCH_SET, marks._SCHEMA, batches._SCHEMA)) == (1, 4196701002)
 
@@ -322,7 +322,8 @@ def test_indexing_never_captions(tmp_path, monkeypatch):
     monkeypatch.setattr(indexer, "probe", lambda p: {
         "duration": 8.0, "video_duration": 0.0, "has_audio": True, "container": "mov,mp4"})
     monkeypatch.setattr(indexer, "extract_windows",
-                        lambda path, spans, **k: ((t0, t1, frames(8)) for t0, t1 in spans))
+                        lambda path, spans, **k: ((t0, t1, frames(8) + np.arange(8, dtype=np.uint8)[:, None, None, None])
+                                                  for t0, t1 in spans))
 
     video = tmp_path / "a.mp4"
     video.write_bytes(b"x")

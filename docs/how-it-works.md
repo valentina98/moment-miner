@@ -49,6 +49,8 @@ Two cases are not noticed: recordings without sound of which the later one start
 
 **A damaged video is indexed up to the break.** `mm status --errors` lists it with the time from which it cannot be read. This works for MP4, MOV and MKV, which record how long the picture is. A cut-off AVI, FLV, MPG, TS or WMV file is not noticed, nor is a loss of less than a second at the very end.
 
+**A damaged place in the middle of a video is left out.** `mm index` names it ("damaged from 12.0 s to 48.1 s"), and `mm status --errors` lists the video. A segment that lies wholly in such a place is not indexed and gets no caption, because the video only shows the last good picture there. A picture that is held on purpose, such as a slide, is indexed like any other. This works for MP4, MOV and MKV.
+
 **Name the language that is spoken.** `--speech-language bg` tells Whisper that people speak Bulgarian; `en` is English. Without it, Whisper guesses one language for each video, and with short or noisy sound it often guesses wrong and writes nonsense. Put it into a [profile](../README.md#profiles) to have it on every run. Videos that already have speech keep it until they are indexed again, with `mm index --reindex` or another `--window`. Give the language then too.
 
 **Speech is filtered.** Whisper invents words over music and can write one word over and over, so uncertain passages and such lines are dropped (`moment_miner/asr.py`). Change those limits only with an `mm eval` run before and after, and `mm index --reindex` between the two.
