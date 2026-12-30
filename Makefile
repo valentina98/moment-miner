@@ -17,7 +17,7 @@ LIST     ?=
 # DATA is the folder picked at the first start, or ~/.mm_data. Run once here, not each
 # time DATA is read, and it asks only for a command that uses the folder: a shell that
 # completes the names of the targets runs make too.
-USE_DATA = calibrate index caption process mark shorten best rotate-suggest rotate search cut \
+USE_DATA = calibrate index caption process mark shorten best overview rotate-suggest rotate search cut \
 	annotate eval status models prune probe serve shell
 ifeq ($(origin DATA),undefined)
 DATA     := $(shell sh data-folder.sh $(if $(filter $(USE_DATA),$(MAKECMDGOALS)),ask))
@@ -27,7 +27,7 @@ CACHE    ?= $(HOME)/.cache/moment-miner
 SUB      ?= .
 # SUB is the folder under VIDEOS a command works on (a video, for `calibrate`;
 # one video, for `best` and `rotate`; a folder or one video, for `caption`, `mark`,
-# `shorten`, `prune` and `rotate-suggest`).
+# `shorten`, `prune`, `overview` and `rotate-suggest`).
 # It reaches mm as make gets it: `make index "SUB=my clips"` or `SUB=my\ clips`
 # both work, while a backslash inside quotes (`"SUB=my\ clips"`) reaches mm.
 # LABELS is the labels file `annotate` writes, `eval` scores and `shorten` reads, a host path under
@@ -110,7 +110,7 @@ RUN = $(RUN_NO_KEYS) \
 
 # Asked for here, before a recipe builds the image, which takes minutes.
 $(if $(filter $(USE_DATA),$(MAKECMDGOALS)),$(foreach v,VIDEOS DATA CACHE OUT,$(call no_space,$(v))))
-NEED_VIDEOS = index caption process mark shorten best rotate-suggest rotate annotate calibrate prune
+NEED_VIDEOS = index caption process mark shorten best overview rotate-suggest rotate annotate calibrate prune
 ifeq ($(if $(strip $(VIDEOS)),$(origin VIDEOS),file),file)
 $(foreach t,$(filter $(NEED_VIDEOS),$(MAKECMDGOALS)),$(error name the folder with your videos: make $(t) VIDEOS=/path/to/your/videos))
 endif
@@ -128,7 +128,7 @@ $(if $(LIST),$(call need_file,LIST,list,make rotate LIST=<path to a rotate.csv>)
 $(if $(LIST)$(filter-out .,$(SUB)),,$(error name a list or one video: make rotate LIST=<path to a rotate.csv>$(comma) or SUB=<video> ARGS="--by 90"))
 endif
 
-.PHONY: image dev-image test calibrate index caption mark shorten best rotate-suggest rotate search cut annotate eval status models prune probe serve shell process
+.PHONY: image dev-image test calibrate index caption mark shorten best overview rotate-suggest rotate search cut annotate eval status models prune probe serve shell process
 
 # The NVIDIA libraries are three quarters of the image, so they come only with GPUS.
 BASE_OPT = $(if $(GPUS),--build-arg BASE=cuda,)
@@ -179,6 +179,10 @@ shorten: image
 # A project with only the best part of one video, SUB.
 best: image
 	$(RUN_NO_KEYS) $(IMAGE) best "$(IN)/$(SUB)" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
+
+# One page with pictures of what the videos hold, day by day; changes nothing.
+overview: image
+	$(RUN_NO_KEYS) $(IMAGE) overview "$(IN)/$(SUB)" $(OUT_OPT) $(PROFILE_OPT) $(ARGS)
 
 # Lists the videos that seem to lie on their side, with a picture of each; changes nothing.
 rotate-suggest: image

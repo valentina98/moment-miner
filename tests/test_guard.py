@@ -128,6 +128,7 @@ def test_no_command_writes_inside_the_source_folder(tmp_path, synthetic_video):
         lambda: ["annotate", str(src)],
         lambda: ["caption-compare", "default"],
         lambda: ["caption-export", "default"],
+        lambda: ["overview", str(src), "--backend", "mock"],
     ]
     before = _tree(src)
     for args in commands:
@@ -159,6 +160,7 @@ def test_a_second_run_into_the_same_folder_replaces_nothing(tmp_path, synthetic_
                    "--backend", "mock", "-o", str(out / "locate")],
         "caption-compare": ["caption-compare", "default", "-o", str(out / "caption-compare")],
         "caption-export": ["caption-export", "default", "-o", str(out / "caption-export")],
+        "overview": ["overview", str(src), "--backend", "mock", "-o", str(out / "overview")],
     }
     for name, args in commands.items():
         first = _mm(tmp_path, *args)

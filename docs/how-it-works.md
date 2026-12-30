@@ -55,6 +55,14 @@ A `.ts` or `.mpg` file is refused as well when one of its times is wrong and it 
 
 **Speech is filtered.** Whisper invents words over music and can write one word over and over, so uncertain passages and such lines are dropped (`moment_miner/asr.py`). Change those limits only with an `mm eval` run before and after, and `mm index --reindex` between the two.
 
+## Footage nobody has watched
+
+To search, you have to know what to look for. `mm overview FOLDER` (`make overview`) shows it: one page, `overview.html`, with a few pictures for each day, each with its caption, the name of its video and the second. A picture without a caption shows what is said, in quotation marks.
+
+- **A day has up to eight pictures,** fewer when there is little footage. With up to eight videos in a day, each of them has at least one, and the longest have more, of parts that look different. With more videos, the segments of the day that look alike form a group, and each group shows its most typical picture and says how many videos it stands for. In a video from one camera position the pictures look nearly the same.
+- **The days are those of the camera's clock**, which can be wrong, and those of the file when the camera wrote no time. Phones usually write it in UTC, so a video from around midnight can be under the day before or after.
+- **The pictures and the days are read from the videos,** so their drive has to be connected. Everything else comes from the index: no model runs, and nothing is sent or paid for.
+
 ## More like these
 
 Some moments are easier to show than to describe. `mm search --example PROJECT.llc` takes the segments of a LosslessCut project and looks for moments like them in your other videos:
