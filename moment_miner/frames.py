@@ -18,8 +18,8 @@ import numpy as np
 from . import ffbin
 from .ffbin import ffmpeg_exe, ffprobe_exe
 from .probe import (
-    BREAK_S, KEEP_JUMPS, damaged, keyframe_before, known, last_frame_end, picture_end, probe,
-    time_jumps)
+    BREAK_S, KEEP_JUMPS, damaged, keyframe_before, known, last_frame_end, past_damage, picture_end,
+    probe, time_jumps)
 
 # Keep the short side at or above the embedding processor's input: SigLIP2-256
 # resizes to a flat 256x256 with no crop, so a 180-row raster is upsampled 1.42x
@@ -412,6 +412,7 @@ def _stream_frames(path: str, fps: float, w: int, h: int, options=(),
         about = probe(path)
         if time_jumps(path, about)[1]:
             options = [*KEEP_JUMPS, *options]
+        options = [*past_damage(path), *options]
         first = f"setpts=PTS+{about['video_start'] - about['start_time']:.6f}/TB,"
     proc = subprocess.Popen(
         [ffmpeg_exe(), "-v", "error", *options, "-i", path, *PICTURE,
