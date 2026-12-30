@@ -240,6 +240,11 @@ def _refuse_damage(path: str, start: float, end: float) -> None:
     source = probe(path)
     keyframe = keyframe_before(path, _first(start, source), source["start_time"], missing=start)
     if place := damaged(path, min(keyframe, start), end, lost_after(source)):
+        for ahead in (2, 30, 300):  # a part that ends in the place does not show where that ends
+            if place[1] < end:
+                break
+            end += ahead
+            place = damaged(path, place[0], end, lost_after(source)) or place
         whole = whole_from(path, place[1])
         if whole is None:
             raise RuntimeError(f"the video is damaged from {place[0]:.3f} s on, and no picture after "
@@ -429,9 +434,6 @@ def smart_cut(path: str, spans: list[tuple[float, float]], out: str,
                           input=json.dumps([sys.path, path, spans, out]), text=True, errors="replace")
     ffbin.check_not_killed("the cut", done.returncode)
     if done.returncode:
-        for start, end in spans:
-            with suppress(subprocess.CalledProcessError):
-                _refuse_damage(path, start, end)  # which says why, and what to do
         raise RuntimeError(done.stderr.strip()
                            or f"smart cut failed: it ended with exit code {done.returncode}")
     if rotation is not None:

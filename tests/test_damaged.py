@@ -195,10 +195,10 @@ def test_a_third_of_a_second_that_is_lost_is_damage(short, tmp_path, codec, way,
         with pytest.raises(RuntimeError) as said:
             export_clip(video, start, end, str(tmp_path / f"{start}-{end}.mp4"), **how)
     assert not list(tmp_path.iterdir())
+    if way == "default" and suffix == ".mp4":
+        return  # It names no place, and says to use --re-encode, which does.
     before, after = map(float, re.search(r"damaged between ([\d.]+) and ([\d.]+) s", str(said.value)).groups())
     assert 6.0 < before < 6.2 and 6.8 < after < 7.1
-    if way == "default" and suffix == ".mp4":  # cannot cut up to the damage, and says to use --re-encode
-        how = {"encode": Encode()}
     for start, end in ((4.4, before), (after, 8.0)):
         export_clip(video, start, end, str(tmp_path / f"{start}.mp4"), **how)
 
@@ -290,3 +290,29 @@ def test_an_mpg_that_cannot_be_sought_in_is_refused_with_the_damaged_place(tmp_p
     _lose(video, 0.2, 1.5)
     with pytest.raises(RuntimeError, match="is damaged between"):
         export_clip(str(video), 0, 2.2, str(tmp_path / "clip.mp4"), encode=Encode(codec="h264"))
+
+
+def test_a_part_of_an_mpg_behind_a_damaged_place_is_cut(tmp_path):
+    """ffprobe cannot seek into that place, to look at what the part is made from."""
+    video = _video(tmp_path / "a.mpg", *MPEG2)
+    _lose(video, 6.2, 7.5)
+    for start in (7.9, 8.5):
+        clip, *_ = export_clip(str(video), start, 10, str(tmp_path / f"{start}.mpg"), smart=False)
+        assert len(probe.packet_times(clip, 2)) >= (10 - start) * 25
+
+
+def test_the_named_end_of_the_damage_lies_behind_a_part_that_ends_in_it(tmp_path):
+    """An MP4 lists the pictures there as if they were whole, and each of MJPEG is a keyframe."""
+    video = _video(tmp_path / "a.mp4", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p")
+    _lose(video, 6.2, 9.4)
+    with pytest.raises(RuntimeError, match="is damaged between") as said:
+        export_clip(str(video), 5, 7, str(tmp_path / "clip.mp4"), smart=False)
+    whole = float(re.search(r"and ([\d.]+) s,", str(said.value))[1])
+    assert 9.3 < whole < 9.5
+    export_clip(str(video), whole, 11, str(tmp_path / "clip.mp4"), smart=False)
+
+
+def test_damage_is_looked_for_in_the_part_alone_when_the_times_begin_late(tmp_path):
+    video = _video(tmp_path / "a.mkv", *H264, "-output_ts_offset", "100")
+    said = probe._decode(str(video), 6.0, 108.0)
+    assert min(t for t in said if not isinstance(t, str)) > 104

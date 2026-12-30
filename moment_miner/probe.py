@@ -353,8 +353,9 @@ def _decode(path: str, start: float, end: float, *options: str) -> list[float | 
     # number of those of the picture tells it: they are counted to 16 and from 0 again.
     level = "debug" if container == "mpegts" else "info"
     # Everything it needs to know of an MKV is at its front. It looks at pictures too, and
-    # complains of damage there before it gives out the first one.
-    if "matroska" in container:
+    # complains of damage there before it gives out the first one. Not with a seek, which
+    # then goes by times that count from 0.
+    if "matroska" in container and not start:
         options = *options, "-analyzeduration", "0", "-probesize", "5000"
     done = ffbin.run(
         [ffbin.ffmpeg_exe(), "-v", f"repeat+level+{level}", "-nostats", "-copyts", *options, *past_damage(path),
@@ -444,8 +445,9 @@ def damaged(path: str, start: float, end: float, longer: float = BREAK_S) -> tup
             if not isinstance(what, str):
                 after = max(after, what - offset)
             # What the decoder says ahead of the first picture may only be about what was trimmed
-            # away. What the reader of the file says there is about damage some pictures on.
-            elif since < (max(after, first_shown) + .001 if reader in what else after) < place[1]:
+            # away. What the reader of the file says there is about damage some pictures on, or
+            # after a seek about the front of the file.
+            elif since < (max(after, first_shown) + .001 if reader in what and not first else after) < place[1]:
                 return place
     return None
 
@@ -497,10 +499,11 @@ def _ratio(value: str | None) -> float:
         return 0.0
 
 
-def _packet_pts(path: str, interval: str, keyframes: bool = False) -> list[float]:
+def _packet_pts(path: str, interval: str, keyframes: bool = False, seconds: float = 0.0) -> list[float]:
     """The timestamps of the frames, or of the keyframes alone, in `interval`,
-    in the file's order. An AVI with B-frames gives none: then NaN, and for a
-    keyframe the time at which it is decoded.
+    in the file's order. `seconds` is how long that is, where it can be long. An
+    AVI with B-frames gives none: then NaN, and for a keyframe the time at which
+    it is decoded.
 
     Reads packet flags (no decoding); frame-level pts_time is empty on
     some ffprobe builds.
@@ -509,7 +512,7 @@ def _packet_pts(path: str, interval: str, keyframes: bool = False) -> list[float
         [ffprobe_exe(), "-v", "error", "-select_streams", "V:0",
          "-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0",
          "-read_intervals", interval, *past_damage(path), path],
-        capture_output=True, text=True, check=True,
+        decodes_s=seconds, capture_output=True, text=True, check=True,
     ).stdout
     pts = []
     for line in out.splitlines():
@@ -580,9 +583,13 @@ def gap_since_keyframe(path: str, t: float, until: float, offset: float = 0.0,
                        longer: float = BREAK_S) -> float | None:
     """The last frame ahead of the first gap of more than `longer` between the keyframe that
     the frame at `t` needs and `until`. When that gap is a damaged place, the frame at `t` is
-    made from pictures that are lost."""
+    made from pictures that are lost. The keyframe when damage ahead of it keeps this from
+    being read."""
     keyframe = keyframe_before(path, t, offset)
-    pts = _packet_pts(path, _interval(max(0.0, keyframe - 1), until, offset))
+    try:
+        pts = _packet_pts(path, _interval(max(0.0, keyframe - 1), until, offset), seconds=until - keyframe)
+    except subprocess.CalledProcessError:
+        return keyframe
     times = sorted(p - offset for p in pts if keyframe - 1e-3 <= p - offset < until)
     return next((a for a, b in zip(times, [*times[1:], until]) if b - a > longer), None)
 
