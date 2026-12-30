@@ -41,6 +41,41 @@ def test_short_videos_of_one_day_that_show_different_things_each_get_a_picture()
     assert [(s["video_id"], alike) for s, alike in day["scenes"]] == [("a", 1), ("b", 1), ("c", 1)]
 
 
+def test_each_video_of_a_day_has_a_picture_while_there_are_no_more_than_pictures():
+    # "short" looks like one of the four scenes of "long".
+    segments = [{"video_id": "long", "t0": i * 8.0} for i in range(24)] + [{"video_id": "short", "t0": 0.0}]
+    videos = {"long": {"duration": 200, "shot": "2026-05-09T11:08:33"},
+              "short": {"duration": 4, "shot": "2026-05-09T12:00:00"}}
+    [day] = days(segments, looks(*np.repeat([0, 1, 2, 3], 6), 1), videos)
+    shown = [s["video_id"] for s, _ in day["scenes"]]
+    assert shown == ["long"] * 4 + ["short"]
+
+
+def test_more_videos_than_pictures_share_them_by_look():
+    names = "abcdefghij"
+    [day] = days([{"video_id": v, "t0": 0.0} for v in names], looks(*np.repeat([0, 1, 2, 3, 4], 2)),
+                 {v: {"duration": 8, "shot": "2026-05-09T11:08:33"} for v in names})
+    assert [alike for _, alike in day["scenes"]] == [2] * 5
+
+
+def test_what_is_said_is_told_apart_from_a_caption():
+    def page(**segment):
+        segment = {"path": "/f/a.mp4", "t0": 0.0, "t1": 8.0, "text": "", **segment}
+        return build("f", [{"day": date(2026, 5, 9), "seconds": 8, "videos": 1, "scenes": [(segment, 1)]}],
+                     lambda segment: None)
+
+    assert "<figcaption>“look out”<div" in page(text="look out", speech="look out")
+    assert "<figcaption>jump<div" in page(text="look out", speech="look out", action="jump")
+    assert "<figcaption>an old caption<div" in page(text="an old caption", speech="")
+
+
+def test_a_folder_named_like_a_mark_of_the_template_changes_nothing():
+    segment = {"path": "/f/a.mp4", "t0": 0.0, "t1": 8.0, "text": "__TITLE__"}
+    page = build("__DAYS__", [{"day": date(2026, 5, 9), "seconds": 8, "videos": 1, "scenes": [(segment, 1)]}],
+                 lambda segment: None)
+    assert page.count("<figure>") == 1 and "<h1>__DAYS__</h1>" in page and "<figcaption>__TITLE__<" in page
+
+
 def test_a_long_text_without_spaces_is_shown_from_its_start():
     segment = {"video_id": "v", "path": "/f/a.mp4", "t0": 0.0, "t1": 8.0, "text": "木" * 500}
     page = [{"day": date(2026, 5, 9), "seconds": 8, "videos": 1, "scenes": [(segment, 1)]}]
@@ -109,7 +144,7 @@ def test_a_video_that_is_gone_is_named_and_the_others_are_shown(tmp_path, folder
     (folder / "blue.mp4").unlink()
     result = mm(tmp_path, "overview", folder, "--backend", "mock", "-o", tmp_path / "out")
     assert result.exit_code == 1 and "1 video(s) could not be read" in result.output, result.output
-    assert "blue.mp4: " in result.output
+    assert "blue.mp4: its file is gone; if it was renamed or moved, `mm index` its folder" in result.output
     assert (tmp_path / "out" / "overview.html").read_text(encoding="utf-8").count("<figure>") == 2
 
 
@@ -129,7 +164,7 @@ def test_another_file_under_the_name_of_a_video_is_not_shown_for_it(tmp_path, fo
     film(folder / "blue.mp4", "yellow", "2026-05-20T12:00:00Z")
     os.utime(folder / "blue.mp4", (1_100_000_000,) * 2)
     result = mm(tmp_path, "overview", folder, "--backend", "mock", "-o", tmp_path / "out")
-    assert result.exit_code == 1 and "blue.mp4: another file has this name" in result.output, result.output
+    assert result.exit_code == 1 and "blue.mp4: changed since it was indexed" in result.output, result.output
     assert "20 May" not in (tmp_path / "out" / "overview.html").read_text(encoding="utf-8")
 
 
@@ -143,3 +178,37 @@ def test_only_what_is_indexed_under_the_folder_is_shown(tmp_path, folder):
     result = mm(tmp_path, "overview", folder / "day 2", "--backend", "mock", "-o", tmp_path / "out")
     page = (tmp_path / "out" / "overview.html").read_text(encoding="utf-8")
     assert result.exit_code == 0 and re.findall(r'"meta">([^<]+), 00:00:0\d', page) == ["copy.mp4"], result.output
+
+
+@requires_ffmpeg
+def test_videos_without_a_picture_in_the_index_are_counted(tmp_path, folder):
+    (folder / "day 2").mkdir()
+    film(folder / "day 2" / "long.mp4", "white")
+    assert mm(tmp_path, "index", folder, "--backend", "mock", "--no-asr", "--no-estimate",
+              "--max-duration", 5).exit_code == 0
+    result = mm(tmp_path, "overview", folder, "--backend", "mock", "-o", tmp_path / "out")
+    assert result.exit_code == 0 and "3 video(s) of 3 day(s)" in result.output, result.output
+    assert "1 video(s) left out" in result.output and "`mm status --errors`" in result.output
+    result = mm(tmp_path, "overview", folder / "day 2", "--backend", "mock")
+    assert "the index holds no picture of" in result.output and isinstance(result.exception, SystemExit)
+
+
+@requires_ffmpeg
+def test_no_page_is_written_when_every_video_is_gone(tmp_path, folder):
+    for video in folder.iterdir():
+        video.unlink()
+    result = mm(tmp_path, "overview", folder, "--backend", "mock")
+    assert result.exit_code == 1 and result.output.count("its file is gone") == 3, result.output
+    assert "wrote" not in result.output and not (tmp_path / "data" / "cuts").exists()
+
+
+@requires_ffmpeg
+def test_a_video_whose_picture_cannot_be_read_is_named_and_not_counted_as_left_out(tmp_path, folder, monkeypatch):
+    def broken(path, *args):
+        raise RuntimeError("no picture there")
+
+    monkeypatch.setattr("moment_miner.frames.extract_stills", broken)
+    result = mm(tmp_path, "overview", folder, "--backend", "mock", "-o", tmp_path / "out")
+    assert result.exit_code == 1 and "3 video(s) could not be read" in result.output, result.output
+    assert "left out" not in result.output
+    assert (tmp_path / "out" / "overview.html").read_text(encoding="utf-8").count("no picture</div>") == 3

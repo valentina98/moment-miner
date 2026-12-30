@@ -2011,8 +2011,10 @@ def show_overview(data_dir, folder, output, backend):
     """Show on one page what the indexed videos of FOLDER hold.
 
     For footage that nobody has watched yet, when it is not known what to
-    search for. `overview.html` has up to eight pictures for each day, each of
-    another scene, with its caption if there is one. The pictures are read from
+    search for. `overview.html` has up to eight pictures for each day, with the
+    caption of each, or what is said when it has none. Each video of a day has
+    a picture when there are no more than eight; otherwise each picture stands
+    for the segments that look like it. The pictures and the days are read from
     the videos, everything else from the index. Changes nothing.
     """
     from tqdm import tqdm
@@ -2020,6 +2022,7 @@ def show_overview(data_dir, folder, output, backend):
     from .captions import _encode
     from .embeddings import backend_class
     from .frames import extract_stills
+    from .indexer import _why
     from .overview import PICTURE_SIDE, build, days, middle, shot
 
     if output:
@@ -2032,20 +2035,36 @@ def show_overview(data_dir, folder, output, backend):
         raise click.ClickException(f"no indexed video under {on_host(folder)}: `mm index` it first")
     rows, vectors = SegmentStore(data_dir, backend_class(backend).name).pictures()
     here = [i for i, vid in enumerate(rows["video_id"].to_pylist()) if vid in videos]
+    if not here:
+        raise click.ClickException(f"the index holds no picture of {on_host(folder)} for --backend {backend}")
     segments = [dict(s, path=videos[s["video_id"]]["path"]) for s in rows.take(here).to_pylist()]
-    if not segments:
-        raise click.ClickException(f"the index holds no picture of {on_host(folder)}")
-    page = _new_file(Path(output) if output else _cut_dir(data_dir, "overview"), "overview.html")
+    page = _new_file(Path(output), "overview.html") if output else None
     unread, failed, dated = (OSError, RuntimeError, ValueError, subprocess.CalledProcessError), {}, {}
     for vid in tqdm({s["video_id"] for s in segments}, desc="reading when each video was filmed",
                     unit="video", delay=3):
         try:
-            manifest.check_still(videos[vid]["path"], vid)
+            os.stat(videos[vid]["path"])
+            if manifest.is_another_file(videos[vid]):
+                raise RuntimeError("changed since it was indexed, `mm index` its folder first")
             dated[vid] = dict(videos[vid], shot=shot(videos[vid]))
         except unread as e:
             failed[videos[vid]["path"]] = e
+
+    def end():
+        if left := len(videos) - len({s["video_id"] for s in segments}):
+            click.echo(f"{left} video(s) left out: the index holds no picture of them for --backend "
+                       f"{backend}; `mm status --errors` lists those that could not be indexed")
+        if failed:
+            raise click.ClickException("\n  ".join([f"{len(failed)} video(s) could not be read:",
+                                                    *(f"{on_host(p)}: {_why(e, p)}" for p, e in failed.items())]))
+
+    if not dated:
+        end()
+    page = page or _new_file(_cut_dir(data_dir, "overview"), "overview.html")
     kept = [i for i, s in enumerate(segments) if s["video_id"] in dated]
     found = days([segments[i] for i in kept], vectors[here][kept], dated)
+    for segment in (s for day in found for s, _ in day["scenes"]):
+        segment["speech"] = manifest.transcript_between(segment["video_id"], segment["t0"], segment["t1"])
     bar = tqdm(total=sum(len(day["scenes"]) for day in found), desc="reading the pictures",
                unit="picture", delay=3)
 
@@ -2064,9 +2083,7 @@ def show_overview(data_dir, folder, output, backend):
     guard.write_text(page, text)
     click.echo(f"{len(dated)} video(s) of {len(found)} day(s): wrote {on_host(page)} "
                f"({page.stat().st_size / 1e6:.1f} MB)")
-    if failed:
-        raise click.ClickException("\n  ".join([f"{len(failed)} video(s) could not be read:",
-                                                *(f"{on_host(p)}: {e}" for p, e in failed.items())]))
+    end()
 
 
 @main.command("rotate-suggest")
