@@ -1,6 +1,7 @@
 """Clips in which a damaged picture is there, but smeared: they are written, and `mm cut` says so."""
 import json
 import random
+import shutil
 import subprocess
 import threading
 
@@ -144,3 +145,61 @@ def test_the_time_is_that_of_the_damaged_picture_in_other_files(tmp_path, suffix
     video.write_bytes(data)
     assert smeared_at(str(video), 3, 6) == [pytest.approx(t, abs=.13)]
     assert smeared_at(str(video), 6.2, 7.5) == []
+
+
+def test_the_time_is_exact_in_a_recording_that_starts_hours_late(videos, tmp_path):
+    """ffmpeg rounds the times it prints to six digits, and a keyframe could then lie ahead of itself."""
+    late = tmp_path / "late.ts"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(videos / "damaged.mp4"), "-c", "copy",
+                    "-output_ts_offset", "12345.678", str(late)], check=True)
+    assert smeared_at(str(late), 3, 9) == pytest.approx([4.6, 8.2], abs=.002)
+
+
+def test_a_place_behind_which_two_parts_lie_is_named_once(videos, tmp_path):
+    said, clips = _cut(tmp_path, videos / "damaged.mp4", (4.8, 5.0), (5.4, 5.8), options=("--join",))
+    assert clips == 1 and "damaged at 4.600 s" in said
+
+
+def test_a_look_that_fails_does_not_hide_what_the_next_one_finds(videos, tmp_path, monkeypatch):
+    def look(path, start, end):
+        if start < 2:
+            raise RuntimeError("cannot look at this")
+        return smeared_at(path, start, end)
+
+    monkeypatch.setattr(export, "smeared_at", look)
+    said, clips = _cut(tmp_path, videos / "damaged.mp4", (1.0, 1.5), (4.4, 5.0), options=("--join",))
+    assert clips == 1 and "damaged at 4.600 s" in said
+
+
+@pytest.mark.parametrize("options", [(), ("--re-encode",)])
+def test_a_lost_packet_of_a_ts_file_is_named(videos, tmp_path, options):
+    """ffmpeg only warns of it, and not of the re-encoded clip."""
+    ts = tmp_path / "lost.ts"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(videos / "whole.mp4"), "-c", "copy", str(ts)], check=True)
+    data = ts.read_bytes()
+    _, size, pos, _ = next(p for p in _pictures(ts) if p[0] == 4.6)
+    at = (pos + size // 4) // 188 * 188  # one of which ffmpeg says nothing at the level of errors
+    ts.write_bytes(data[:at] + data[at + 188:])
+    said, clips = _cut(tmp_path, ts, (4.0, 5.5), options=options)
+    assert "the picture can be smeared" in said
+
+
+def test_a_clip_is_not_named_for_the_damage_of_another_project(videos, tmp_path, monkeypatch):
+    pytest.importorskip("av")
+    check, projects = export._check_undamaged, []
+
+    def refuses_the_first(path, *args):
+        if "one" in path:
+            raise RuntimeError("cannot keep this")
+        check(path, *args)
+
+    monkeypatch.setattr(export, "_check_undamaged", refuses_the_first)
+    for folder, video in (("one", "damaged"), ("two", "whole")):
+        (tmp_path / folder).mkdir()
+        shutil.copy(videos / f"{video}.mp4", tmp_path / folder / "C0001.mp4")
+        projects.append(tmp_path / f"{folder}.llc")
+        write_project(projects[-1], str(tmp_path / folder / "C0001.mp4"), [{"start": 4.4, "end": 5.0, "name": ""}])
+    done = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "cut", *map(str, projects),
+                                     "-o", str(tmp_path / "clips")])
+    assert "cannot keep this" in done.output and len(list((tmp_path / "clips").glob("*.mp4"))) == 1
+    assert "smeared" not in done.output

@@ -1587,6 +1587,7 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
     taken, failed = [], []
     for project in projects:
         out_dir = output or _cut_dir(data_dir, Path(project).stem)
+        smeared.clear()  # a clip that failed leaves its name to one of the next project
         try:
             if join:
                 out, video, parts = join_project(project, out_dir, manifest.find_video, note,

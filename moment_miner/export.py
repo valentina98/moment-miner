@@ -156,8 +156,9 @@ def export_clip(
     with _new_clip(out, note) as part:
         said, spans = "", [(start, end)]
         if encode:
-            said = _reencode(path, start, end, part, encode, source, codec, rotation)
-            if said.strip():  # else it has just decoded the part, and nothing was wrong
+            with _looked_through(path, spans, out, smeared, LOOK_S):
+                said = _reencode(path, start, end, part, encode, source, codec, rotation)
+            if said.strip() and end - start > LOOK_S:  # then the long look is not for nothing
                 with _looked_through(path, spans, out, smeared, math.inf):
                     pass
         elif smart:
@@ -179,17 +180,17 @@ def _looked_through(path: str, spans: list[tuple[float, float]], out: str,
     if smeared is None or sum(end - start for start, end in spans) > limit:
         yield
         return
-    source, times = probe(path), []
+    source, times = probe(path), set()  # two parts can lie behind the same place
     beside = ThreadPoolExecutor(1)
     try:
         looks = [beside.submit(smeared_at, path, _first(start, source), end) for start, end in spans]
         yield
-        # The clip is as good without this look, which only has something to add.
-        with suppress(RuntimeError, OSError, subprocess.SubprocessError):
-            for look in looks:
-                times += look.result()
+        for look in looks:
+            # The clip is as good without this look, which only has something to add.
+            with suppress(RuntimeError, OSError, subprocess.SubprocessError):
+                times.update(look.result())
         if times:
-            smeared(out, times)
+            smeared(out, sorted(times))
     finally:
         beside.shutdown(cancel_futures=True)
 

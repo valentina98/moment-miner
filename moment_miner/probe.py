@@ -373,10 +373,9 @@ def smeared_at(path: str, start: float, end: float) -> list[float]:
     """The times of the pictures that ffmpeg had to patch up in [start, end], or since the
     keyframe before it, the first one after each keyframe: it is smeared, and so can be
     those after it, until the next one. Decodes that part, without the pictures that no
-    other is made from: one of those is smeared alone, for a moment that nobody sees. Of
-    H.265 ffmpeg does not say it."""
+    other is made from: one of those is smeared alone, for a moment that nobody sees."""
     source = known(path)
-    if source["codec"] == "hevc":
+    if source["codec"] not in ("h264", "mpeg2video", "mpeg4"):  # of the others ffmpeg does not say it
         return []
     offset = source["start_time"]
     keyframe = keyframe_before(path, start, offset)
@@ -391,18 +390,20 @@ def smeared_at(path: str, start: float, end: float) -> list[float]:
          "-map", "0:V:0", "-fps_mode", "passthrough", "-f", "null", "-"],
         decodes_s=end - seek, capture_output=True, text=True, errors="replace")
     times, patched, smeared = [], False, False
-    for line in done.stderr.splitlines():
-        if "corrupt decoded frame" in line:
+    # The line of -debug_ts that follows the complaint, and not one of a filter: from ffmpeg 7
+    # on those run beside the decoder, and are some pictures behind. Its `pts_time` is rounded.
+    for found in re.finditer(r"corrupt decoded frame|decoder -> pts:(-?\d+) .*keyframe:(\d) .*time_base:(\d+/\d+)",
+                             done.stderr):
+        pts, key, base = found.groups()
+        if pts is None:
             patched = True
-        # The line of -debug_ts that follows it, and not one of a filter: from ffmpeg 7 on
-        # those run beside the decoder, and are some pictures behind.
-        elif found := re.search(r"decoder -> .*?pts_time:(-?[\d.]+) .*keyframe:(\d)", line):
-            t = float(found[1]) - offset
-            smeared = smeared and found[2] == "0"
-            if patched and not smeared and keyframe - 0.001 < t < end:
-                times.append(t)
-                smeared = True
-            patched = False
+            continue
+        t = int(pts) * _ratio(base) - offset
+        smeared = smeared and key == "0"
+        if patched and not smeared and keyframe - 0.001 < t < end:
+            times.append(t)
+            smeared = True
+        patched = False
     return times
 
 
