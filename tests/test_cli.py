@@ -384,9 +384,10 @@ def test_a_cut_stopped_when_a_clip_just_got_its_name_keeps_it_noted(tmp_path, sy
         give(part, out)
         raise KeyboardInterrupt
 
+    project = _project_of_three(synthetic_video)
     with monkeypatch.context() as m:
         m.setattr(export.os, how, stopped_right_after)
-        cut = _mm(data_dir, "cut", str(_project_of_three(synthetic_video)), "-o", str(folder), "--no-smart")
+        cut = _mm(data_dir, "cut", str(project), "-o", str(folder), "--no-smart")
     clips = list(folder.glob("test_video-*.mp4"))
     assert cut.exit_code == 1 and len(clips) == 1
     assert str(clips[0]) in Manifest(data_dir / "manifest.db").exported()
