@@ -5,7 +5,7 @@ import stat
 import time
 from collections import defaultdict
 from collections.abc import Iterable
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import suppress
 from pathlib import Path
 
 from .guard import open_database, writable
@@ -232,6 +232,7 @@ class _MovedFolders:
 
 class Manifest:
     def __init__(self, db_path: str | Path):
+        self.folder = Path(db_path).parent
         writable(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = open_database(db_path, _SCHEMA, FORMAT)
         self.conn.row_factory = sqlite3.Row
@@ -248,19 +249,6 @@ class Manifest:
             self.conn.execute("DELETE FROM exports WHERE path = ?",
                               (on_host(Path(path).resolve()),))
 
-    @contextmanager
-    def all_or_nothing(self):
-        """Keep what is noted about a project in here only when all of it succeeds, the
-        writing of its file too: a name that another run has just taken stays noted as it
-        was, and not as this run's. No other run notes anything meanwhile."""
-        with self.conn:
-            self.conn.execute("BEGIN IMMEDIATE")
-            yield
-
-    def _noting(self):
-        # The block of a connection ends a transaction, also one begun outside it.
-        return nullcontext() if self.conn.in_transaction else self.conn
-
     def add_shorter(self, project: str | Path, video_id: str,
                     found: list[tuple[float, float]]) -> None:
         """A project `mm shorten` wrote for a video, with the parts found worth
@@ -269,7 +257,7 @@ class Manifest:
         keeping. Files cut from an earlier project of that name are no longer
         one of this project."""
         name = on_host(Path(project).resolve())
-        with self._noting():
+        with self.conn:
             self.conn.execute("DELETE FROM shorter_files WHERE project = ?", (name,))
             self.conn.execute(
                 "INSERT OR REPLACE INTO shorter_versions (project, video_id, found)"
@@ -278,15 +266,22 @@ class Manifest:
     def add_best(self, project: str | Path, video_id: str) -> None:
         """A project `mm best` wrote for a video. Kept apart from the shorter
         versions, because what is cut from it never stands for its original."""
-        with self._noting():
+        with self.conn:
             self.conn.execute("INSERT OR REPLACE INTO best_projects VALUES (?, ?)",
                               (on_host(Path(project).resolve()), video_id))
 
     def add_project(self, project: str | Path, video_id: str, video: str | Path) -> None:
         """Any project `mm` writes, with the video it is for and where that lies."""
-        with self._noting():
+        with self.conn:
             self.conn.execute("INSERT OR REPLACE INTO written_projects VALUES (?, ?, ?)",
                               (on_host(Path(project).resolve()), video_id, on_host(video)))
+
+    def forget_project(self, project: str | Path) -> None:
+        """What was noted of a project whose name a file from elsewhere has taken."""
+        name = on_host(Path(project).resolve())
+        with self.conn:
+            for table in ("shorter_files", "shorter_versions", "best_projects", "written_projects"):
+                self.conn.execute(f"DELETE FROM {table} WHERE project = ?", (name,))
 
     def add_shorter_files(self, project: str | Path, video: str,
                           files: list[tuple[str, list[tuple[float, float]]]]) -> None:

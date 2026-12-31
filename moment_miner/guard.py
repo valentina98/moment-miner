@@ -176,11 +176,11 @@ class Lock:
         self.path = writable(Path(data_dir) / f"{name}.lock")
         self.conn = None
 
-    def take(self) -> bool:
-        """False while another command holds it."""
+    def take(self, wait: float = 0) -> bool:
+        """False while another command holds it, after `wait` seconds."""
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.conn = sqlite3.connect(self.path, timeout=0, isolation_level=None)
+            self.conn = sqlite3.connect(self.path, timeout=wait, isolation_level=None)
             # A kill would leave a journal beside the file.
             self.conn.execute("PRAGMA journal_mode = OFF")
             self.conn.execute("BEGIN EXCLUSIVE")

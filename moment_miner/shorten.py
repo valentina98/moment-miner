@@ -18,7 +18,7 @@ import numpy as np
 
 from . import ffbin
 from .evaluate import file_names
-from .export import FRAME_S, NameTaken, merge_spans, project_file, read_project, write_project
+from .export import FRAME_S, NameTaken, merge_spans, note_project, project_file, read_project
 from .ffbin import ffmpeg_exe
 from .frames import extract_stills
 from .guard import output_folder, writable, write_text
@@ -436,13 +436,14 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
                 else:
                     result["taken"].append(str(project))
                 continue
-            # Noted together: a project that is not known as this video's would never
-            # count as its shorter version, and one of another run must not.
+
+            def note():
+                manifest.add_shorter(project, video["id"], parts)
+                manifest.add_project(project, video["id"], path)
+
             try:
-                with manifest.all_or_nothing():
-                    manifest.add_shorter(project, video["id"], parts)
-                    manifest.add_project(project, video["id"], path)
-                    write_project(project, path, [{"start": a, "end": b, "name": ""} for a, b in parts])
+                note_project(manifest, note, project, path,
+                             [{"start": a, "end": b, "name": ""} for a, b in parts])
             except NameTaken:
                 result["taken"].append(str(project))
                 continue
@@ -481,12 +482,15 @@ def best_of(manifest: Manifest, marks: MarkStore, file: str | Path, out_dir: str
         raise RuntimeError(f"{host}: {why}")
     a, b = best_part(marks.of(video["id"]), video["duration"])
     project = _project_of(manifest, video, out_dir, f"{Path(path).stem}-best")
-    if project.exists():
-        raise FileExistsError(f"not written, the name was taken: {on_host(project)}")
-    with manifest.all_or_nothing():
+
+    def note():
         manifest.add_best(project, video["id"])
         manifest.add_project(project, video["id"], path)
-        write_project(project, path, [{"start": a, "end": b, "name": ""}])
+
+    try:
+        note_project(manifest, note, project, path, [{"start": a, "end": b, "name": ""}])
+    except NameTaken as e:
+        raise FileExistsError(f"not written, the name was taken: {on_host(project)}") from e
     return project
 
 

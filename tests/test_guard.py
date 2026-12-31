@@ -184,7 +184,7 @@ def test_a_second_run_into_the_same_folder_replaces_nothing(tmp_path, synthetic_
         late = _mm(tmp_path, *commands["search"][:-1], str(out / "search-late"))
     assert late.exit_code == 1 and "the name was taken" in late.output, late.output
     [late] = (out / "search-late").iterdir()
-    assert late.read_text() == "of the other run" and manifest.written_for(late) == "another video"
+    assert late.read_text() == "of the other run" and manifest.written_for(late) is None
 
     look = cli._new_file
 

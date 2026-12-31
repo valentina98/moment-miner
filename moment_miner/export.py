@@ -21,7 +21,7 @@ import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe
-from .guard import WriteRefused, name_new, output_folder, writable, write_text
+from .guard import Lock, WriteRefused, name_new, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
 from .probe import (BREAK_S, H265_FIELDS, HELD_S, ROUNDED_S, damaged, frames_around, has_picture,
@@ -783,23 +783,25 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path, query: str,
         out = project_file(out_dir, f"{Path(path).stem}-{slug(query)}",
                            lambda p: str(p) in written or manifest is not None and p.exists()
                            and manifest.written_for(p) not in (None, video_id))
-        if out.exists():
-            taken.append(str(out))
-            continue
-        try:
-            write_project(out, path, [
-                {"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
-                for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])])
-        except NameTaken:
-            taken.append(str(out))
-            continue
-        written.append(str(out))
-        if manifest is not None:
+        segments = [{"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
+                    for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])]
+
+        def note():
             try:
                 manifest.add_project(out, video_id, path)
             except sqlite3.Error as e:
                 click.echo(f"{on_host(out)} cannot be noted in the data folder ({e}): after an export from "
                            "LosslessCut, `mm cut` finds its video only by the name", err=True)
+
+        try:
+            if manifest is None:
+                write_project(out, path, segments)
+            else:
+                note_project(manifest, note, out, path, segments)
+        except NameTaken:
+            taken.append(str(out))
+        else:
+            written.append(str(out))
     return written, taken
 
 
@@ -813,6 +815,30 @@ def project_file(out_dir: str | Path, name: str, taken: Callable[[Path], bool]) 
         n += 1
         out = target_dir / f"{name}_{n}.llc"
     return out
+
+
+def note_project(manifest, note: Callable[[], None], out: Path, path: str, segments: list[dict]) -> None:
+    """`write_project`, after `note` has noted in the data folder what the project is.
+
+    In this order, because the run can be stopped in between: a note without its project
+    does no harm, but of a project without a note `mm shorten` does not know that it holds
+    parts of its video, and could list that. One run at a time, so that one whose name is
+    taken has noted nothing."""
+    lock = Lock(manifest.folder, "projects")
+    if not lock.take(wait=60):
+        raise click.ClickException(f"not written: {on_host(out)}: another mm command has been "
+                                   "writing a project for a minute")
+    try:
+        if out.exists():
+            raise NameTaken(str(out))
+        note()
+        try:
+            write_project(out, path, segments)
+        except NameTaken:  # by a run with another data folder, or another program
+            manifest.forget_project(out)
+            raise
+    finally:
+        lock.release()
 
 
 @functools.cache  # once, not for each project
