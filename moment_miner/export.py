@@ -10,6 +10,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from fractions import Fraction
@@ -28,8 +29,8 @@ from .manifest import PARTIAL
 from .probe import (BREAK_S, H265_FIELDS, HELD_S, ROUNDED_S, damaged, frames_around, has_picture,
                     interlaced, keyframe_before, last_frame_end, last_packet, longest_gap,
                     gap_since_keyframe, lost_after, lost_silently, malformed, may_lack_its_end, packet_times,
-                    past_damage, picture_end, picture_sizes, picture_span, probe, seek_delay, unreadable_sound,
-                    whole_from)
+                    past_damage, picture_end, picture_sizes, picture_span, probe, seek_delay, smeared_from,
+                    unreadable_sound, whole_from)
 from .smartcut import PYAV
 
 
@@ -63,6 +64,10 @@ _SOURCE_CODEC = {"h264": "h264", "hevc": "h265", "prores": "prores"}
 # How far one cut may move a joined video's length: one frame, taken as 0.05 s
 # at least, because the frames of a phone video are not evenly spaced.
 FRAME_S = 0.05
+# How long the parts of a clip can be for it to be looked through for smeared pictures. The
+# look runs beside the cut and grows with the part, while the cut hardly does: 30 s of 4K at 50
+# frames a second took 44 s with it and 39 s without.
+LOOK_S = 30.0
 # prores_ks profile numbers by the name ffprobe gives a ProRes source's profile.
 _PRORES_PROFILES = {"Proxy": 0, "LT": 1, "Standard": 2, "HQ": 3, "4444": 4, "4444 XQ": 5}
 # Sound that a clip in another kind of file keeps: ffmpeg 6.1 wrote each to one
@@ -100,6 +105,7 @@ def export_clip(
     encode: Encode | None = None,
     note: Callable | None = None,
     rotation: int | None = None,
+    smeared: Callable[[str, float], None] | None = None,
 ) -> tuple[str, float, float]:
     """Cut [start, end] of `path` into a clip, exactly; no margin is added.
     Returns (out, actual_start, actual_end).
@@ -123,6 +129,7 @@ def export_clip(
 
     `note` is entered for the clip, see `_new_clip`, and `rotation` is as in
     `Manifest.rotation`: a re-encoded clip is turned, any other says it in the file.
+    `smeared` is called as in `_looked_through`.
     """
     source, codec = None, None
     _check_there(path, end)
@@ -147,16 +154,40 @@ def export_clip(
                          or codec == "h265" and ext not in _HOLDS_H265):
             out = str(Path(out).with_suffix(".mp4"))
     with _new_clip(out, note) as part:
-        said = ""
+        said, spans = "", [(start, end)]
         if encode:
             said = _reencode(path, start, end, part, encode, source, codec, rotation)
+            if said.strip():  # else it has just decoded the part, and nothing was wrong
+                with _looked_through(path, spans, out, smeared):
+                    pass
         elif smart:
-            _check_size(path, [(start, end)])
-            smart_cut(path, [(start, end)], part, rotation)
+            _check_size(path, spans)
+            with _looked_through(path, spans, out, smeared):
+                smart_cut(path, spans, part, rotation)
         else:
             _stream_copy(path, start, end, part, rotation)
-        _check_undamaged(path, [(start, end)], part, said)
+        _check_undamaged(path, spans, part, said)
     return out, start, end
+
+
+@contextmanager
+def _looked_through(path: str, spans: list[tuple[float, float]], out: str,
+                    smeared: Callable[[str, float], None] | None):
+    """Decode `spans` of the source while the clip `out` is cut from them, and call
+    `smeared` with `out` and the time from which its picture can be smeared. A cut copies
+    most pictures unseen, and at its two ends it encodes a smeared one like any other."""
+    if smeared is None or sum(end - start for start, end in spans) > LOOK_S:
+        yield
+        return
+    with ThreadPoolExecutor(1) as beside:
+        found = [beside.submit(smeared_from, path, start, end) for start, end in spans]
+        yield
+        for look in found:
+            # The clip is as good without this look, which only has something to add.
+            with suppress(RuntimeError, OSError, subprocess.SubprocessError):
+                if (t := look.result()) is not None:
+                    smeared(out, t)
+                    break
 
 
 def preview_clip(path: str, start: float, end: float, out: str, rotation: int | None = None,
@@ -946,14 +977,15 @@ def open_project(project: str | Path, find: Callable[[str | Path, str], str] | N
 
 def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
                 encode: Encode | None = None, find=None, note=None,
-                rotation: Callable[[str], int | None] = lambda video: None):
+                rotation: Callable[[str], int | None] = lambda video: None,
+                smeared: Callable[[str, float], None] | None = None):
     """Cut every segment of a project into `out_dir`, exactly as it is.
 
     A segment whose name ends in a rank (`kong vault? #2`) gets it in front,
     `02_<video>-<from>-<to><ext>`, so a folder sorts best match first. A
     taken name or a failed cut is recorded and the next segment still runs.
     `note` is entered for each clip, see `_new_clip`, and `rotation(video)` says
-    how far it is turned, see `Manifest.rotation`.
+    how far it is turned, see `Manifest.rotation`. `smeared` is called as in `_looked_through`.
     Returns (written, taken, failed): written as (clip, video, start, end).
     """
     video, segments = open_project(project, find)
@@ -967,7 +999,7 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
                 raise ValueError(NOTHING_LEFT.format(start, end))
             out, a0, a1 = export_clip(video, start, end, str(target), smart=smart,
                                       prefix=prefix, encode=encode, note=note,
-                                      rotation=turned)
+                                      rotation=turned, smeared=smeared)
             written.append((out, video, a0, a1))
         except NameTaken as e:
             taken.append(e.path)
@@ -980,13 +1012,14 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
 
 def join_project(project: str | Path, out_dir: str | Path, find=None,
                  note=None, rotation: Callable[[str], int | None] = lambda video: None,
+                 smeared: Callable[[str, float], None] | None = None,
                  ) -> tuple[str, str, list[tuple[float, float]]]:
     """Write a project's segments as one video, `<project><ext>`, or
     `<project>-joined<ext>` when the source itself has that name, cut as
     `cut_project` cuts by default. They follow each other as in the source,
     and where two overlap, as widened search hits can, the moment is in it
     once. One segment that cannot be cut ends it, so a joined video never
-    lacks a part. `note` and `rotation` are as in `cut_project`. Returns
+    lacks a part. `note`, `rotation` and `smeared` are as in `cut_project`. Returns
     (file, video, the parts it holds)."""
     video, segments = open_project(project, find)
     for start, end, _ in segments:
@@ -1002,7 +1035,8 @@ def join_project(project: str | Path, out_dir: str | Path, find=None,
         try:
             _check_there(video, parts[-1][1])
             _check_size(video, parts)
-            smart_cut(video, parts, part, rotation(video))
+            with _looked_through(video, parts, out, smeared):
+                smart_cut(video, parts, part, rotation(video))
             _check_undamaged(video, parts, part)
         except Exception as e:
             raise click.ClickException(f"{on_host(project)}: {e}") from e

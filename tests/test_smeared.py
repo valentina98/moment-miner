@@ -1,0 +1,106 @@
+"""Clips in which a damaged picture is there, but smeared: they are written, and `mm cut` says so."""
+import random
+import subprocess
+
+import pytest
+from click.testing import CliRunner
+
+from moment_miner import export
+from moment_miner.cli import main
+from moment_miner.export import write_project
+from moment_miner.probe import smeared_from
+
+from .conftest import requires_ffmpeg
+
+pytestmark = requires_ffmpeg
+
+
+def _packets(video):
+    said = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                           "packet=pts_time,size,pos", "-of", "csv=p=0", str(video)],
+                          capture_output=True, text=True, check=True).stdout
+    return [(float(t), int(size), int(pos)) for t, size, pos, *_ in
+            (line.split(",") for line in said.split()) if t != "N/A"]
+
+
+@pytest.fixture(scope="module")
+def videos(tmp_path_factory):
+    """`whole.mp4`, 10 s with a keyframe every 2 s, and `damaged.mp4`, in which the second
+    half of the picture at 4.6 s is zeros."""
+    folder = tmp_path_factory.mktemp("videos")
+    whole = folder / "whole.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=10:size=640x480:rate=25",
+                    "-c:v", "libx264", "-g", "50", "-bf", "0", "-pix_fmt", "yuv420p", str(whole)], check=True)
+    data = bytearray(whole.read_bytes())
+    _, size, pos = min(_packets(whole), key=lambda p: abs(p[0] - 4.6))
+    data[pos + size // 2:pos + size] = bytes(size - size // 2)
+    (folder / "damaged.mp4").write_bytes(data)
+    return folder
+
+
+def _cut(tmp_path, video, *spans, options=()):
+    pytest.importorskip("av")
+    project, out = tmp_path / "moments.llc", tmp_path / "clips"
+    write_project(project, str(video), [{"start": a, "end": b, "name": ""} for a, b in spans])
+    done = CliRunner().invoke(main, ["--data-dir", str(tmp_path / "data"), "cut", str(project),
+                                     "-o", str(out), *options])
+    assert done.exit_code == 0, done.output
+    return done.stderr, len(list(out.glob("*.mp4")))
+
+
+@pytest.mark.parametrize("options", [(), ("--re-encode",), ("--join",)])
+@pytest.mark.parametrize("span", [(3.0, 5.5), (5.0, 5.8)])
+def test_a_clip_with_a_smeared_picture_is_written_and_named(videos, tmp_path, options, span):
+    """Also one that begins behind the damaged picture, which is smeared until the next keyframe."""
+    said, clips = _cut(tmp_path, videos / "damaged.mp4", span, options=options)
+    assert clips == 1
+    assert "damaged.mp4 is damaged at 4.600 s, and the picture can be smeared from there on" in said
+
+
+def test_only_the_clip_with_the_smeared_picture_is_named(videos, tmp_path):
+    said, clips = _cut(tmp_path, videos / "damaged.mp4", (1.0, 3.5), (4.2, 5.2), (6.5, 8.0))
+    assert clips == 3
+    assert said.count("look at ") == 1 and "00.00.04.200" in said
+
+
+def test_nothing_is_said_of_a_whole_or_a_trimmed_video(videos, tmp_path):
+    trimmed = tmp_path / "trimmed.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-ss", "3.1", "-i", str(videos / "whole.mp4"), "-c", "copy",
+                    str(trimmed)], check=True)
+    for i, video in enumerate((videos / "whole.mp4", trimmed)):
+        (tmp_path / str(i)).mkdir()
+        said, clips = _cut(tmp_path / str(i), video, (0.0, 1.5), (3.0, 5.5))
+        assert clips == 2 and "smeared" not in said
+
+
+def test_a_look_that_fails_or_would_take_long_leaves_the_clip_alone(videos, tmp_path, monkeypatch):
+    looked = []
+
+    def fails(*args):
+        looked.append(args)
+        raise RuntimeError("ffmpeg gave no result")
+
+    monkeypatch.setattr(export, "smeared_from", fails)
+    assert _cut(tmp_path, videos / "damaged.mp4", (3.0, 5.5)) == ("", 1)
+    monkeypatch.setattr(export, "LOOK_S", 2.0)
+    (tmp_path / "long").mkdir()
+    assert _cut(tmp_path / "long", videos / "damaged.mp4", (3.0, 5.5)) == ("", 1)
+    assert len(looked) == 1
+
+
+@pytest.mark.parametrize("suffix, codec", [(".mkv", "libx264"), (".ts", "libx264"), (".mpg", "mpeg2video"),
+                                           (".avi", "mpeg4")])
+def test_the_time_is_that_of_the_damaged_picture_in_other_files(tmp_path, suffix, codec):
+    video = tmp_path / f"video{suffix}"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=8:size=640x480:rate=25",
+                    "-c:v", codec, "-g", "25", "-b:v", "3M", "-pix_fmt", "yuv420p", str(video)], check=True)
+    assert smeared_from(str(video), 0, 8) is None
+    packets = _packets(video)
+    start = min(t for t, _, _ in packets)
+    # The largest one, because others are made from it.
+    t, size, pos = max((p for p in packets if 4.3 < p[0] - start < 4.7), key=lambda p: p[1])
+    data, noise = bytearray(video.read_bytes()), random.Random(1).randbytes(60)
+    data[pos + 600:pos + 660] = noise
+    video.write_bytes(data)
+    assert smeared_from(str(video), 3, 6) == pytest.approx(t - start, abs=.13)
+    assert smeared_from(str(video), 6.2, 7.5) is None

@@ -369,6 +369,25 @@ def _decode(path: str, start: float, end: float, *options: str) -> list[float | 
     return said
 
 
+def smeared_from(path: str, start: float, end: float) -> float | None:
+    """The time of the first picture that ffmpeg had to patch up in [start, end], or since
+    the keyframe before it. It is smeared, and so can be those after it, until a keyframe.
+    Decodes that part, without the pictures that no other is made from: one of those is
+    smeared alone, for a moment that nobody sees. Of H.265 ffmpeg does not say it."""
+    offset = known(path)["start_time"]
+    keyframe, patched = keyframe_before(path, start, offset), False
+    # From further ahead, because it also marks what comes right after a seek.
+    for said in _decode(path, max(0.0, keyframe - 1), end + offset,
+                        "-skip_frame", "noref", "-skip_loop_filter", "all"):
+        if isinstance(said, str):
+            patched |= "corrupt decoded frame" in said  # comes right before the picture
+        elif patched and said - offset > keyframe - 0.001:
+            return said - offset
+        else:
+            patched = False
+    return None
+
+
 def _goes_on(path: str, t: float, end: float, source: dict) -> bool:
     """Whether the frame at `t` is not the last one: by the length that the file names, or
     because it lists another, up to 30 s past `end`."""
