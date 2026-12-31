@@ -65,8 +65,8 @@ _SOURCE_CODEC = {"h264": "h264", "hevc": "h265", "prores": "prores"}
 # at least, because the frames of a phone video are not evenly spaced.
 FRAME_S = 0.05
 # How long the parts of a clip can be for it to be looked through for smeared pictures. The
-# look runs beside the cut and grows with the part, while the cut hardly does: 30 s of 4K at 50
-# frames a second took 44 s with it and 39 s without.
+# look runs beside the cut and grows with the part, while the cut hardly does: to 30 s of 4K
+# at 50 frames a second, cut in 37 to 49 s, it adds 4 to 9 s.
 LOOK_S = 30.0
 # prores_ks profile numbers by the name ffprobe gives a ProRes source's profile.
 _PRORES_PROFILES = {"Proxy": 0, "LT": 1, "Standard": 2, "HQ": 3, "4444": 4, "4444 XQ": 5}
