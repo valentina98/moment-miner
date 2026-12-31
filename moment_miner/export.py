@@ -786,20 +786,20 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path, query: str,
         if out.exists():
             taken.append(str(out))
             continue
-        if manifest is not None:
-            try:
-                manifest.add_project(out, video_id, path)
-            except sqlite3.Error as e:
-                click.echo(f"{on_host(out)} cannot be noted in the data folder ({e}): after an export from "
-                           "LosslessCut, `mm cut` finds its video only by the name", err=True)
         try:
             write_project(out, path, [
                 {"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
                 for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])])
         except NameTaken:
             taken.append(str(out))
-        else:
-            written.append(str(out))
+            continue
+        written.append(str(out))
+        if manifest is not None:
+            try:
+                manifest.add_project(out, video_id, path)
+            except sqlite3.Error as e:
+                click.echo(f"{on_host(out)} cannot be noted in the data folder ({e}): after an export from "
+                           "LosslessCut, `mm cut` finds its video only by the name", err=True)
     return written, taken
 
 

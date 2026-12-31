@@ -436,12 +436,13 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
                 else:
                     result["taken"].append(str(project))
                 continue
-            # Noted first: a project written by a run that then stopped would
-            # never be known as this video's.
-            manifest.add_shorter(project, video["id"], parts)
-            manifest.add_project(project, video["id"], path)
+            # Noted together: a project that is not known as this video's would never
+            # count as its shorter version, and one of another run must not.
             try:
-                write_project(project, path, [{"start": a, "end": b, "name": ""} for a, b in parts])
+                with manifest.all_or_nothing():
+                    manifest.add_shorter(project, video["id"], parts)
+                    manifest.add_project(project, video["id"], path)
+                    write_project(project, path, [{"start": a, "end": b, "name": ""} for a, b in parts])
             except NameTaken:
                 result["taken"].append(str(project))
                 continue
@@ -482,9 +483,10 @@ def best_of(manifest: Manifest, marks: MarkStore, file: str | Path, out_dir: str
     project = _project_of(manifest, video, out_dir, f"{Path(path).stem}-best")
     if project.exists():
         raise FileExistsError(f"not written, the name was taken: {on_host(project)}")
-    manifest.add_best(project, video["id"])
-    manifest.add_project(project, video["id"], path)
-    write_project(project, path, [{"start": a, "end": b, "name": ""}])
+    with manifest.all_or_nothing():
+        manifest.add_best(project, video["id"])
+        manifest.add_project(project, video["id"], path)
+        write_project(project, path, [{"start": a, "end": b, "name": ""}])
     return project
 
 

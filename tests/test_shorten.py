@@ -623,8 +623,11 @@ def test_a_cut_that_misses_a_part_says_how_to_get_a_shorter_version(world, tmp_p
 @requires_ffmpeg
 @pytest.mark.parametrize("command, project", [("best", "test_video-best.llc"), ("shorten", "test_video-short.llc")])
 def test_a_project_that_another_run_writes_just_now_is_kept(world, monkeypatch, command, project):
+    """And what is noted of that name stays as it was: with the parts of this run, the video
+    could be listed for a project that does not hold them."""
     world.mark((2, 3), (7, 8))
-    write = export.write_text
+    this, write = world.manifest.id_of(world.video), export.write_text
+    world.manifest.add_shorter(world.out / project, this, [(0.0, 1.0)])
 
     def after_the_other_run(path, *args, **kwargs):
         path.write_text("of the other run")
@@ -635,6 +638,8 @@ def test_a_project_that_another_run_writes_just_now_is_kept(world, monkeypatch, 
     assert project in said and ("already exists" in said or "the name was taken" in said)
     assert "project: " not in said
     assert [p.read_text() for p in world.out.glob("*.llc")] == ["of the other run"]
+    assert [r["found"] for r in world.manifest.shorter_versions(this)] == [[(0.0, 1.0)]]
+    assert not world.manifest.best_projects(this) and not world.manifest.written_for(world.out / project)
 
 
 @requires_ffmpeg

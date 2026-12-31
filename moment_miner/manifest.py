@@ -5,7 +5,7 @@ import stat
 import time
 from collections import defaultdict
 from collections.abc import Iterable
-from contextlib import suppress
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from .guard import open_database, writable
@@ -248,6 +248,19 @@ class Manifest:
             self.conn.execute("DELETE FROM exports WHERE path = ?",
                               (on_host(Path(path).resolve()),))
 
+    @contextmanager
+    def all_or_nothing(self):
+        """Keep what is noted about a project in here only when all of it succeeds, the
+        writing of its file too: a name that another run has just taken stays noted as it
+        was, and not as this run's. No other run notes anything meanwhile."""
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            yield
+
+    def _noting(self):
+        # The block of a connection ends a transaction, also one begun outside it.
+        return nullcontext() if self.conn.in_transaction else self.conn
+
     def add_shorter(self, project: str | Path, video_id: str,
                     found: list[tuple[float, float]]) -> None:
         """A project `mm shorten` wrote for a video, with the parts found worth
@@ -256,7 +269,7 @@ class Manifest:
         keeping. Files cut from an earlier project of that name are no longer
         one of this project."""
         name = on_host(Path(project).resolve())
-        with self.conn:
+        with self._noting():
             self.conn.execute("DELETE FROM shorter_files WHERE project = ?", (name,))
             self.conn.execute(
                 "INSERT OR REPLACE INTO shorter_versions (project, video_id, found)"
@@ -265,13 +278,13 @@ class Manifest:
     def add_best(self, project: str | Path, video_id: str) -> None:
         """A project `mm best` wrote for a video. Kept apart from the shorter
         versions, because what is cut from it never stands for its original."""
-        with self.conn:
+        with self._noting():
             self.conn.execute("INSERT OR REPLACE INTO best_projects VALUES (?, ?)",
                               (on_host(Path(project).resolve()), video_id))
 
     def add_project(self, project: str | Path, video_id: str, video: str | Path) -> None:
         """Any project `mm` writes, with the video it is for and where that lies."""
-        with self.conn:
+        with self._noting():
             self.conn.execute("INSERT OR REPLACE INTO written_projects VALUES (?, ?, ?)",
                               (on_host(Path(project).resolve()), video_id, on_host(video)))
 
