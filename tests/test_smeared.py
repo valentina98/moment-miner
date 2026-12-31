@@ -2,6 +2,7 @@
 import json
 import random
 import subprocess
+import threading
 
 import pytest
 from click.testing import CliRunner
@@ -9,7 +10,7 @@ from click.testing import CliRunner
 from moment_miner import export
 from moment_miner.cli import main
 from moment_miner.export import write_project
-from moment_miner.probe import smeared_from
+from moment_miner.probe import smeared_at
 
 from .conftest import requires_ffmpeg
 
@@ -28,14 +29,15 @@ def _pictures(video):
 @pytest.fixture(scope="module")
 def videos(tmp_path_factory):
     """`whole.mp4`, 10 s with a keyframe every 2 s, and `damaged.mp4`, in which the second
-    half of the picture at 4.6 s is zeros."""
+    half of the pictures at 4.6 and 8.2 s is zeros."""
     folder = tmp_path_factory.mktemp("videos")
     whole = folder / "whole.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=10:size=640x480:rate=25",
                     "-c:v", "libx264", "-g", "50", "-bf", "0", "-pix_fmt", "yuv420p", str(whole)], check=True)
     data = bytearray(whole.read_bytes())
-    _, size, pos, _ = min(_pictures(whole), key=lambda p: abs(p[0] - 4.6))
-    data[pos + size // 2:pos + size] = bytes(size - size // 2)
+    for t, size, pos, _ in _pictures(whole):
+        if t in (4.6, 8.2):
+            data[pos + size // 2:pos + size] = bytes(size - size // 2)
     (folder / "damaged.mp4").write_bytes(data)
     return folder
 
@@ -57,6 +59,18 @@ def test_a_clip_with_a_smeared_picture_is_written_and_named(videos, tmp_path, op
     said, clips = _cut(tmp_path, videos / "damaged.mp4", span, options=options)
     assert clips == 1
     assert "damaged.mp4 is damaged at 4.600 s, and the picture can be smeared from there on" in said
+
+
+def test_a_clip_behind_the_next_keyframe_is_not_named(videos, tmp_path):
+    """Nor one from between the last picture ahead of that keyframe and the keyframe: it does not show that picture."""
+    said, clips = _cut(tmp_path, videos / "damaged.mp4", (5.97, 7.5))
+    assert clips == 1 and "smeared" not in said
+
+
+@pytest.mark.parametrize("options, spans", [((), [(3.0, 9.0)]), (("--join",), [(4.2, 5.2), (8.0, 9.0)])])
+def test_every_damaged_place_of_a_clip_is_named(videos, tmp_path, options, spans):
+    said, clips = _cut(tmp_path, videos / "damaged.mp4", *spans, options=options)
+    assert clips == 1 and "damaged at 4.600, 8.200 s" in said
 
 
 def test_only_the_clip_with_the_smeared_picture_is_named(videos, tmp_path):
@@ -82,11 +96,37 @@ def test_a_look_that_fails_or_would_take_long_leaves_the_clip_alone(videos, tmp_
         looked.append(args)
         raise RuntimeError("ffmpeg gave no result")
 
-    monkeypatch.setattr(export, "smeared_from", fails)
+    monkeypatch.setattr(export, "smeared_at", fails)
     assert _cut(tmp_path, videos / "damaged.mp4", (3.0, 5.5)) == ("", 1)
     monkeypatch.setattr(export, "LOOK_S", 2.0)
     (tmp_path / "long").mkdir()
     assert _cut(tmp_path / "long", videos / "damaged.mp4", (3.0, 5.5)) == ("", 1)
+    assert len(looked) == 1
+
+
+def test_a_long_re_encoded_clip_is_looked_through_too(videos, tmp_path, monkeypatch):
+    """ffmpeg has just complained of it, so the look is not for nothing."""
+    monkeypatch.setattr(export, "LOOK_S", 2.0)
+    said, clips = _cut(tmp_path, videos / "damaged.mp4", (3.0, 5.5), options=("--re-encode",))
+    assert clips == 1 and "damaged at 4.600 s" in said
+
+
+def test_a_cut_that_fails_does_not_wait_for_the_looks_that_are_left(videos, tmp_path, monkeypatch):
+    looked, go_on = [], threading.Event()
+
+    def look(*args):
+        looked.append(args)
+        go_on.wait(5)
+        return []
+
+    def fails(*args):
+        threading.Timer(.2, go_on.set).start()
+        raise RuntimeError("cannot cut this")
+
+    monkeypatch.setattr(export, "smeared_at", look)
+    with pytest.raises(RuntimeError, match="cannot cut this"):
+        with export._looked_through(str(videos / "whole.mp4"), [(0, 1), (2, 3), (4, 5)], "", print, 30.0):
+            fails()
     assert len(looked) == 1
 
 
@@ -96,11 +136,11 @@ def test_the_time_is_that_of_the_damaged_picture_in_other_files(tmp_path, suffix
     video = tmp_path / f"video{suffix}"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=8:size=640x480:rate=25",
                     "-c:v", codec, "-g", "25", "-bf", "2", "-b:v", "3M", "-pix_fmt", "yuv420p", str(video)], check=True)
-    assert smeared_from(str(video), 0, 8) is None
+    assert smeared_at(str(video), 0, 8) == []
     # One that others are made from.
     t, _, pos, _ = next(p for p in _pictures(video) if p[0] > 4.3 and p[3] == "P")
     data, noise = bytearray(video.read_bytes()), random.Random(1).randbytes(60)
     data[pos + 600:pos + 660] = noise
     video.write_bytes(data)
-    assert smeared_from(str(video), 3, 6) == pytest.approx(t, abs=.13)
-    assert smeared_from(str(video), 6.2, 7.5) is None
+    assert smeared_at(str(video), 3, 6) == [pytest.approx(t, abs=.13)]
+    assert smeared_at(str(video), 6.2, 7.5) == []

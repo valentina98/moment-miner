@@ -29,7 +29,7 @@ from .manifest import PARTIAL
 from .probe import (BREAK_S, H265_FIELDS, HELD_S, ROUNDED_S, damaged, frames_around, has_picture,
                     interlaced, keyframe_before, last_frame_end, last_packet, longest_gap,
                     gap_since_keyframe, lost_after, lost_silently, malformed, may_lack_its_end, packet_times,
-                    past_damage, picture_end, picture_sizes, picture_span, probe, seek_delay, smeared_from,
+                    past_damage, picture_end, picture_sizes, picture_span, probe, seek_delay, smeared_at,
                     unreadable_sound, whole_from)
 from .smartcut import PYAV
 
@@ -105,7 +105,7 @@ def export_clip(
     encode: Encode | None = None,
     note: Callable | None = None,
     rotation: int | None = None,
-    smeared: Callable[[str, float], None] | None = None,
+    smeared: Callable[[str, list[float]], None] | None = None,
 ) -> tuple[str, float, float]:
     """Cut [start, end] of `path` into a clip, exactly; no margin is added.
     Returns (out, actual_start, actual_end).
@@ -158,11 +158,11 @@ def export_clip(
         if encode:
             said = _reencode(path, start, end, part, encode, source, codec, rotation)
             if said.strip():  # else it has just decoded the part, and nothing was wrong
-                with _looked_through(path, spans, out, smeared):
+                with _looked_through(path, spans, out, smeared, math.inf):
                     pass
         elif smart:
             _check_size(path, spans)
-            with _looked_through(path, spans, out, smeared):
+            with _looked_through(path, spans, out, smeared, LOOK_S):
                 smart_cut(path, spans, part, rotation)
         else:
             _stream_copy(path, start, end, part, rotation)
@@ -172,22 +172,26 @@ def export_clip(
 
 @contextmanager
 def _looked_through(path: str, spans: list[tuple[float, float]], out: str,
-                    smeared: Callable[[str, float], None] | None):
+                    smeared: Callable[[str, list[float]], None] | None, limit: float):
     """Decode `spans` of the source while the clip `out` is cut from them, and call
-    `smeared` with `out` and the time from which its picture can be smeared. A cut copies
+    `smeared` with `out` and the times from which its picture can be smeared. A cut copies
     most pictures unseen, and at its two ends it encodes a smeared one like any other."""
-    if smeared is None or sum(end - start for start, end in spans) > LOOK_S:
+    if smeared is None or sum(end - start for start, end in spans) > limit:
         yield
         return
-    with ThreadPoolExecutor(1) as beside:
-        found = [beside.submit(smeared_from, path, start, end) for start, end in spans]
+    source, times = probe(path), []
+    beside = ThreadPoolExecutor(1)
+    try:
+        looks = [beside.submit(smeared_at, path, _first(start, source), end) for start, end in spans]
         yield
-        for look in found:
-            # The clip is as good without this look, which only has something to add.
-            with suppress(RuntimeError, OSError, subprocess.SubprocessError):
-                if (t := look.result()) is not None:
-                    smeared(out, t)
-                    break
+        # The clip is as good without this look, which only has something to add.
+        with suppress(RuntimeError, OSError, subprocess.SubprocessError):
+            for look in looks:
+                times += look.result()
+        if times:
+            smeared(out, times)
+    finally:
+        beside.shutdown(cancel_futures=True)
 
 
 def preview_clip(path: str, start: float, end: float, out: str, rotation: int | None = None,
@@ -978,7 +982,7 @@ def open_project(project: str | Path, find: Callable[[str | Path, str], str] | N
 def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
                 encode: Encode | None = None, find=None, note=None,
                 rotation: Callable[[str], int | None] = lambda video: None,
-                smeared: Callable[[str, float], None] | None = None):
+                smeared: Callable[[str, list[float]], None] | None = None):
     """Cut every segment of a project into `out_dir`, exactly as it is.
 
     A segment whose name ends in a rank (`kong vault? #2`) gets it in front,
@@ -1012,7 +1016,7 @@ def cut_project(project: str | Path, out_dir: str | Path, smart: bool = True,
 
 def join_project(project: str | Path, out_dir: str | Path, find=None,
                  note=None, rotation: Callable[[str], int | None] = lambda video: None,
-                 smeared: Callable[[str, float], None] | None = None,
+                 smeared: Callable[[str, list[float]], None] | None = None,
                  ) -> tuple[str, str, list[tuple[float, float]]]:
     """Write a project's segments as one video, `<project><ext>`, or
     `<project>-joined<ext>` when the source itself has that name, cut as
@@ -1035,7 +1039,7 @@ def join_project(project: str | Path, out_dir: str | Path, find=None,
         try:
             _check_there(video, parts[-1][1])
             _check_size(video, parts)
-            with _looked_through(video, parts, out, smeared):
+            with _looked_through(video, parts, out, smeared, LOOK_S):
                 smart_cut(video, parts, part, rotation(video))
             _check_undamaged(video, parts, part)
         except Exception as e:

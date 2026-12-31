@@ -1576,12 +1576,13 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             failed.append(f"{on_host(project)}: it is cut, but not noted for `mm shorten`, because a "
                           f"file cannot be read: {e}; cut it again into another folder (`-o`)")
 
-    smeared: dict[str, float] = {}
+    smeared: dict[str, list[float]] = {}
 
     def say_smeared(out, video):
         if out in smeared:
-            click.echo(f"look at {on_host(out)}: {on_host(video)} is damaged at {smeared[out]:.3f} s, "
-                       "and the picture can be smeared from there on", err=True)
+            times = ", ".join(f"{t:.3f}" for t in smeared[out])
+            click.echo(f"look at {on_host(out)}: {on_host(video)} is damaged at {times} s, and the "
+                       "picture can be smeared from there on", err=True)
 
     taken, failed = [], []
     for project in projects:
