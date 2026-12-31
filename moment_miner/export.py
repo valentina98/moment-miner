@@ -792,10 +792,14 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path, query: str,
             except sqlite3.Error as e:
                 click.echo(f"{on_host(out)} cannot be noted in the data folder ({e}): after an export from "
                            "LosslessCut, `mm cut` finds its video only by the name", err=True)
-        write_project(out, path, [
-            {"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
-            for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])])
-        written.append(str(out))
+        try:
+            write_project(out, path, [
+                {"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
+                for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])])
+        except NameTaken:
+            taken.append(str(out))
+        else:
+            written.append(str(out))
     return written, taken
 
 
@@ -818,7 +822,8 @@ def _say_other_drive(here: str, there: str) -> None:
 
 
 def write_project(out: Path, path: str, segments: list[dict]) -> None:
-    """Every segment needs a `name`, or LosslessCut does not open the project."""
+    """Every segment needs a `name`, or LosslessCut does not open the project.
+    NameTaken when there is one already, also one that another run wrote just now."""
     video, folder = on_host(path), on_host(out.parent)
     drives = [ntpath.splitdrive(p)[0].upper() for p in (folder, video)]
     if drives[0] != drives[1]:
@@ -827,11 +832,13 @@ def write_project(out: Path, path: str, segments: list[dict]) -> None:
         video = os.path.relpath(video, folder)
     except ValueError:  # Windows has no relative path from one drive to another.
         pass
-    write_text(out, json.dumps({
-        "version": 2,
-        "mediaFileName": video,
-        "cutSegments": segments,
-    }, indent=2))
+    text = json.dumps({"version": 2, "mediaFileName": video, "cutSegments": segments}, indent=2)
+    try:
+        write_text(out, text, new=True)
+    except WriteRefused as e:
+        if isinstance(e.__cause__, FileExistsError):
+            raise NameTaken(str(out)) from e
+        raise
 
 
 def merge_spans(spans) -> list[tuple[float, float]]:

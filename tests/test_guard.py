@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from moment_miner import cli, guard
+from moment_miner import cli, export, guard
 from moment_miner.cli import main
 from moment_miner.export import clip_name
 from moment_miner.manifest import Manifest
@@ -171,7 +171,19 @@ def test_a_second_run_into_the_same_folder_replaces_nothing(tmp_path, synthetic_
         assert "the name was taken" in again.output, (name, again.output)
         assert _tree(out / name) == written, name
 
-    # Nor when another run writes the page after this one has looked for it.
+    # Nor when another run writes the project or the page after this one has looked for it.
+    write = export.write_text
+
+    def after_the_other_run(path, *args, **kwargs):
+        path.write_text("of the other run")
+        write(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(export, "write_text", after_the_other_run)
+        late = _mm(tmp_path, *commands["search"][:-1], str(out / "search-late"))
+    assert late.exit_code == 1 and "the name was taken" in late.output, late.output
+    assert [p.read_text() for p in (out / "search-late").iterdir()] == ["of the other run"]
+
     look = cli._new_file
 
     def then_it_comes(folder, name):

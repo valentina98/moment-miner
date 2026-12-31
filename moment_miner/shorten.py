@@ -18,7 +18,7 @@ import numpy as np
 
 from . import ffbin
 from .evaluate import file_names
-from .export import FRAME_S, merge_spans, project_file, read_project, write_project
+from .export import FRAME_S, NameTaken, merge_spans, project_file, read_project, write_project
 from .ffbin import ffmpeg_exe
 from .frames import extract_stills
 from .guard import output_folder, writable, write_text
@@ -440,7 +440,11 @@ def shorten(manifest: Manifest, marks: MarkStore, folder: str | Path, out_dir: s
             # never be known as this video's.
             manifest.add_shorter(project, video["id"], parts)
             manifest.add_project(project, video["id"], path)
-            write_project(project, path, [{"start": a, "end": b, "name": ""} for a, b in parts])
+            try:
+                write_project(project, path, [{"start": a, "end": b, "name": ""} for a, b in parts])
+            except NameTaken:
+                result["taken"].append(str(project))
+                continue
             log(f"project: {on_host(project)}  {fmt_ts(video['duration'])} -> "
                 f"{fmt_ts(length(parts))}")
             result["shortened"] += 1

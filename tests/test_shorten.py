@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from moment_miner import export
 from moment_miner import shorten as module
 from moment_miner.cli import main
 from moment_miner.export import export_clip
@@ -617,6 +618,23 @@ def test_a_cut_that_misses_a_part_says_how_to_get_a_shorter_version(world, tmp_p
     assert advice not in world.mm("cut", project, "-o", tmp_path / "whole")
     assert " 1 listed" in world.shorten()
     assert advice not in world.mm("cut", project, "-o", tmp_path / "whole", code=1)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("command, project", [("best", "test_video-best.llc"), ("shorten", "test_video-short.llc")])
+def test_a_project_that_another_run_writes_just_now_is_kept(world, monkeypatch, command, project):
+    world.mark((2, 3), (7, 8))
+    write = export.write_text
+
+    def after_the_other_run(path, *args, **kwargs):
+        path.write_text("of the other run")
+        write(path, *args, **kwargs)
+
+    monkeypatch.setattr(export, "write_text", after_the_other_run)
+    said = world.mm(command, world.video, "-o", world.out, code=1)
+    assert project in said and ("already exists" in said or "the name was taken" in said)
+    assert "project: " not in said
+    assert [p.read_text() for p in world.out.glob("*.llc")] == ["of the other run"]
 
 
 @requires_ffmpeg
