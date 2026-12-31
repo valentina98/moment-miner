@@ -93,7 +93,7 @@ def test_a_look_that_fails_or_would_take_long_leaves_the_clip_alone(videos, tmp_
 def test_the_time_is_that_of_the_damaged_picture_in_other_files(tmp_path, suffix, codec):
     video = tmp_path / f"video{suffix}"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=8:size=640x480:rate=25",
-                    "-c:v", codec, "-g", "25", "-b:v", "3M", "-pix_fmt", "yuv420p", str(video)], check=True)
+                    "-c:v", codec, "-g", "25", "-bf", "2", "-b:v", "3M", "-pix_fmt", "yuv420p", str(video)], check=True)
     assert smeared_from(str(video), 0, 8) is None
     packets = _packets(video)
     start = min(t for t, _, _ in packets)

@@ -374,11 +374,16 @@ def smeared_from(path: str, start: float, end: float) -> float | None:
     the keyframe before it. It is smeared, and so can be those after it, until a keyframe.
     Decodes that part, without the pictures that no other is made from: one of those is
     smeared alone, for a moment that nobody sees. Of H.265 ffmpeg does not say it."""
-    offset = known(path)["start_time"]
+    source = known(path)
+    if source["codec"] == "hevc":
+        return None
+    offset = source["start_time"]
+    # With several, ffmpeg says it of an MPEG-4 picture only now and then.
+    threads = ["-threads", "1"] if source["codec"] == "mpeg4" else []
     keyframe, patched = keyframe_before(path, start, offset), False
     # From further ahead, because it also marks what comes right after a seek.
     for said in _decode(path, max(0.0, keyframe - 1), end + offset,
-                        "-skip_frame", "noref", "-skip_loop_filter", "all"):
+                        *threads, "-skip_frame", "noref", "-skip_loop_filter", "all"):
         if isinstance(said, str):
             patched |= "corrupt decoded frame" in said  # comes right before the picture
         elif patched and said - offset > keyframe - 0.001:
