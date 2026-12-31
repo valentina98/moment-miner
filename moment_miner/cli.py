@@ -1576,22 +1576,32 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             failed.append(f"{on_host(project)}: it is cut, but not noted for `mm shorten`, because a "
                           f"file cannot be read: {e}; cut it again into another folder (`-o`)")
 
+    smeared: dict[str, list[float]] = {}
+
+    def say_smeared(out, video):
+        if out in smeared:
+            times = ", ".join(f"{t:.3f}" for t in smeared[out])
+            click.echo(f"look at {on_host(out)}: {on_host(video)} is damaged at {times} s, and the "
+                       "picture can be smeared from just before that on", err=True)
+
     taken, failed = [], []
     for project in projects:
         out_dir = output or _cut_dir(data_dir, Path(project).stem)
+        smeared.clear()  # a clip that failed leaves its name to one of the next project
         try:
             if join:
                 out, video, parts = join_project(project, out_dir, manifest.find_video, note,
-                                                 manifest.rotation)
+                                                 manifest.rotation, smeared.__setitem__)
                 manifest.add_cut(video)
                 note_shorter(project, video, [(out, parts)])
                 click.echo(f"{on_host(out)}  <- {on_host(video)} {len(parts)} part(s), "
                            f"{fmt_ts(sum(b - a for a, b in parts))}")
+                say_smeared(out, video)
                 _say_lost_sound(video)
                 continue
             written, project_taken, project_failed = cut_project(
                 project, out_dir, smart=smart, encode=encode, find=manifest.find_video,
-                note=note, rotation=manifest.rotation)
+                note=note, rotation=manifest.rotation, smeared=smeared.__setitem__)
         except guard.WriteRefused:
             raise
         except NameTaken as e:
@@ -1604,6 +1614,7 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
         for out, video, a0, a1 in written:
             manifest.add_cut(video)
             click.echo(f"{on_host(out)}  <- {on_host(video)} {fmt_ts(a0)} - {fmt_ts(a1)}")
+            say_smeared(out, video)
         if written and not no_audio:
             _say_lost_sound(written[0][1])
         if written and encode:

@@ -655,7 +655,7 @@ def test_a_failed_join_is_reported_and_leaves_no_file(tmp_path, monkeypatch):
         Path(part).write_bytes(b"truncated")
         raise RuntimeError("no space left on device")
 
-    monkeypatch.setattr("moment_miner.export.probe", lambda _: {"duration": 10.0})
+    monkeypatch.setattr("moment_miner.export.probe", lambda _: {"duration": 10.0, "fps": 25.0})
     monkeypatch.setattr("moment_miner.export.smart_cut", half_written)
     monkeypatch.setattr("moment_miner.export._check_size", lambda *_: None)
     (tmp_path / "a.mp4").write_bytes(b"x")
