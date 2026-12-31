@@ -75,9 +75,23 @@ def output_folder(folder) -> Path:
     return folder
 
 
-def write_text(path, text: str) -> None:
+def name_new(part, path) -> None:
+    """Give the finished file `part` the name `path`. FileExistsError when another run
+    took that name just now, whose file a rename would replace outside Windows."""
+    try:
+        (os.rename if os.name == "nt" else os.link)(part, path)
+    except FileExistsError:
+        raise
+    except OSError:  # a drive without hard links, such as one with exFAT
+        if os.path.lexists(path):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path)) from None
+        os.rename(part, path)
+
+
+def write_text(path, text: str, new: bool = False) -> None:
     """Write a small file whole: under a hidden name, renamed once complete, so
-    a stopped run or a full disk never leaves half of it under its name."""
+    a stopped run or a full disk never leaves half of it under its name. A `new`
+    one never replaces another."""
     from .hostpaths import on_host
     from .manifest import PARTIAL
 
@@ -89,7 +103,9 @@ def write_text(path, text: str) -> None:
     try:
         with part.open("x", newline="", encoding="utf-8") as f:
             f.write(text)
-        os.replace(part, path)
+        (name_new if new else os.replace)(part, path)
+    except FileExistsError as e:
+        raise WriteRefused(f"not written, the name was taken: {on_host(path)}") from e
     except OSError as e:
         raise WriteRefused(f"cannot write {on_host(path)}: {e.strerror}") from e
     finally:
@@ -98,12 +114,12 @@ def write_text(path, text: str) -> None:
             part.unlink()
 
 
-def write_csv(path, columns: list[str], rows: list[dict]) -> None:
+def write_csv(path, columns: list[str], rows: list[dict], new: bool = False) -> None:
     text = io.StringIO()
     w = csv.DictWriter(text, fieldnames=columns, lineterminator="\n")
     w.writeheader()
     w.writerows(rows)
-    write_text(path, text.getvalue())
+    write_text(path, text.getvalue(), new)
 
 
 def open_database(path, schema: str, number: int) -> sqlite3.Connection:
@@ -160,11 +176,11 @@ class Lock:
         self.path = writable(Path(data_dir) / f"{name}.lock")
         self.conn = None
 
-    def take(self) -> bool:
-        """False while another command holds it."""
+    def take(self, wait: float = 0) -> bool:
+        """False while another command holds it, after `wait` seconds."""
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.conn = sqlite3.connect(self.path, timeout=0, isolation_level=None)
+            self.conn = sqlite3.connect(self.path, timeout=wait, isolation_level=None)
             # A kill would leave a journal beside the file.
             self.conn.execute("PRAGMA journal_mode = OFF")
             self.conn.execute("BEGIN EXCLUSIVE")

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from moment_miner import export, guard
 from moment_miner import shorten as module
 from moment_miner.cli import main
 from moment_miner.export import export_clip
@@ -620,6 +621,77 @@ def test_a_cut_that_misses_a_part_says_how_to_get_a_shorter_version(world, tmp_p
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("command, project", [("best", "test_video-best.llc"), ("shorten", "test_video-short.llc")])
+def test_a_project_that_another_run_writes_just_now_is_kept(world, monkeypatch, command, project):
+    """And what is noted of that name stays as it was: with the parts of this run, the video
+    could be listed for a project that does not hold them."""
+    world.mark((2, 3), (7, 8))
+    this, write = world.manifest.id_of(world.video), export.write_text
+    world.manifest.add_shorter(world.out / project, this, [(0.0, 1.0)])
+    before = world.manifest.project_notes(world.out / project)
+
+    def after_the_other_run(path, *args, **kwargs):
+        path.write_text("of the other run")
+        write(path, *args, **kwargs)
+
+    monkeypatch.setattr(export, "write_text", after_the_other_run)
+    said = world.mm(command, world.video, "-o", world.out, code=1)
+    assert project in said and "the name was taken" in said
+    assert "project: " not in said
+    assert [p.read_text() for p in world.out.glob("*.llc")] == ["of the other run"]
+    assert world.manifest.project_notes(world.out / project) == before
+
+
+@requires_ffmpeg
+def test_all_that_was_noted_of_a_project_is_put_back(world):
+    project, this = world.out / "a.llc", world.manifest.id_of(world.video)
+    world.manifest.add_shorter(project, this, [(0.0, 1.0)])
+    world.manifest.add_shorter_files(project, str(world.video), [(str(world.video), [(0.0, 1.0)])])
+    world.manifest.add_best(project, this)
+    before = world.manifest.project_notes(project)
+    assert [len(rows) for rows in before.values()] == [1, 1, 1, 0]
+    world.manifest.add_shorter(project, "another video", [(2.0, 3.0)])
+    world.manifest.add_best(project, "another video")
+    world.manifest.add_project(project, "another video", "/elsewhere/a.mp4")
+    world.manifest.put_back(project, before)
+    assert world.manifest.project_notes(project) == before
+
+
+@requires_ffmpeg
+def test_a_project_of_a_run_stopped_right_after_it_is_known(world, monkeypatch):
+    """Else its video could be listed, although a project holds a part of it."""
+    world.mark((2, 3))
+    write = export.write_text
+
+    def stopped(*args, **kwargs):
+        write(*args, **kwargs)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(export, "write_text", stopped)
+        world.mm("best", world.video, "-o", world.out / "best", code=1)
+        world.shorten(code=1)
+    this = world.manifest.id_of(world.video)
+    [short] = world.manifest.shorter_versions(this)
+    assert short["project"].endswith("test_video-short.llc") and world.manifest.best_projects(this)
+    world.mark()
+    assert "or in a LosslessCut project" in world.shorten() and "NOTHING" not in world.listed()
+
+
+@requires_ffmpeg
+def test_runs_of_one_data_folder_write_their_projects_one_after_the_other(world, monkeypatch):
+    world.mark((2, 3))
+    other, waited = guard.Lock(world.data, "projects"), guard.Lock.take
+    assert other.take()
+    monkeypatch.setattr(guard.Lock, "take", lambda self, wait=0: waited(self, min(wait, .2)))
+    assert "another mm command" in world.mm("best", world.video, "-o", world.out, code=1)
+    assert not list(world.out.glob("*.llc"))
+    assert not world.manifest.best_projects(world.manifest.id_of(world.video))
+    other.release()
+    world.mm("best", world.video, "-o", world.out)
+
+
+@requires_ffmpeg
 def test_best_keeps_one_part_of_one_video_and_never_lists_its_original(world):
     assert "not marked, `mm mark` it first" in world.mm("best", world.video, "-o", world.out, code=1)
     world.mark((2, 3), (7, 8))
@@ -684,7 +756,7 @@ def test_files_cut_from_an_earlier_project_do_not_count_for_a_new_one(world, mon
     project = world.out / "test_video-short.llc"
     project.unlink()
     with monkeypatch.context() as m:
-        m.setattr(module, "write_project", lambda *a: (_ for _ in ()).throw(OSError("disk is full")))
+        m.setattr(export, "write_project", lambda *a: (_ for _ in ()).throw(OSError("disk is full")))
         world.shorten(code=1)
     assert not project.exists()
     assert "0 listed" in world.shorten()
@@ -824,7 +896,7 @@ def test_a_run_stopped_while_it_writes_a_project_can_be_repeated(world, monkeypa
 
     world.mark((2, 3))
     with monkeypatch.context() as m:
-        m.setattr(module, "write_project", full)
+        m.setattr(export, "write_project", full)
         assert "no space left" in world.shorten(code=1)
     assert "1 shortened" in world.shorten()
     world.mm("cut", "--join", world.out / "test_video-short.llc", "-o", world.out)

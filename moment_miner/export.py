@@ -21,7 +21,7 @@ import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe
-from .guard import WriteRefused, output_folder, writable, write_text
+from .guard import WriteRefused, name_new, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
 from .probe import (BREAK_S, H265_FIELDS, HELD_S, ROUNDED_S, damaged, frames_around, has_picture,
@@ -275,15 +275,9 @@ def _new_clip(out: str, note: Callable | None = None):
         yield part
         with note(part, out) if note else nullcontext():
             try:
-                # Neither replaces a clip that got this name just now, as a rename does
-                # outside Windows.
-                (os.rename if os.name == "nt" else os.link)(part, out)
+                name_new(part, out)
             except FileExistsError:
                 raise NameTaken(out) from None
-            except OSError:  # a drive without hard links, such as one with exFAT
-                if Path(out).exists():
-                    raise NameTaken(out) from None
-                os.rename(part, out)
     finally:
         if os.path.exists(part):
             os.remove(part)
@@ -794,19 +788,25 @@ def write_llc_projects(hits: list[dict], out_dir: str | Path, query: str,
         out = project_file(out_dir, f"{Path(path).stem}-{slug(query)}",
                            lambda p: str(p) in written or manifest is not None and p.exists()
                            and manifest.written_for(p) not in (None, video_id))
-        if out.exists():
-            taken.append(str(out))
-            continue
-        if manifest is not None:
+        segments = [{"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
+                    for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])]
+
+        def note():
             try:
                 manifest.add_project(out, video_id, path)
             except sqlite3.Error as e:
                 click.echo(f"{on_host(out)} cannot be noted in the data folder ({e}): after an export from "
                            "LosslessCut, `mm cut` finds its video only by the name", err=True)
-        write_project(out, path, [
-            {"start": h["t0"], "end": h["t1"], "name": f"{query}? #{rank}"}
-            for rank, h in sorted(video_hits, key=lambda rh: rh[1]["t0"])])
-        written.append(str(out))
+
+        try:
+            if manifest is None:
+                write_project(out, path, segments)
+            else:
+                note_project(manifest, note, out, path, segments)
+        except NameTaken:
+            taken.append(str(out))
+        else:
+            written.append(str(out))
     return written, taken
 
 
@@ -822,6 +822,32 @@ def project_file(out_dir: str | Path, name: str, taken: Callable[[Path], bool]) 
     return out
 
 
+def note_project(manifest, note: Callable[[], None], out: Path, path: str, segments: list[dict]) -> None:
+    """`write_project`, after `note` has noted in the data folder what the project is.
+
+    In this order, because the run can be stopped in between: a note without its project
+    does no harm, but of a project without a note `mm shorten` does not know that it holds
+    parts of its video, and could list that. One run at a time, so that one whose name is
+    taken has noted nothing."""
+    if not manifest.projects_lock.take(wait=60):
+        raise click.ClickException(
+            f"not written: {on_host(out)}: another mm command has been writing a project for a "
+            "minute; run this one again when it has ended, the projects written so far are kept")
+    try:
+        if out.exists():
+            raise NameTaken(str(out))
+        before = manifest.project_notes(out)
+        note()
+        try:
+            write_project(out, path, segments)
+        except NameTaken:  # by a run with another data folder, or another program
+            with suppress(sqlite3.Error):  # as in a read-only folder, where `note` changed nothing
+                manifest.put_back(out, before)
+            raise
+    finally:
+        manifest.projects_lock.release()
+
+
 @functools.cache  # once, not for each project
 def _say_other_drive(here: str, there: str) -> None:
     click.echo(f"LosslessCut cannot open the projects on {here} whose videos are on {there}: it finds a video "
@@ -829,7 +855,8 @@ def _say_other_drive(here: str, there: str) -> None:
 
 
 def write_project(out: Path, path: str, segments: list[dict]) -> None:
-    """Every segment needs a `name`, or LosslessCut does not open the project."""
+    """Every segment needs a `name`, or LosslessCut does not open the project.
+    NameTaken when there is one already, also one that another run wrote just now."""
     video, folder = on_host(path), on_host(out.parent)
     drives = [ntpath.splitdrive(p)[0].upper() for p in (folder, video)]
     if drives[0] != drives[1]:
@@ -838,11 +865,13 @@ def write_project(out: Path, path: str, segments: list[dict]) -> None:
         video = os.path.relpath(video, folder)
     except ValueError:  # Windows has no relative path from one drive to another.
         pass
-    write_text(out, json.dumps({
-        "version": 2,
-        "mediaFileName": video,
-        "cutSegments": segments,
-    }, indent=2))
+    text = json.dumps({"version": 2, "mediaFileName": video, "cutSegments": segments}, indent=2)
+    try:
+        write_text(out, text, new=True)
+    except WriteRefused as e:
+        if isinstance(e.__cause__, FileExistsError):
+            raise NameTaken(str(out)) from e
+        raise
 
 
 def merge_spans(spans) -> list[tuple[float, float]]:

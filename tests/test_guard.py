@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from moment_miner import guard
+from moment_miner import cli, export, guard
 from moment_miner.cli import main
 from moment_miner.export import clip_name
 from moment_miner.manifest import Manifest
@@ -145,7 +145,7 @@ def test_no_command_writes_inside_the_source_folder(tmp_path, synthetic_video):
 
 
 @requires_ffmpeg
-def test_a_second_run_into_the_same_folder_replaces_nothing(tmp_path, synthetic_video):
+def test_a_second_run_into_the_same_folder_replaces_nothing(tmp_path, synthetic_video, monkeypatch):
     """cli spec rule 5, for every command that writes results."""
     src, out = synthetic_video.parent, tmp_path / "out"
     for args in (["index", str(src), "--backend", "mock", "--no-asr", "--no-estimate"],
@@ -170,6 +170,50 @@ def test_a_second_run_into_the_same_folder_replaces_nothing(tmp_path, synthetic_
         assert again.exit_code == 1, (name, again.output)
         assert "the name was taken" in again.output, (name, again.output)
         assert _tree(out / name) == written, name
+
+    # Nor when another run writes the project or the page after this one has looked for it.
+    write, manifest = export.write_text, Manifest(tmp_path / "data" / "manifest.db")
+
+    def after_the_other_run(path, *args, **kwargs):
+        path.write_text("of the other run")
+        write(path, *args, **kwargs)
+
+    manifest.add_project(out / "search-late" / project.name, "another video", "/elsewhere/a.mp4")
+    with monkeypatch.context() as patch:
+        patch.setattr(export, "write_text", after_the_other_run)
+        late = _mm(tmp_path, *commands["search"][:-1], str(out / "search-late"))
+    assert late.exit_code == 1 and "the name was taken" in late.output, late.output
+    [late] = (out / "search-late").iterdir()
+    assert late.read_text() == "of the other run" and manifest.written_for(late) == "another video"
+
+    look = cli._new_file
+
+    def then_it_comes(folder, name):
+        path = look(folder, name)
+        path.write_text("of the other run")
+        return path
+
+    monkeypatch.setattr(cli, "_new_file", then_it_comes)
+    for name in ("locate", "caption-compare", "caption-export", "overview"):
+        late = _mm(tmp_path, *commands[name][:-1], str(out / f"{name}-late"))
+        assert late.exit_code == 1 and "the name was taken" in late.output, (name, late.output)
+        assert {p.read_text() for p in (out / f"{name}-late").iterdir()} == {"of the other run"}, name
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_a_new_file_never_replaces_another(tmp_path, monkeypatch, links):
+    """Also on a drive that knows no hard links, such as one with exFAT."""
+    def refuses(*_):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    if not links:
+        monkeypatch.setattr(os, "link", refuses, raising=False)
+    guard.write_text(tmp_path / "a.txt", "one", new=True)
+    with pytest.raises(guard.WriteRefused, match="the name was taken"):
+        guard.write_text(tmp_path / "a.txt", "two", new=True)
+    assert [p.name for p in tmp_path.iterdir()] == ["a.txt"] and (tmp_path / "a.txt").read_text() == "one"
+    guard.write_text(tmp_path / "a.txt", "three")
+    assert (tmp_path / "a.txt").read_text() == "three"
 
 
 @requires_ffmpeg

@@ -406,6 +406,22 @@ def test_the_list_that_is_suggested_is_the_one_that_turns_the_videos(tmp_path, v
     assert Manifest(tmp_path / "data" / "manifest.db").rotation(str(video)) is None
 
 
+def test_two_runs_of_the_suggestion_into_one_folder_do_not_mix(tmp_path, video, monkeypatch):
+    folder, out = video.parent, tmp_path / "list"
+    assert mm(tmp_path, "index", folder, "--backend", "mock", "--no-asr", "--no-estimate").exit_code == 0
+    monkeypatch.setattr("moment_miner.embeddings.get_backend", lambda name: Sees())
+
+    def meanwhile(*args):
+        out.mkdir()
+        (out / "rotate.csv").write_text("of the other run")
+        return suggest(*args)
+
+    monkeypatch.setattr("moment_miner.rotate.suggest", meanwhile)
+    result = mm(tmp_path, "rotate-suggest", folder, "-o", out)
+    assert result.exit_code == 1 and "the name was taken" in result.output
+    assert [p.read_text() for p in out.iterdir()] == ["of the other run"]
+
+
 def test_a_picture_that_cannot_be_written_does_not_cost_the_list(tmp_path, video, monkeypatch):
     lying(video.with_name("b.mp4"), seconds=3)
     assert mm(tmp_path, "index", video.parent, "--backend", "mock", "--no-asr", "--no-estimate").exit_code == 0
@@ -423,6 +439,22 @@ def test_a_picture_that_cannot_be_written_does_not_cost_the_list(tmp_path, video
     assert result.exit_code == 1 and "b.mp4: no space left" in result.output
     assert [r["picture"] for r in csv.DictReader(open(tmp_path / "list" / "rotate.csv"))] == ["003.jpg"]
     assert (tmp_path / "list" / "002.jpg").read_bytes() == b"of the user"
+
+
+@pytest.mark.parametrize("why", [OSError("no space left"), KeyboardInterrupt()])
+def test_without_a_picture_no_empty_list_stands_in_the_way_of_the_next_try(tmp_path, video, monkeypatch, why):
+    assert mm(tmp_path, "index", video.parent, "--backend", "mock", "--no-asr", "--no-estimate").exit_code == 0
+    monkeypatch.setattr("moment_miner.embeddings.get_backend", lambda name: Sees())
+
+    def fails(*_):
+        raise why
+
+    with monkeypatch.context() as patch:
+        patch.setattr("moment_miner.rotate.save_picture", fails)
+        assert mm(tmp_path, "rotate-suggest", video.parent, "-o", tmp_path / "list").exit_code == 1
+    assert not list((tmp_path / "list").iterdir())
+    assert mm(tmp_path, "rotate-suggest", video.parent, "-o", tmp_path / "list").exit_code == 0
+    assert sorted(p.name for p in (tmp_path / "list").iterdir()) == ["001.jpg", "rotate.csv"]
 
 
 def test_mm_cut_turns_the_clips_of_a_turned_video(tmp_path, video):

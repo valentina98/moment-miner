@@ -1146,10 +1146,10 @@ def caption_compare(data_dir, caption_sets, output, frames_dir, blind, seed):
             rotation=manifest.rotation)
     except ValueError as e:
         raise click.ClickException(str(e)) from e
-    guard.write_text(page, html)
+    guard.write_text(page, html, new=True)
     click.echo(f"wrote {on_host(page)} ({page.stat().st_size / 1e6:.1f} MB)")
     if key_path:
-        guard.write_csv(key_path, list(order_map[0]), order_map)
+        guard.write_csv(key_path, list(order_map[0]), order_map, new=True)
         click.echo(f"key: {on_host(key_path)} — leave it shut until every segment is judged")
 
 
@@ -2080,7 +2080,7 @@ def show_overview(data_dir, folder, output, backend):
 
     with bar:
         text = build(Path(folder).resolve().name, found, picture)
-    guard.write_text(page, text)
+    guard.write_text(page, text, new=True)
     click.echo(f"{len(dated)} video(s) of {len(found)} day(s): wrote {on_host(page)} "
                f"({page.stat().st_size / 1e6:.1f} MB)")
     end()
@@ -2114,7 +2114,7 @@ def rotate_suggest(data_dir, folder, output, backend):
     page = out / "rotate.csv"
     if page.exists():
         raise click.ClickException(f"not written, the name was taken: {on_host(page)}")
-    be, rows, pictures, failed = get_backend(backend), [], 0, []
+    be, rows, pictures, failed, begun = get_backend(backend), [], 0, [], False
     for i, path in enumerate(videos, 1):
         try:
             if manifest.rotation(path) is not None:
@@ -2126,7 +2126,13 @@ def rotate_suggest(data_dir, folder, output, backend):
             while (out / (name := f"{pictures:03d}.jpg")).exists():
                 pictures += 1
             own = probe(path)["rotation"]
-            save_picture(stills, by, _new_file(out, name))
+            picture = _new_file(out, name)
+            if not begun:  # before the first picture, so that a second run into this folder replaces none
+                guard.write_csv(page, COLUMNS, [], new=True)
+                begun = True
+                # An empty one would stand in the way of the next try.
+                click.get_current_context().call_on_close(lambda: rows or page.unlink())
+            save_picture(stills, by, picture)
         except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as e:
             failed.append(f"{on_host(path)}: {e}")
             continue
@@ -2423,7 +2429,7 @@ def locate(data_dir, query, video, labels, videos, fps, locator_name, duration, 
         guard.write_text(page, template.replace(
             "__PANELS__", jsonlib.dumps(panels)).replace(
             "__META__", jsonlib.dumps({"fps": fps, "locator": locator_name,
-                                       "duration": duration, "backend": be.name})))
+                                       "duration": duration, "backend": be.name})), new=True)
         click.echo(f"wrote {on_host(page)} ({len(panels)} panel(s))")
 
 
