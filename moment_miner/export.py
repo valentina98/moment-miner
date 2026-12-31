@@ -21,6 +21,7 @@ import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe
+from .frames import fitted, last_keyframe
 from .guard import WriteRefused, name_new, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
@@ -76,6 +77,7 @@ _SOUND_IN = {".mov": (*_PCM, "aac", "alac", "mp3", "mp2", "ac3", "eac3", "dts", 
 _SOUND_FOR_PHONES = ("aac", "mp3", "opus")
 # Files that ffmpeg writes H.265 to, so that it can be read there.
 _HOLDS_H265 = (".mp4", ".mov", ".m4v", ".mkv", ".ts", ".mts", ".m2ts")
+PREVIEW_SIDE = 640  # the longer side of a preview, in pixels
 NOTHING_LEFT = "nothing to cut from {:.3f} s on: the part, or the video, ends at {:.3f} s"
 
 @dataclass(frozen=True)
@@ -155,6 +157,37 @@ def export_clip(
             _stream_copy(path, start, end, part, rotation)
         _check_undamaged(path, [(start, end)], part, said)
     return out, start, end
+
+
+def preview_clip(path: str, start: float, end: float, out: str, rotation: int | None = None,
+                 note: Callable | None = None) -> None:
+    """[start, end] of `path` as a small H.264 file, to look at and not to edit.
+
+    `export_clip` is exact and checks what it wrote, which takes most of its time for a
+    clip from 4K. Here an end can be a frame off, and a damaged place shows as ffmpeg
+    guesses it. `rotation` and `note` are as there."""
+    source = probe(path)
+    fps = min(max(source["fps"] or 25, 10), 60)  # a slide show says less than one
+    # From the keyframe ahead, because a picture that is held at `start` began before it,
+    # and `fps` then shows it from there on. A second of room and -copyts as in `_reencode`.
+    seek, at = max(0.0, last_keyframe(path, start) - 1), start + source["start_time"]
+    with _new_clip(out, note) as part:
+        # The deblocking that is left out is not seen at this size.
+        done = ffbin.run_while_growing(
+            [ffmpeg_exe(), "-y", "-v", "error", *past_damage(path),
+             "-skip_loop_filter", "all", "-flags2", "fast", *ffbin.turn(rotation),
+             "-copyts", "-noaccurate_seek", *(["-ss", f"{seek:.6f}"] if seek else []),
+             "-i", path, "-t", f"{end - start:.3f}",
+             "-map", "0:V:0", "-map", "0:a?", *_without(unreadable_sound(path)),
+             "-vf", f"fps={fps:g}:start_time={at:.6f},setpts=PTS-{at:.6f}/TB,"
+                    f"{fitted(PREVIEW_SIDE)}:force_divisible_by=2",
+             "-af", f"asetpts=PTS-{at:.6f}/TB,aresample=async=1:first_pts=0",
+             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p",
+             "-c:a", "aac", "-ac", "2", "-b:a", "96k",
+             # The timecode of the source is that of its own start.
+             "-map_metadata", "-1", "-write_tmcd", "0", part], part, encoding=ffbin.ENCODING)
+        if done.returncode or not has_picture(part):
+            raise RuntimeError(done.stderr.strip() or f"no picture between {start:.3f} and {end:.3f} s")
 
 
 def _check_there(path: str, end: float) -> None:

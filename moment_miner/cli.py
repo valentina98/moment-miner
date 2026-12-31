@@ -1306,11 +1306,15 @@ class _WithParts(click.Command):
 @click.option("-k", default=10, show_default=True, type=click.IntRange(min=1), help="Max results.")
 @click.option("--backend", default="siglip", show_default=True)
 @click.option("--json/--no-json", "as_json", is_flag=True,
-              help="Print the hits as JSON; the project paths go to stderr.")
+              help="Print the hits as JSON; the paths of projects and clips go to stderr.")
 @click.option("-o", "--output", default=None, type=UserPath(file_okay=False),
               help="Folder for the LosslessCut projects "
                    "[default: DATA_DIR/cuts/<query>_<time>/]. They name their "
                    "video relative to this folder, so open them where they are.")
+@click.option("--clips/--no-clips", is_flag=True,
+              help="Also write a small clip of each hit beside the projects, best hit first, "
+                   "to look through in a player: 640 pixels on the longer side, not for "
+                   "editing. Of 4K footage this takes two to three times as long as the clips play.")
 @click.option("--pad", default=1.0, show_default=True, type=click.FloatRange(min=0),
               callback=_finite,
               help="Seconds added before and after each hit, in what is "
@@ -1340,13 +1344,13 @@ class _WithParts(click.Command):
               help="The most --rerank may spend, which it needs. Nothing is sent when one "
                    "answer of the model can cost more.")
 @click.pass_obj
-def search(data_dir, query, examples, k, backend, as_json, output, pad, before, after, static, static_max,
+def search(data_dir, query, examples, k, backend, as_json, output, clips, pad, before, after, static, static_max,
            reranks, rerank_model, paid_budget_usd, **parts):
     """Rank the moments matching QUERY, print them, and write one LosslessCut
     project per video with the hits as segments. Cuts nothing: `mm cut`
     does, once the projects look right."""
     from .embeddings import get_backend
-    from .export import slug, write_llc_projects
+    from .export import NameTaken, clip_name, preview_clip, slug, write_llc_projects
     from .search import search as run_search
 
     if bool(query) == bool(examples):
@@ -1457,11 +1461,33 @@ def search(data_dir, query, examples, k, backend, as_json, output, pad, before, 
                    "`mm index` the folder and search again", err=True)
     if output:
         guard.output(output)
-    written, taken = write_llc_projects(
-        hits, output or _cut_dir(data_dir, slug(query)), query, manifest)
+    out_dir, failed = Path(output or _cut_dir(data_dir, slug(query))), []
+    written, taken = write_llc_projects(hits, out_dir, query, manifest)
     for f in written:
         click.echo(f"project: {on_host(f)}", err=as_json)
-    _end_run(taken=taken)
+    note = _noting(manifest, data_dir)
+    for rank, h in enumerate(hits if clips else (), 1):
+        name = Path(clip_name(h["path"], h["t0"], h["t1"], prefix=f"{rank:02d}_"))
+        # Not the name that `mm cut` gives the clip of the same hit.
+        clip = str(out_dir / f"{name.stem}-preview.mp4")
+        if not os.path.exists(h["path"]):
+            failed.append(f"{on_host(clip)}: its video is not there"
+                          + ("" if _is_mounted(h["path"]) else ", name its footage folder with VIDEOS"))
+            continue
+        if on_host(h["path"]) in replaced:
+            failed.append(f"{on_host(clip)}: its video was replaced by another file")
+            continue
+        try:
+            preview_clip(h["path"], h["t0"], h["t1"], clip, manifest.rotation(h["path"]), note)
+        except NameTaken:
+            taken.append(clip)
+        except guard.WriteRefused:
+            raise
+        except Exception as e:  # whatever is wrong with one video, the others get theirs
+            failed.append(f"{on_host(clip)}: {e}")
+        else:
+            click.echo(f"clip {rank}/{len(hits)}: {on_host(clip)}", err=as_json)
+    _end_run(taken=taken, failed=failed)
 
 
 @main.command()
@@ -1536,24 +1562,7 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
             f"nothing was cut: the clips cannot be noted in {on_host(data_dir / 'manifest.db')} "
             f"({e}), and a later `mm index` would take them for footage") from e
 
-    @contextmanager
-    def note(written, clip):
-        try:
-            manifest.add_own(written)
-            new = manifest.add_export(clip)
-        except (OSError, sqlite3.Error) as e:
-            raise guard.WriteRefused(
-                f"stopped: {on_host(clip)} cannot be noted in {on_host(data_dir / 'manifest.db')} "
-                f"({e}), and a later `mm index` would take it for footage. The clips before it "
-                "are written.") from e
-        try:
-            yield
-        except BaseException:
-            # A video that gets this name later is no clip of ours. The clip can be there
-            # all the same: this run was stopped right after, or another one wrote it.
-            if new and not manifest.holds_a_clip(Path(clip)):
-                manifest.forget_export(clip)
-            raise
+    note = _noting(manifest, data_dir)
 
     def say_how_to_shorten(project):
         if smart and not encode and manifest.waits_for_cut(project):
@@ -1749,6 +1758,30 @@ def eval(data_dir, labels, k, backend):
         f"recall@{report['k']}: {report['recall']:.2f}"
         f"   MRR: {report['mrr']:.2f}   ({report['n_labels']} labels)"
     )
+
+
+def _noting(manifest: Manifest, data_dir: Path):
+    """What `export_clip` takes as `note`: `mm index` then leaves the clip out."""
+    @contextmanager
+    def note(written, clip):
+        try:
+            manifest.add_own(written)
+            new = manifest.add_export(clip)
+        except (OSError, sqlite3.Error) as e:
+            raise guard.WriteRefused(
+                f"stopped: {on_host(clip)} cannot be noted in {on_host(data_dir / 'manifest.db')} "
+                f"({e}), and a later `mm index` would take it for footage. The clips before it "
+                "are written.") from e
+        try:
+            yield
+        except BaseException:
+            # A video that gets this name later is no clip of ours. The clip can be there
+            # all the same: this run was stopped right after, or another one wrote it.
+            if new and not manifest.holds_a_clip(Path(clip)):
+                manifest.forget_export(clip)
+            raise
+
+    return note
 
 
 def _end_run(taken: list[str] = (), failed: list[str] = ()) -> None:

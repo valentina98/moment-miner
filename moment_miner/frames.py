@@ -83,7 +83,7 @@ def _start(path: str) -> float:
     return known(path)["start_time"]
 
 
-def _keyframe(path: str, t: float) -> float:
+def last_keyframe(path: str, t: float) -> float:
     """The last keyframe before `t`, or a time from which it is likely to be found."""
     try:
         # Far back when the sound goes on for minutes after the last picture.
@@ -106,7 +106,7 @@ def _from(path: str, t: float, seconds: float | None = None) -> tuple[list[str],
     # A second of room makes it the keyframe before `t` at the latest, and the filter
     # drops what comes too early. Without -copyts ffmpeg shifts the times of a file
     # whose sound is left out. They count from the file's start, but the seek from 0.
-    seek = max(0.0, _keyframe(path, t) - 1)
+    seek = max(0.0, last_keyframe(path, t) - 1)
     at = t + _start(path) - 0.001
     end = f":end={at + seconds:.6f}" if seconds else ""
     return (["-copyts", *(["-ss", f"{seek:.3f}"] if seek else [])],
@@ -142,7 +142,7 @@ def extract_frames(
     return buf[: k * w * h * 3].reshape(k, h, w, 3)
 
 
-def _fitted(max_side: int) -> str:
+def fitted(max_side: int) -> str:
     """The filter that shrinks a picture to `max_side` on its longer side."""
     return (f"scale='min(iw,{max_side})':'min(ih,{max_side})'"
             ":force_original_aspect_ratio=decrease")
@@ -210,7 +210,7 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
     ppm = _decoded(
         # Not -t, which counts from the first frame that comes, however late that is.
         [*options, *seek, "-i", path, *PICTURE,
-         "-vf", f"{first}trim=end={STANDS_S},{_fitted(max_side)}", "-frames:v", "1", *_AS_PPM, "-"])
+         "-vf", f"{first}trim=end={STANDS_S},{fitted(max_side)}", "-frames:v", "1", *_AS_PPM, "-"])
     if ppm:
         return ppm, False
     until = f"trim=end={float(t) + _start(path) + 0.001:.6f},"
@@ -225,7 +225,7 @@ def _still(path: str, changed: int, t: str, max_side: int, options: tuple[str, .
                 seek, _ = _from(path, max(0.0, float(t) - back))
             _decoded(
                 [*options, "-noaccurate_seek", "-copyts", *seek,
-                 "-i", path, *PICTURE, "-vf", up_to_t + _fitted(max_side), "-fps_mode", "passthrough",
+                 "-i", path, *PICTURE, "-vf", up_to_t + fitted(max_side), "-fps_mode", "passthrough",
                  *only, "-f", "image2", "-update", "1", "-c:v", "ppm", "-pix_fmt", "rgb24", str(out)])
             if out.exists():
                 return out.read_bytes(), True
@@ -329,7 +329,7 @@ class _Stills:
     def options(self, first: str = "") -> list[str]:
         """What ffmpeg is told to write besides the frames; `first`: see `_from`."""
         into_pictures, into_times = self.pass_fds
-        shown = f"{first}{self._could_be_one},{_fitted(self._max_side)}"
+        shown = f"{first}{self._could_be_one},{fitted(self._max_side)}"
         as_they_come = ["-fps_mode", "passthrough", "-enc_time_base", "1:1000000"]
         return [
             *PICTURE, "-vf", shown, *as_they_come, *_AS_PPM, f"pipe:{into_pictures}",

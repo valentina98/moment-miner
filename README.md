@@ -53,7 +53,7 @@ For every day:
 |---|---|
 | `mm process FOLDER` | do everything that is set up for a folder and its subfolders, with each video read once: index it and, when a budget is set, caption it ([how](docs/captions.md#everything-in-one-run)) |
 | `mm index FOLDER` | index the new and changed videos under a folder |
-| `mm search QUERY` | print the ranked moments and write one LosslessCut project per video; `--light sunny` keeps only those whose caption says so; `--rerank` puts them in a better order by what is said and captioned, paid ([how](docs/how-it-works.md)); `--example PROJECT.llc` in place of QUERY finds [moments like those of a project](docs/how-it-works.md#more-like-these) |
+| `mm search QUERY` | print the ranked moments and write one LosslessCut project per video; `--clips` adds [a small clip of each hit](docs/cutting.md); `--light sunny` keeps only those whose caption says so; `--rerank` puts them in a better order by what is said and captioned, paid ([how](docs/how-it-works.md)); `--example PROJECT.llc` in place of QUERY finds [moments like those of a project](docs/how-it-works.md#more-like-these) |
 | `mm overview FOLDER` | show on one page what the indexed videos hold, a few pictures for each day, when you do not know what to search for ([overview](docs/how-it-works.md#footage-nobody-has-watched)) |
 | `mm cut PROJECT.llc…` | cut every segment of a project into a clip, or with `--join` all of them into one video ([cutting](docs/cutting.md)) |
 | `mm locate -q QUERY -v VIDEO` | find where inside one video the action is ([cutting](docs/cutting.md#finding-the-cut-mm-locate)) |
