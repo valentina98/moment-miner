@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
 
-from .guard import open_database, writable
+from .guard import Lock, open_database, writable
 from .hostpaths import gitignore, in_container, on_host
 from .probe import picture_id, probe
 
@@ -232,7 +232,7 @@ class _MovedFolders:
 
 class Manifest:
     def __init__(self, db_path: str | Path):
-        self.folder = Path(db_path).parent
+        self.projects_lock = Lock(Path(db_path).parent, "projects")
         writable(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = open_database(db_path, _SCHEMA, FORMAT)
         self.conn.row_factory = sqlite3.Row
@@ -276,12 +276,21 @@ class Manifest:
             self.conn.execute("INSERT OR REPLACE INTO written_projects VALUES (?, ?, ?)",
                               (on_host(Path(project).resolve()), video_id, on_host(video)))
 
-    def forget_project(self, project: str | Path) -> None:
-        """What was noted of a project whose name a file from elsewhere has taken."""
+    def project_notes(self, project: str | Path) -> dict[str, list[tuple]]:
+        """All that is noted of a project of this name, for `put_back`. One that was moved
+        away counts as well: its video was worked on."""
+        name = on_host(Path(project).resolve())
+        return {table: [tuple(row) for row in self.conn.execute(
+                    f"SELECT * FROM {table} WHERE project = ?", (name,))]
+                for table in ("shorter_versions", "shorter_files", "best_projects", "written_projects")}
+
+    def put_back(self, project: str | Path, notes: dict[str, list[tuple]]) -> None:
         name = on_host(Path(project).resolve())
         with self.conn:
-            for table in ("shorter_files", "shorter_versions", "best_projects", "written_projects"):
+            for table, rows in notes.items():
                 self.conn.execute(f"DELETE FROM {table} WHERE project = ?", (name,))
+                for row in rows:
+                    self.conn.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(row))})", row)
 
     def add_shorter_files(self, project: str | Path, video: str,
                           files: list[tuple[str, list[tuple[float, float]]]]) -> None:

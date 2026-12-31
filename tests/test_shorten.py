@@ -623,11 +623,12 @@ def test_a_cut_that_misses_a_part_says_how_to_get_a_shorter_version(world, tmp_p
 @requires_ffmpeg
 @pytest.mark.parametrize("command, project", [("best", "test_video-best.llc"), ("shorten", "test_video-short.llc")])
 def test_a_project_that_another_run_writes_just_now_is_kept(world, monkeypatch, command, project):
-    """And nothing is noted of that name: with the parts of this run, the video could be
-    listed for a project that does not hold them."""
+    """And what is noted of that name stays as it was: with the parts of this run, the video
+    could be listed for a project that does not hold them."""
     world.mark((2, 3), (7, 8))
     this, write = world.manifest.id_of(world.video), export.write_text
     world.manifest.add_shorter(world.out / project, this, [(0.0, 1.0)])
+    before = world.manifest.project_notes(world.out / project)
 
     def after_the_other_run(path, *args, **kwargs):
         path.write_text("of the other run")
@@ -638,8 +639,22 @@ def test_a_project_that_another_run_writes_just_now_is_kept(world, monkeypatch, 
     assert project in said and "the name was taken" in said
     assert "project: " not in said
     assert [p.read_text() for p in world.out.glob("*.llc")] == ["of the other run"]
-    assert not world.manifest.shorter_versions(this) and not world.manifest.best_projects(this)
-    assert not world.manifest.written_for(world.out / project)
+    assert world.manifest.project_notes(world.out / project) == before
+
+
+@requires_ffmpeg
+def test_all_that_was_noted_of_a_project_is_put_back(world):
+    project, this = world.out / "a.llc", world.manifest.id_of(world.video)
+    world.manifest.add_shorter(project, this, [(0.0, 1.0)])
+    world.manifest.add_shorter_files(project, str(world.video), [(str(world.video), [(0.0, 1.0)])])
+    world.manifest.add_best(project, this)
+    before = world.manifest.project_notes(project)
+    assert [len(rows) for rows in before.values()] == [1, 1, 1, 0]
+    world.manifest.add_shorter(project, "another video", [(2.0, 3.0)])
+    world.manifest.add_best(project, "another video")
+    world.manifest.add_project(project, "another video", "/elsewhere/a.mp4")
+    world.manifest.put_back(project, before)
+    assert world.manifest.project_notes(project) == before
 
 
 @requires_ffmpeg

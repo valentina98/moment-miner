@@ -21,7 +21,7 @@ import numpy as np
 
 from . import ffbin
 from .ffbin import ffmpeg_exe
-from .guard import Lock, WriteRefused, name_new, output_folder, writable, write_text
+from .guard import WriteRefused, name_new, output_folder, writable, write_text
 from .hostpaths import in_container, on_host
 from .manifest import PARTIAL
 from .probe import (BREAK_S, H265_FIELDS, HELD_S, ROUNDED_S, damaged, frames_around, has_picture,
@@ -824,21 +824,23 @@ def note_project(manifest, note: Callable[[], None], out: Path, path: str, segme
     does no harm, but of a project without a note `mm shorten` does not know that it holds
     parts of its video, and could list that. One run at a time, so that one whose name is
     taken has noted nothing."""
-    lock = Lock(manifest.folder, "projects")
-    if not lock.take(wait=60):
-        raise click.ClickException(f"not written: {on_host(out)}: another mm command has been "
-                                   "writing a project for a minute")
+    if not manifest.projects_lock.take(wait=60):
+        raise click.ClickException(
+            f"not written: {on_host(out)}: another mm command has been writing a project for a "
+            "minute; run this one again when it has ended, the projects written so far are kept")
     try:
         if out.exists():
             raise NameTaken(str(out))
+        before = manifest.project_notes(out)
         note()
         try:
             write_project(out, path, segments)
         except NameTaken:  # by a run with another data folder, or another program
-            manifest.forget_project(out)
+            with suppress(sqlite3.Error):  # as in a read-only folder, where `note` changed nothing
+                manifest.put_back(out, before)
             raise
     finally:
-        lock.release()
+        manifest.projects_lock.release()
 
 
 @functools.cache  # once, not for each project
