@@ -1,4 +1,5 @@
 """Clips in which a damaged picture is there, but smeared: they are written, and `mm cut` says so."""
+import json
 import random
 import subprocess
 
@@ -15,12 +16,13 @@ from .conftest import requires_ffmpeg
 pytestmark = requires_ffmpeg
 
 
-def _packets(video):
+def _pictures(video):
+    """Time from the start, size, place in the file and type of each picture, 25 a second."""
     said = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                           "packet=pts_time,size,pos", "-of", "csv=p=0", str(video)],
-                          capture_output=True, text=True, check=True).stdout
-    return [(float(t), int(size), int(pos)) for t, size, pos, *_ in
-            (line.split(",") for line in said.split()) if t != "N/A"]
+                           "frame=pkt_size,pkt_pos,pict_type", "-of", "json",
+                           str(video)], capture_output=True, text=True, check=True).stdout
+    return [(i / 25, int(f["pkt_size"]), int(f["pkt_pos"]), f["pict_type"])
+            for i, f in enumerate(json.loads(said)["frames"])]
 
 
 @pytest.fixture(scope="module")
@@ -32,7 +34,7 @@ def videos(tmp_path_factory):
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=10:size=640x480:rate=25",
                     "-c:v", "libx264", "-g", "50", "-bf", "0", "-pix_fmt", "yuv420p", str(whole)], check=True)
     data = bytearray(whole.read_bytes())
-    _, size, pos = min(_packets(whole), key=lambda p: abs(p[0] - 4.6))
+    _, size, pos, _ = min(_pictures(whole), key=lambda p: abs(p[0] - 4.6))
     data[pos + size // 2:pos + size] = bytes(size - size // 2)
     (folder / "damaged.mp4").write_bytes(data)
     return folder
@@ -95,12 +97,10 @@ def test_the_time_is_that_of_the_damaged_picture_in_other_files(tmp_path, suffix
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=8:size=640x480:rate=25",
                     "-c:v", codec, "-g", "25", "-bf", "2", "-b:v", "3M", "-pix_fmt", "yuv420p", str(video)], check=True)
     assert smeared_from(str(video), 0, 8) is None
-    packets = _packets(video)
-    start = min(t for t, _, _ in packets)
-    # The largest one, because others are made from it.
-    t, size, pos = max((p for p in packets if 4.3 < p[0] - start < 4.7), key=lambda p: p[1])
+    # One that others are made from.
+    t, _, pos, _ = next(p for p in _pictures(video) if p[0] > 4.3 and p[3] == "P")
     data, noise = bytearray(video.read_bytes()), random.Random(1).randbytes(60)
     data[pos + 600:pos + 660] = noise
     video.write_bytes(data)
-    assert smeared_from(str(video), 3, 6) == pytest.approx(t - start, abs=.13)
+    assert smeared_from(str(video), 3, 6) == pytest.approx(t, abs=.13)
     assert smeared_from(str(video), 6.2, 7.5) is None
