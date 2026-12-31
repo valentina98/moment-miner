@@ -2,6 +2,7 @@ import functools
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -74,6 +75,23 @@ def run(cmd: list[str], decodes_s: float = 0.0, **kwargs) -> subprocess.Complete
     except subprocess.CalledProcessError as e:
         check_not_killed(cmd[0], e.returncode)
         raise
+
+
+def run_unless(stopped: threading.Event, cmd: list[str], decodes_s: float) -> str:
+    """What `cmd` writes on stderr. It has the time that `run` gives it, and is killed
+    as soon as `stopped` is set: a thread that waits for it cannot be ended otherwise."""
+    until = time.monotonic() + min(TIMEOUT_S + DECODE_RATE * decodes_s, DECODE_LIMIT_S)
+    with subprocess.Popen(cmd, stdin=NO_INPUT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                          text=True, encoding=ENCODING, errors="replace") as proc:
+        try:
+            while not stopped.is_set() and time.monotonic() < until:
+                try:
+                    return proc.communicate(timeout=0.2)[1]
+                except subprocess.TimeoutExpired:
+                    pass
+            raise FFmpegTimeout(f"{Path(cmd[0]).name} was stopped before it had a result")
+        finally:
+            proc.kill()
 
 
 def run_while_growing(cmd: list[str], out: str | Path, **kwargs) -> subprocess.CompletedProcess:

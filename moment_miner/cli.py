@@ -1582,7 +1582,7 @@ def cut(data_dir, projects, output, smart, join, re_encode, size, codec, crf, fp
         if out in smeared:
             times = ", ".join(f"{t:.3f}" for t in smeared[out])
             click.echo(f"look at {on_host(out)}: {on_host(video)} is damaged at {times} s, and the "
-                       "picture can be smeared from there on", err=True)
+                       "picture can be smeared from just before that on", err=True)
 
     taken, failed = [], []
     for project in projects:

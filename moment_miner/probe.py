@@ -6,6 +6,7 @@ import os
 import re
 import struct
 import subprocess
+import threading
 from contextlib import suppress
 
 from . import ffbin
@@ -369,11 +370,12 @@ def _decode(path: str, start: float, end: float, *options: str) -> list[float | 
     return said
 
 
-def smeared_at(path: str, start: float, end: float) -> list[float]:
+def smeared_at(path: str, start: float, end: float, stopped: threading.Event | None = None) -> list[float]:
     """The times of the pictures that ffmpeg had to patch up in [start, end], or since the
     keyframe before it, the first one after each keyframe: it is smeared, and so can be
     those after it, until the next one. Decodes that part, without the pictures that no
-    other is made from: one of those is smeared alone, for a moment that nobody sees."""
+    other is made from: one of those is smeared alone, for a moment that nobody sees.
+    Raises once `stopped` is set."""
     source = known(path)
     if source["codec"] not in ("h264", "mpeg2video", "mpeg4"):  # of the others ffmpeg does not say it
         return []
@@ -383,17 +385,17 @@ def smeared_at(path: str, start: float, end: float) -> list[float]:
     seek = max(0.0, keyframe - 1)
     # With several, ffmpeg says it of an MPEG-4 picture only now and then.
     threads = ["-threads", "1"] if source["codec"] == "mpeg4" else []
-    done = ffbin.run(
+    said = ffbin.run_unless(
+        stopped or threading.Event(),
         [ffbin.ffmpeg_exe(), "-v", "repeat+info", "-nostats", "-debug_ts", "-copyts", *threads,
          "-skip_frame", "noref", "-skip_loop_filter", "all", *past_damage(path),
          *(["-ss", f"{seek:.6f}"] if seek else []), "-i", path, "-to", f"{end + offset:.6f}",
-         "-map", "0:V:0", "-fps_mode", "passthrough", "-f", "null", "-"],
-        decodes_s=end - seek, capture_output=True, text=True, errors="replace")
+         "-map", "0:V:0", "-fps_mode", "passthrough", "-f", "null", "-"], decodes_s=end - seek)
     times, patched, smeared = [], False, False
     # The line of -debug_ts that follows the complaint, and not one of a filter: from ffmpeg 7
     # on those run beside the decoder, and are some pictures behind. Its `pts_time` is rounded.
     for found in re.finditer(r"corrupt decoded frame|decoder -> pts:(-?\d+) .*keyframe:(\d) .*time_base:(\d+/\d+)",
-                             done.stderr):
+                             said):
         pts, key, base = found.groups()
         if pts is None:
             patched = True

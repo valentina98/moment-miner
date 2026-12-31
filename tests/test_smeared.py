@@ -3,12 +3,14 @@ import json
 import random
 import shutil
 import subprocess
+import sys
 import threading
+import time
 
 import pytest
 from click.testing import CliRunner
 
-from moment_miner import export
+from moment_miner import export, ffbin
 from moment_miner.cli import main
 from moment_miner.export import write_project
 from moment_miner.probe import smeared_at
@@ -59,7 +61,7 @@ def test_a_clip_with_a_smeared_picture_is_written_and_named(videos, tmp_path, op
     """Also one that begins behind the damaged picture, which is smeared until the next keyframe."""
     said, clips = _cut(tmp_path, videos / "damaged.mp4", span, options=options)
     assert clips == 1
-    assert "damaged.mp4 is damaged at 4.600 s, and the picture can be smeared from there on" in said
+    assert "damaged.mp4 is damaged at 4.600 s, and the picture can be smeared from just before that on" in said
 
 
 def test_a_clip_behind_the_next_keyframe_is_not_named(videos, tmp_path):
@@ -113,15 +115,15 @@ def test_a_long_re_encoded_clip_is_looked_through_too(videos, tmp_path, monkeypa
 
 
 def test_a_cut_that_fails_does_not_wait_for_the_looks_that_are_left(videos, tmp_path, monkeypatch):
-    looked, go_on = [], threading.Event()
+    looked = []
 
     def look(*args):
         looked.append(args)
-        go_on.wait(5)
+        assert args[-1].wait(20)
         return []
 
     def fails(*args):
-        threading.Timer(.2, go_on.set).start()
+        time.sleep(.2)
         raise RuntimeError("cannot cut this")
 
     monkeypatch.setattr(export, "smeared_at", look)
@@ -161,10 +163,10 @@ def test_a_place_behind_which_two_parts_lie_is_named_once(videos, tmp_path):
 
 
 def test_a_look_that_fails_does_not_hide_what_the_next_one_finds(videos, tmp_path, monkeypatch):
-    def look(path, start, end):
+    def look(path, start, end, stopped):
         if start < 2:
             raise RuntimeError("cannot look at this")
-        return smeared_at(path, start, end)
+        return smeared_at(path, start, end, stopped)
 
     monkeypatch.setattr(export, "smeared_at", look)
     said, clips = _cut(tmp_path, videos / "damaged.mp4", (1.0, 1.5), (4.4, 5.0), options=("--join",))
@@ -203,3 +205,11 @@ def test_a_clip_is_not_named_for_the_damage_of_another_project(videos, tmp_path,
                                      "-o", str(tmp_path / "clips")])
     assert "cannot keep this" in done.output and len(list((tmp_path / "clips").glob("*.mp4"))) == 1
     assert "smeared" not in done.output
+
+
+def test_a_look_ends_with_its_ffmpeg_as_soon_as_it_is_stopped():
+    stopped, since = threading.Event(), time.monotonic()
+    threading.Timer(.3, stopped.set).start()
+    with pytest.raises(ffbin.FFmpegTimeout):
+        ffbin.run_unless(stopped, [sys.executable, "-c", "import time; time.sleep(60)"], 1)
+    assert time.monotonic() - since < 10

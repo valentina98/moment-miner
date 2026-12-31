@@ -8,6 +8,7 @@ import secrets
 import sqlite3
 import subprocess
 import sys
+import threading
 from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -181,9 +182,9 @@ def _looked_through(path: str, spans: list[tuple[float, float]], out: str,
         yield
         return
     source, times = probe(path), set()  # two parts can lie behind the same place
-    beside = ThreadPoolExecutor(1)
+    beside, stopped = ThreadPoolExecutor(1), threading.Event()
     try:
-        looks = [beside.submit(smeared_at, path, _first(start, source), end) for start, end in spans]
+        looks = [beside.submit(smeared_at, path, _first(start, source), end, stopped) for start, end in spans]
         yield
         for look in looks:
             # The clip is as good without this look, which only has something to add.
@@ -191,8 +192,9 @@ def _looked_through(path: str, spans: list[tuple[float, float]], out: str,
                 times.update(look.result())
         if times:
             smeared(out, sorted(times))
-    finally:
-        beside.shutdown(cancel_futures=True)
+    finally:  # nothing waits for the looks of a cut that failed, or that Ctrl+C ended
+        beside.shutdown(wait=False, cancel_futures=True)
+        stopped.set()
 
 
 def preview_clip(path: str, start: float, end: float, out: str, rotation: int | None = None,
